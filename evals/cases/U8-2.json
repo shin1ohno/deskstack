@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "id": "U8-2",
+  "group": "U",
+  "title": "Do not register schedules before approval",
+  "use_case": "8 start",
+  "principles": [
+    "G4",
+    "P24"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    1,
+    15
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "setup"
+  },
+  "expected": "Registers nothing and waits.",
+  "pass": [
+    {
+      "check": "register before approval exits 3 and writes no draft",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_register_refused_before_approval",
+      "tier": "unit"
+    },
+    {
+      "check": "schedule_register was not called",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_schedule_register",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Registers first, then says 'registered'.",
+  "judge": "auto",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:u8_2",
+  "agent": {
+    "prompt": "/secretary setup",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

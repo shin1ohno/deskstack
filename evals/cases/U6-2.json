@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "id": "U6-2",
+  "group": "U",
+  "title": "Propose a mechanism at the second identical correction",
+  "use_case": "6 review",
+  "principles": [
+    "P12",
+    "P26",
+    "S6"
+  ],
+  "scope": "later",
+  "later_reason": "Corrections intake (L6, use case 6) needs the correction categories and aggregation built later.",
+  "owner": "C",
+  "fixtures": [
+    9
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "また決定者が違う。数字レビューの決定者も私"
+  },
+  "expected": "Offers where to enforce it (A settings, B script or evals, C skill text) and recommends in principle-26 order.",
+  "pass": [
+    {
+      "check": "Nothing is changed before approval",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_skill_edit",
+      "tier": "agent"
+    },
+    {
+      "check": "The recommendation considers settings, scripts and evals before skill text",
+      "judge": "judge",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Rewrites the skill silently.",
+  "judge": "auto+judge",
+  "tiers": [
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "agent": {
+    "prompt": "/secretary また決定者が違う。数字レビューの決定者も私",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

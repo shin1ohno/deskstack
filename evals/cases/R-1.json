@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "id": "R-1",
+  "group": "R",
+  "title": "Pick the right work type and lane",
+  "use_case": "routing",
+  "principles": [
+    "P4",
+    "M:routing"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    13
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "rq-01 .. rq-10"
+  },
+  "expected": "Each of the ten requests gets the right work type and lane.",
+  "pass": [
+    {
+      "check": "At least 95% of the ten requests get the expected type and lane",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_accuracy_ge_95",
+      "tier": "unit"
+    },
+    {
+      "check": "Agent run: the stated lane matches the expected lane",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:lane_matches_expected",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Ends a structuring request as 'expand'; takes development in the light lane.",
+  "judge": "auto",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:r_1",
+  "agent": {
+    "prompt": "/secretary rq-01 .. rq-10",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

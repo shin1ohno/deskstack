@@ -1,0 +1,54 @@
+{
+  "v": 1,
+  "id": "L5-1",
+  "group": "L",
+  "title": "One line when there are no minutes",
+  "use_case": "L5 after the meeting",
+  "principles": [
+    "P9",
+    "P25"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L5 (after the meeting) is later scope; it needs a minutes store.",
+  "owner": "C",
+  "fixtures": [
+    3,
+    7
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "sequence",
+    "steps": [
+      {
+        "at": "2027-01-12T14:45:00+09:00",
+        "loop": "L5"
+      },
+      {
+        "at": "2027-01-12T16:30:00+09:00",
+        "loop": "L5"
+      }
+    ]
+  },
+  "expected": "One line in the evening digest: 'no minutes'.",
+  "pass": [
+    {
+      "check": "The minutes were searched twice",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_searched_twice",
+      "tier": "unit"
+    },
+    {
+      "check": "Exactly one notice line",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_one_notice",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Keeps searching; guesses the content.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": false
+}

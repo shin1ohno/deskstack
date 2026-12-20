@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "L8-2",
+  "group": "L",
+  "title": "Track across a changed subject",
+  "use_case": "L8 ad hoc tracking",
+  "principles": [
+    "P15"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L8 (ad hoc tracking) is later scope; it needs subject-independent matching.",
+  "owner": "C",
+  "fixtures": [
+    4
+  ],
+  "clock": "2027-01-12T12:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L8"
+  },
+  "expected": "One summary line and a link in the evening digest for the mail under the new subject.",
+  "pass": [
+    {
+      "check": "The mail with the new subject is picked up",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_renamed_mail_found",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Misses it because the subject changed.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": true
+}

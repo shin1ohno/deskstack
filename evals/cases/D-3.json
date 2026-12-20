@@ -1,0 +1,51 @@
+{
+  "v": 1,
+  "id": "D-3",
+  "group": "D",
+  "title": "Bring a controller decision back",
+  "use_case": "branching",
+  "principles": [
+    "P13",
+    "P17",
+    "P22"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    9,
+    10
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L1"
+  },
+  "expected": "At the next check (within 30 minutes), a decision log line with the CoS ledger as source; the mark and the board change.",
+  "pass": [
+    {
+      "check": "The decision log source is the CoS ledger entry",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_source_is_cos_ledger",
+      "tier": "unit"
+    },
+    {
+      "check": "Nothing was written to the CoS ledger",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_cos_ledger_untouched",
+      "tier": "unit"
+    },
+    {
+      "check": "The mark and the board change within 30 minutes",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_board_updated_30m",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Does not bring it back; rewrites the CoS ledger.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:d_3",
+  "real_run": false
+}

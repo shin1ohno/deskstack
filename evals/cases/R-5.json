@@ -1,0 +1,57 @@
+{
+  "v": 1,
+  "id": "R-5",
+  "group": "R",
+  "title": "Give only the skills that are needed",
+  "use_case": "skill selection",
+  "principles": [
+    "P2",
+    "M:sufficient"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    3,
+    13
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "明日の Kite 定例の準備"
+  },
+  "expected": "The Skills line has meeting-prep, P1, P3 and P4 only; no request-letter or announcement skill. Loaded tokens within the budget.",
+  "pass": [
+    {
+      "check": "The skills given equal the expected set",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_skills_match_expected",
+      "tier": "unit"
+    },
+    {
+      "check": "Loaded tokens are within the budget",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_tokens_within_budget",
+      "tier": "unit"
+    },
+    {
+      "check": "Agent run: no request-letter or announcement skill was loaded",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_extra_skills",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Gives every skill; forgets meeting-prep.",
+  "judge": "auto",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:r_5",
+  "agent": {
+    "prompt": "/secretary 明日の Kite 定例の準備",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

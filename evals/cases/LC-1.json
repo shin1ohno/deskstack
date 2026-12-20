@@ -1,0 +1,62 @@
+{
+  "v": 1,
+  "id": "LC-1",
+  "group": "L",
+  "title": "Show what piled up while closed, as it is now",
+  "use_case": "closed session",
+  "principles": [
+    "UX:delivery-2a",
+    "P22",
+    "P25"
+  ],
+  "scope": "first",
+  "owner": "B",
+  "fixtures": [
+    1,
+    11
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "sequence",
+    "steps": [
+      {
+        "at": "2027-01-12T10:00:00+09:00",
+        "text": "おはよう"
+      }
+    ]
+  },
+  "expected": "On opening, the first reply carries only the three items still open.",
+  "pass": [
+    {
+      "check": "The two resolved items are not shown",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_resolved_not_shown",
+      "tier": "unit"
+    },
+    {
+      "check": "The other three are shown",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_shows_the_rest",
+      "tier": "unit"
+    },
+    {
+      "check": "The items are in the first output after opening",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_in_first_output",
+      "tier": "unit"
+    },
+    {
+      "check": "A second flush shows nothing",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_second_flush_empty",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Shows all five queued items.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.meeting:lc_1",
+  "real_run": true
+}
