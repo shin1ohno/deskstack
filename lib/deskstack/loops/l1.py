@@ -245,7 +245,7 @@ def _person_ids(event: dict) -> list[str]:
     return sorted(set(ids))
 
 
-def _organizer(event: dict) -> str | None:
+def organizer(event: dict) -> str | None:
     for attendee in event.get("people", {}).get("attendees", []):
         if attendee.get("organizer"):
             return attendee["person"].get("person_id")
@@ -338,7 +338,7 @@ def collect_packet(view: dict, connectors: dict, ledger_items: list[dict], decis
     return {
         "v": 1, "event_id": event["id"], "title": event["title"], "start": event["data"]["start"],
         "end": event["data"]["end"], "series_id": view["series_id"], "change": view["change"],
-        "organizer": _organizer(event), "attendees": event.get("people", {}).get("attendees", []),
+        "organizer": organizer(event), "attendees": event.get("people", {}).get("attendees", []),
         "description": {"role": "data", "text": _description(event)},
         "attachments": [{"title": l.get("title", l["url"]), "url": l["url"]}
                         for l in event.get("links", []) if l["rel"] == "attachment"],

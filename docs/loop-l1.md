@@ -14,8 +14,8 @@ This page is reference for the scripted half. The model's steps live in
 | --- | --- | --- |
 | `lib/deskstack/loops/l1.py` | B | Classify, triage, packet, skeleton, brief validation, notice plan |
 | `lib/deskstack/digest.py` | B | Flush of notices queued while no session was open (LC-1) |
-| `lib/deskstack/commands/l1.py` | B | `deskstack l1 ...` (step B2) |
-| `lib/deskstack/commands/digest.py` | B | `deskstack digest flush` (step B2) |
+| `lib/deskstack/commands/l1.py` | B | `deskstack l1 ...` |
+| `lib/deskstack/commands/digest.py` | B | `deskstack digest flush` |
 
 ## Steps of one run
 
@@ -99,6 +99,30 @@ Every shown line is recorded in `notices.jsonl` with channel `on_open`.
 Every line, shown or dropped, gets a closing queue line, so a second flush
 shows nothing.
 
+## Commands
+
+All commands print JSON on stdout. State for one day lives under
+`DESKSTACK_HOME/briefs/<date>/`.
+
+| Command | What it does |
+| --- | --- |
+| `deskstack l1 tick [--date D] [--closed] [--trigger T]` | Reads the calendar, triages the day, opens the triage question as a `decision_pending` ledger item once per day, writes `packets/<event>.json` (packet plus `skeleton`) for each `prepare` meeting, writes `run.json`, and plans the notices in `plan.json`. With `--closed` it queues the planned notices at once. Exits 1 when the calendar is not available. |
+| `deskstack l1 answer <item_id> <A\|B\|C\|keep>` | Records the owner's answer in the decision log (source `conversation`), closes the ledger item, and writes `answer.json`. When B means "skip the read-only meetings", it writes one `calendar_respond` draft per meeting through `outbound.propose`. Nothing is sent. |
+| `deskstack l1 brief <date> <file>` | Merges one brief from `meeting-prep` into `run.json` after `validate_brief` passes (exit 1 with `errors` otherwise). A later tick keeps the filled brief while the meeting facts stay the same. |
+| `deskstack l1 validate-brief <file>` | Validates a run document. |
+| `deskstack l1 notify [--date D]` | Records the notices of the last tick that are still new, prints each line with its brief, and saves the told facts in `told.json`. |
+| `deskstack l1 show [--date D]` | Prints `run.json`. |
+| `deskstack digest flush` | Runs `digest.flush` over the configured connectors and the folded ledger. |
+
+Connectors come from `DESKSTACK_HOME/config.json` (`connector`, `sources`,
+`map_dir`, `l1`) and `DESKSTACK_SOURCES`. The meeting map comes from
+`deskstack.people.load`. Without a map, the decider falls back to the
+organizer.
+
+An owner answer maps to triage choices as follows. A keeps the proposal.
+B skips the read-only meetings, or makes every meeting read-only when the day
+has no read-only meeting. `keep` prepares nothing.
+
 ## Tests
 
 `python3 -m unittest discover -s tests/b -t .` runs the stream B tests. They
@@ -110,4 +134,4 @@ fixtures.
 | GT23 brief shape | `tests/b/test_brief_validate.py` |
 | GT24 no brief for thin meetings | `tests/b/test_l1_triage.py` |
 | GT25 recheck before showing | `tests/b/test_digest.py` |
-| GT03 used by the notice plan | `tests/b/test_l1_notify.py` |
+| GT03 used by the notice plan | `tests/b/test_l1_notify.py`, `tests/b/test_l1_cli.py` |
