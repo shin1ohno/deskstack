@@ -321,7 +321,9 @@ def put_brief(day: str, path: str) -> tuple[int, dict]:
     if run is None:
         return 1, {"error": f"no tick has run for {day}"}
     brief = json.loads(Path(path).read_text(encoding="utf-8"))
-    packet = read_json(folder / "packets" / f"{_local(brief.get('event_id', ''))}.json")
+    if not isinstance(brief, dict) or brief.get("event_id") not in {r["event_id"] for r in run["triage"]}:
+        return 1, {"error": "brief rejected", "errors": ["event_id is not a meeting of this run"]}
+    packet = read_json(folder / "packets" / f"{_local(brief['event_id'])}.json")
     candidate = dict(run)
     candidate["briefs"] = [brief if b["event_id"] == brief.get("event_id") else b for b in run["briefs"]]
     if not any(b["event_id"] == brief.get("event_id") for b in run["briefs"]):

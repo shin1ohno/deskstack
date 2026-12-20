@@ -152,6 +152,9 @@ class CliTest(unittest.TestCase):
         path.write_text(json.dumps(bad, ensure_ascii=False))
         code, out = run(l1_cmd, "brief", DAY, str(path))
         self.assertEqual(code, 1)
+        path.write_text(json.dumps(dict(brief, event_id="calendar:../../escape"), ensure_ascii=False))
+        self.assertEqual(run(l1_cmd, "brief", DAY, str(path)),
+                         (1, {"error": "brief rejected", "errors": ["event_id is not a meeting of this run"]}))
         path.write_text(json.dumps(brief, ensure_ascii=False))
         self.assertEqual(run(l1_cmd, "brief", DAY, str(path))[0], 0)
         run(l1_cmd, "tick")
