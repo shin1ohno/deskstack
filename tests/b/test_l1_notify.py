@@ -40,7 +40,7 @@ class NotifyPlanTest(unittest.TestCase):
 
     def test_new_meeting_within_three_hours_is_told_at_once(self):
         late = event("late", "2027-01-12T15:00:00+09:00", "2027-01-12T16:00:00+09:00", "B 社との打ち合わせ",
-                     people=(OGAWA,), attachments=("quote",))
+                     people=(OGAWA,), attachments=("quote",), updated_at="2027-01-12T13:00:00+09:00")
         with StateDir("2027-01-12T13:00:00+09:00"):
             views = views_at([late], "2027-01-12T13:00:00+09:00", "2027-01-12")
             plan = l1.notify_plan(views, clock.parse("2027-01-12T13:00:00+09:00"))
@@ -48,11 +48,19 @@ class NotifyPlanTest(unittest.TestCase):
         self.assertIn("15:00", plan[0]["line"])
 
     def test_same_day_meeting_further_away_waits_until_it_is_near(self):
-        late = event("late", "2027-01-12T18:00:00+09:00", "2027-01-12T19:00:00+09:00", people=(OGAWA,))
+        late = event("late", "2027-01-12T18:00:00+09:00", "2027-01-12T19:00:00+09:00", people=(OGAWA,),
+                     updated_at="2027-01-12T12:00:00+09:00")
         with StateDir():
             views = views_at([late], "2027-01-12T13:00:00+09:00", "2027-01-12")
             self.assertEqual(l1.notify_plan(views, clock.parse("2027-01-12T13:00:00+09:00")), [])
             self.assertEqual(len(l1.notify_plan(views, clock.parse("2027-01-12T15:30:00+09:00"))), 1)
+
+    def test_same_day_meeting_known_at_last_evening_batch_is_not_told_again(self):
+        known = event("known", "2027-01-12T14:00:00+09:00", "2027-01-12T15:00:00+09:00", people=(OGAWA,),
+                      updated_at="2027-01-11T16:59:00+09:00")
+        with StateDir():
+            views = views_at([known], "2027-01-12T13:00:00+09:00", "2027-01-12")
+            self.assertEqual(l1.notify_plan(views, clock.parse("2027-01-12T13:00:00+09:00")), [])
 
     def test_second_run_in_the_same_state_tells_nothing(self):
         moment = "2027-01-12T17:00:00+09:00"

@@ -68,7 +68,7 @@ This page is reference for the scripted half. The model's steps live in
 | Meeting | Told | Channel |
 | --- | --- | --- |
 | Next day, not told yet | In the batch run only (`batch_at`, default 17:00, for one interval) | `evening` |
-| Same day, not told yet | Once it starts within `immediate_within_minutes` (default 180) | `immediate` |
+| Same day, not told yet, appeared or changed after yesterday's batch | Once it starts within `immediate_within_minutes` (default 180) | `immediate` |
 | Already told, facts changed | At the next run, naming only what changed | `immediate` |
 | `no_brief`, or already started | Never | none |
 

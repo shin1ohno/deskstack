@@ -448,13 +448,21 @@ def _in_batch(now: datetime, config: dict) -> bool:
     return batch <= now < batch + timedelta(minutes=config["interval_minutes"])
 
 
+def _seen_since_last_batch(event: dict, now: datetime, config: dict) -> bool:
+    """True when the meeting appeared or changed after the evening batch that covered today."""
+    batch = datetime.combine(now.date() - timedelta(days=1), time.fromisoformat(config["batch_at"]),
+                             now.tzinfo)
+    return clock.parse(event["updated_at"]) > batch
+
+
 def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
                 previous_facts: dict | None = None, watch_until: datetime | None = None) -> list[dict]:
     """Notices this run should give, each at most once per meeting state (GT03).
 
     `views` are classified and triaged (they carry `class`). Rules: a meeting
     of a later day is told only in the evening batch run; a same-day meeting
-    not told yet is told once it starts within `immediate_within_minutes`; a
+    not told yet, which appeared or changed after yesterday's batch, is told
+    once it starts within `immediate_within_minutes`; a
     meeting already told whose facts changed is told at once with only what
     changed. A state already told, or already waiting in the queue, is
     skipped. In the watch period an empty plan becomes one "変化なし" line
@@ -483,7 +491,8 @@ def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
             channel = "evening"
         elif key in told:
             channel = "immediate"
-        elif start - now <= timedelta(minutes=config["immediate_within_minutes"]):
+        elif (start - now <= timedelta(minutes=config["immediate_within_minutes"])
+              and _seen_since_last_batch(view["event"], now, config)):
             channel = "immediate"
         else:
             continue

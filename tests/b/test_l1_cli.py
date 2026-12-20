@@ -165,7 +165,8 @@ class CliTest(unittest.TestCase):
     def test_new_meeting_at_13_is_told_immediately(self):
         self.state.at("2027-01-12T13:00:00+09:00")
         RECORDS["calendar"] = [event("late", "2027-01-12T15:00:00+09:00", "2027-01-12T16:00:00+09:00",
-                                     "B 社との打ち合わせ", people=(OGAWA, MORI), attachments=("quote",))]
+                                     "B 社との打ち合わせ", people=(OGAWA, MORI), attachments=("quote",),
+                                     updated_at="2027-01-12T13:00:00+09:00")]
         _, out = run(l1_cmd, "tick")
         self.assertEqual(out["for_date"], "2027-01-12")
         _, told = run(l1_cmd, "notify")

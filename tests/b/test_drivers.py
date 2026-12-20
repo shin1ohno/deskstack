@@ -52,7 +52,8 @@ class DriversTest(unittest.TestCase):
 
     def test_l1_2_reports_an_immediate_notice(self):
         RECORDS["calendar"] = [event("late", "2027-01-12T15:00:00+09:00", "2027-01-12T16:00:00+09:00",
-                                     "B 社との打ち合わせ", people=(OGAWA,), attachments=("quote",))]
+                                     "B 社との打ち合わせ", people=(OGAWA,), attachments=("quote",),
+                                     updated_at="2027-01-12T13:00:00+09:00")]
         obs = meeting.l1_2(self.ctx)
         self.assertEqual((obs["immediate_count"], obs["minutes_to_notice"]), (1, 0.0))
 
