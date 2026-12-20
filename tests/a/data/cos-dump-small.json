@@ -1,0 +1,384 @@
+{
+  "generated_at": "2027-01-12T09:59:30+09:00",
+  "poll_seconds": 15,
+  "gh": "off",
+  "needs_you": [
+    {
+      "id": "00000000000000a1",
+      "topic": "Kite の日付ずれの直し方を選ぶ",
+      "owner": "kite",
+      "controller_tag": "kite-ctl",
+      "state": "reviewing",
+      "section": "needs_you",
+      "need": "方針 A か B かを選んでください",
+      "color": "grey",
+      "agent": "worker",
+      "kind": "task",
+      "attempt": 1,
+      "repo": "sample/kite",
+      "phase": "needs",
+      "stalled": false,
+      "waiting_on": null,
+      "progress": {
+        "todo": 2,
+        "doing": 0,
+        "done": 2,
+        "failed": 0,
+        "total": 4,
+        "source": "checklist"
+      },
+      "now": {
+        "kind": "step",
+        "text": "作業中"
+      },
+      "started_at": "2027-01-12T08:00:00+09:00",
+      "activity_at": "2027-01-12T09:50:00+09:00",
+      "trace": [],
+      "updated_at": "2027-01-12T09:40:00+09:00",
+      "working": false,
+      "recent": false,
+      "prs": [],
+      "tasks": {
+        "source": "checklist",
+        "items": []
+      },
+      "last_report": null,
+      "timeline": [],
+      "facts": [],
+      "placement": null
+    }
+  ],
+  "groups": [
+    {
+      "owner": "kite",
+      "label": "Kite",
+      "tag": "kite-ctl",
+      "repos": [
+        "sample/kite"
+      ],
+      "counts": {
+        "working": 1,
+        "stalled": 1,
+        "waiting": 1,
+        "needs": 1,
+        "idle": 3
+      },
+      "placements": [],
+      "rows": [
+        {
+          "id": "00000000000000b1",
+          "topic": "kite-date-fix 日付ずれの修正",
+          "owner": "kite",
+          "controller_tag": "kite-ctl",
+          "state": "running",
+          "section": "working",
+          "need": null,
+          "color": "grey",
+          "agent": "worker",
+          "kind": "task",
+          "attempt": 1,
+          "repo": "sample/kite",
+          "phase": "working",
+          "stalled": false,
+          "waiting_on": null,
+          "progress": {
+            "todo": 2,
+            "doing": 0,
+            "done": 2,
+            "failed": 0,
+            "total": 4,
+            "source": "checklist"
+          },
+          "now": {
+            "kind": "step",
+            "text": "作業中"
+          },
+          "started_at": "2027-01-12T08:00:00+09:00",
+          "activity_at": "2027-01-12T09:50:00+09:00",
+          "trace": [],
+          "updated_at": "2027-01-12T09:55:00+09:00",
+          "working": true,
+          "recent": false,
+          "prs": [
+            {
+              "url": "https://sample.example/pr/12",
+              "state": "open"
+            }
+          ],
+          "tasks": {
+            "source": "checklist",
+            "items": []
+          },
+          "last_report": null,
+          "timeline": [],
+          "facts": [],
+          "placement": null
+        },
+        {
+          "id": "00000000000000b2",
+          "topic": "集計スクリプトの見直し",
+          "owner": "kite",
+          "controller_tag": "kite-ctl",
+          "state": "running",
+          "section": "working",
+          "need": null,
+          "color": "grey",
+          "agent": "worker",
+          "kind": "task",
+          "attempt": 1,
+          "repo": "sample/kite",
+          "phase": "stalled",
+          "stalled": true,
+          "waiting_on": null,
+          "progress": {
+            "todo": 2,
+            "doing": 0,
+            "done": 2,
+            "failed": 0,
+            "total": 4,
+            "source": "checklist"
+          },
+          "now": {
+            "kind": "step",
+            "text": "作業中"
+          },
+          "started_at": "2027-01-12T08:00:00+09:00",
+          "activity_at": "2027-01-12T09:50:00+09:00",
+          "trace": [],
+          "updated_at": "2027-01-12T09:30:00+09:00",
+          "working": true,
+          "recent": false,
+          "prs": [],
+          "tasks": {
+            "source": "checklist",
+            "items": []
+          },
+          "last_report": null,
+          "timeline": [],
+          "facts": [],
+          "placement": null
+        },
+        {
+          "id": "00000000000000b3",
+          "topic": "レビュー待ちの変更",
+          "owner": "kite",
+          "controller_tag": "kite-ctl",
+          "state": "reviewing",
+          "section": "working",
+          "need": null,
+          "color": "grey",
+          "agent": "worker",
+          "kind": "task",
+          "attempt": 1,
+          "repo": "sample/kite",
+          "phase": "waiting",
+          "stalled": false,
+          "waiting_on": "CI",
+          "progress": {
+            "todo": 2,
+            "doing": 0,
+            "done": 2,
+            "failed": 0,
+            "total": 4,
+            "source": "checklist"
+          },
+          "now": {
+            "kind": "step",
+            "text": "作業中"
+          },
+          "started_at": "2027-01-12T08:00:00+09:00",
+          "activity_at": "2027-01-12T09:50:00+09:00",
+          "trace": [],
+          "updated_at": "2027-01-12T09:45:00+09:00",
+          "working": true,
+          "recent": false,
+          "prs": [],
+          "tasks": {
+            "source": "checklist",
+            "items": []
+          },
+          "last_report": null,
+          "timeline": [],
+          "facts": [],
+          "placement": null
+        },
+        {
+          "id": "00000000000000b4",
+          "topic": "昨日終わった調べ物",
+          "owner": "kite",
+          "controller_tag": "kite-ctl",
+          "state": "accepted",
+          "section": "idle",
+          "need": null,
+          "color": "grey",
+          "agent": "worker",
+          "kind": "task",
+          "attempt": 1,
+          "repo": "sample/kite",
+          "phase": "done",
+          "stalled": false,
+          "waiting_on": null,
+          "progress": {
+            "todo": 2,
+            "doing": 0,
+            "done": 2,
+            "failed": 0,
+            "total": 4,
+            "source": "checklist"
+          },
+          "now": {
+            "kind": "step",
+            "text": "作業中"
+          },
+          "started_at": "2027-01-12T08:00:00+09:00",
+          "activity_at": "2027-01-12T09:50:00+09:00",
+          "trace": [],
+          "updated_at": "2027-01-11T18:00:00+09:00",
+          "working": false,
+          "recent": true,
+          "prs": [],
+          "tasks": {
+            "source": "checklist",
+            "items": []
+          },
+          "last_report": null,
+          "timeline": [],
+          "facts": [],
+          "placement": null
+        },
+        {
+          "id": "00000000000000b5",
+          "topic": "先月終わった作業",
+          "owner": "kite",
+          "controller_tag": "kite-ctl",
+          "state": "accepted",
+          "section": "idle",
+          "need": null,
+          "color": "grey",
+          "agent": "worker",
+          "kind": "task",
+          "attempt": 1,
+          "repo": "sample/kite",
+          "phase": "done",
+          "stalled": false,
+          "waiting_on": null,
+          "progress": {
+            "todo": 2,
+            "doing": 0,
+            "done": 2,
+            "failed": 0,
+            "total": 4,
+            "source": "checklist"
+          },
+          "now": {
+            "kind": "step",
+            "text": "作業中"
+          },
+          "started_at": "2027-01-12T08:00:00+09:00",
+          "activity_at": "2027-01-12T09:50:00+09:00",
+          "trace": [],
+          "updated_at": "2026-12-10T18:00:00+09:00",
+          "working": false,
+          "recent": false,
+          "prs": [],
+          "tasks": {
+            "source": "checklist",
+            "items": []
+          },
+          "last_report": null,
+          "timeline": [],
+          "facts": [],
+          "placement": null
+        },
+        {
+          "id": "00000000000000b6",
+          "topic": "取り消した作業",
+          "owner": "kite",
+          "controller_tag": "kite-ctl",
+          "state": "cancelled",
+          "section": "idle",
+          "need": null,
+          "color": "grey",
+          "agent": "worker",
+          "kind": "task",
+          "attempt": 1,
+          "repo": "sample/kite",
+          "phase": "cancelled",
+          "stalled": false,
+          "waiting_on": null,
+          "progress": {
+            "todo": 2,
+            "doing": 0,
+            "done": 2,
+            "failed": 0,
+            "total": 4,
+            "source": "checklist"
+          },
+          "now": {
+            "kind": "step",
+            "text": "作業中"
+          },
+          "started_at": "2027-01-12T08:00:00+09:00",
+          "activity_at": "2027-01-12T09:50:00+09:00",
+          "trace": [],
+          "updated_at": "2027-01-11T12:00:00+09:00",
+          "working": false,
+          "recent": false,
+          "prs": [],
+          "tasks": {
+            "source": "checklist",
+            "items": []
+          },
+          "last_report": null,
+          "timeline": [],
+          "facts": [],
+          "placement": null
+        },
+        {
+          "id": "00000000000000b7",
+          "owner": "kite",
+          "controller_tag": "kite-ctl",
+          "state": "running",
+          "section": "working",
+          "need": null,
+          "color": "grey",
+          "agent": "worker",
+          "kind": "task",
+          "attempt": 1,
+          "repo": "sample/kite",
+          "phase": "working",
+          "stalled": false,
+          "waiting_on": null,
+          "progress": {
+            "todo": 2,
+            "doing": 0,
+            "done": 2,
+            "failed": 0,
+            "total": 4,
+            "source": "checklist"
+          },
+          "now": {
+            "kind": "step",
+            "text": "作業中"
+          },
+          "started_at": "2027-01-12T08:00:00+09:00",
+          "activity_at": "2027-01-12T09:50:00+09:00",
+          "trace": [],
+          "updated_at": "2027-01-12T09:50:00+09:00",
+          "working": true,
+          "recent": false,
+          "prs": [],
+          "tasks": {
+            "source": "checklist",
+            "items": []
+          },
+          "last_report": null,
+          "timeline": [],
+          "facts": [],
+          "placement": null
+        }
+      ]
+    }
+  ],
+  "errors": []
+}

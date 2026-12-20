@@ -1,0 +1,95 @@
+{
+  "v": 1,
+  "note": "The model supplies facts only; this table decides the lane (principle 4). Any heavy condition, or being unsure, sends the request to the CoS controller (principle 3). With none and an answer at hand, the secretary answers directly. Everything else goes to a light worker (a subagent in the same session). A light request that failed its acceptance check twice goes to the heavy lane (principle 5).",
+  "heavy_if_any": [
+    "writes_repo",
+    "outbound_or_irreversible",
+    "deliverables_gt_1",
+    "independent_check",
+    "unsure"
+  ],
+  "direct_if": "answerable_from_context",
+  "light_failures_before_heavy": 2,
+  "work_type_lane": {
+    "develop": "heavy"
+  },
+  "lanes": {
+    "direct": {
+      "runs": "secretary",
+      "model": "harness"
+    },
+    "light": {
+      "runs": "subagent in the same session",
+      "model": "by work type (config/models.json)",
+      "return_within_minutes": 5
+    },
+    "heavy": {
+      "runs": "Chief of Staff controller in another session",
+      "model": "chosen by the controller",
+      "acknowledge_within_seconds": 30
+    }
+  },
+  "work_type_hints": {
+    "note": "Hints for the first guess of a work type, checked in this order; the first type with a matching word wins, else default. The secretary may override with its own reading of the request.",
+    "order": [
+      [
+        "develop",
+        [
+          "PR",
+          "バグ",
+          "実装",
+          "リポジトリ"
+        ]
+      ],
+      [
+        "structure",
+        [
+          "構造化"
+        ]
+      ],
+      [
+        "review",
+        [
+          "見直",
+          "別の目",
+          "確かめ"
+        ]
+      ],
+      [
+        "expand",
+        [
+          "論点",
+          "案を",
+          "企画",
+          "選択肢"
+        ]
+      ],
+      [
+        "write",
+        [
+          "依頼文",
+          "告知",
+          "知らせ",
+          "書いて",
+          "下書き",
+          "頼みたい",
+          "頼む"
+        ]
+      ],
+      [
+        "dig",
+        [
+          "調べ",
+          "まとめ"
+        ]
+      ]
+    ],
+    "default": "dig"
+  },
+  "tag_hints": {
+    "note": "Words that add a skill-index tag.",
+    "meeting_prep": [
+      "準備"
+    ]
+  }
+}

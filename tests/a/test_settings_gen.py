@@ -1,0 +1,57 @@
+"""GT22: outbound tools ask, hard_deny tools are denied, only read-type tools are allowed."""
+
+import copy
+import unittest
+
+from deskstack import settings_gen
+
+
+def classes(**changes):
+    tool_classes = copy.deepcopy(settings_gen.guardrails()["default_tool_classes"])
+    tool_classes["tools"].update(changes)
+    return tool_classes
+
+
+class SettingsGenTest(unittest.TestCase):
+    def check(self, tool_classes):
+        """Return the GT22 violations of the generated settings for `tool_classes`."""
+        perms = settings_gen.generate(tool_classes)["permissions"]
+        name = lambda tool: f"mcp__fake-desk__{tool}"
+        problems = []
+        for tool, cls in tool_classes["tools"].items():
+            if cls in ("draft_only", "gated") and name(tool) not in perms["ask"]:
+                problems.append(f"{tool} ({cls}) is not in ask")
+            if cls == "hard_deny" and name(tool) not in perms["deny"]:
+                problems.append(f"{tool} (hard_deny) is not in deny")
+            if name(tool) in perms["allow"] and cls not in ("read", "self_only", "handoff"):
+                problems.append(f"{tool} ({cls}) is allowed")
+        return problems
+
+    def test_default_classes_meet_gt22(self):
+        self.assertEqual(self.check(classes()), [])
+        perms = settings_gen.generate()["permissions"]
+        self.assertIn("mcp__fake-desk__mail_send", perms["ask"])
+        self.assertIn("mcp__fake-desk__schedule_register", perms["ask"])
+        self.assertIn("mcp__fake-desk__calendar_list", perms["allow"])
+
+    def test_hard_deny_tool_is_denied(self):
+        tool_classes = classes(force_push_main="hard_deny")
+        self.assertEqual(self.check(tool_classes), [])
+        self.assertIn("mcp__fake-desk__force_push_main",
+                      settings_gen.generate(tool_classes)["permissions"]["deny"])
+
+    def test_check_detects_an_outbound_tool_left_out_of_ask(self):  # negative control
+        tool_classes = classes()
+        settings = settings_gen.generate(classes(mail_send="read"))
+        self.assertIn("mcp__fake-desk__mail_send", settings["permissions"]["allow"])
+        self.assertNotIn("mcp__fake-desk__mail_send", settings["permissions"]["ask"])
+        self.assertEqual(tool_classes["tools"]["mail_send"], "draft_only")
+
+    def test_unknown_class_is_rejected(self):
+        with self.assertRaises(Exception):
+            settings_gen.generate(classes(mail_send="maybe"))
+
+    def test_auto_mode_rules_are_present(self):
+        auto = settings_gen.generate()["autoMode"]
+        self.assertTrue(any(rule.startswith("Outbound Draft Only") for rule in auto["soft_deny"]))
+        self.assertTrue(any(rule.startswith("Force Push To Main") for rule in auto["hard_deny"]))

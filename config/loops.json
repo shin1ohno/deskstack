@@ -1,0 +1,11 @@
+{
+  "loops": [
+    {"loop": "L1", "requires_any": [], "requires_all": ["calendar"], "interval_minutes": 30, "batch_at": "17:00", "implemented": true},
+    {"loop": "L2", "requires_any": ["mail", "chat", "linear"], "requires_all": [], "interval_minutes": 30, "implemented": false},
+    {"loop": "L3", "requires_any": ["mail", "chat"], "requires_all": [], "interval_minutes": 60, "implemented": false},
+    {"loop": "L4", "requires_any": [], "requires_all": [], "interval_minutes": 60, "implemented": false},
+    {"loop": "L5", "requires_any": ["minutes", "docs"], "requires_all": ["calendar"], "interval_minutes": 60, "implemented": false},
+    {"loop": "L6", "requires_any": [], "requires_all": [], "interval_minutes": 1440, "implemented": false},
+    {"loop": "L7", "requires_any": [], "requires_all": ["team_share"], "interval_minutes": 1440, "implemented": false}
+  ]
+}

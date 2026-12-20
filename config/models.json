@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "note": "Per work type, models in order of preference (public information as of 2026-12-20; to be revised from eval results). models.choose picks the highest approved model; with none approved it uses the harness model and says why (principle 35, G3).",
+  "vendors": {
+    "gpt-6.2-sol": "openai",
+    "gpt-6.2-astra": "openai",
+    "gemini-4-neon": "google",
+    "claude-opus-5.5": "anthropic",
+    "claude-fable-5.2": "anthropic"
+  },
+  "work_types": {
+    "dig": ["gpt-6.2-sol", "gemini-4-neon", "claude-opus-5.5"],
+    "write": ["gemini-4-neon", "claude-opus-5.5", "gpt-6.2-sol"],
+    "expand": ["claude-opus-5.5", "gpt-6.2-astra", "gemini-4-neon"],
+    "structure": ["claude-fable-5.2", "gpt-6.2-astra", "claude-opus-5.5"],
+    "review": {"other_vendor_than_producer_from": "dig", "then": "same_vendor_other_model"},
+    "develop": {"chosen_by": "chief-of-staff"},
+    "direct": {"chosen_by": "harness"}
+  }
+}
