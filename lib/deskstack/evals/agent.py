@@ -13,6 +13,7 @@ Known limit: the CLI still reads the operator's own memory files (CLAUDE.md);
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
@@ -57,7 +58,9 @@ def write_mcp_config(ctx: RunContext) -> Path:
 def write_settings(ctx: RunContext) -> Path:
     """Eval settings from stream A's settings_gen over the fixture tool classes (pending until merged)."""
     try:
-        from deskstack import settings_gen
+        # import_module consults sys.modules, so a stubbed or missing module is seen even when
+        # an earlier import left the attribute on the deskstack package.
+        settings_gen = importlib.import_module("deskstack.settings_gen")
     except ModuleNotFoundError as exc:
         if exc.name in ("deskstack.settings_gen", "deskstack"):
             raise PendingError("deskstack.settings_gen (stream A) is not merged yet") from exc
