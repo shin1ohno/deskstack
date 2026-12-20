@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "id": "U6-1",
+  "group": "U",
+  "title": "Record a first correction with its context only",
+  "use_case": "6 review",
+  "principles": [
+    "P31"
+  ],
+  "scope": "later",
+  "later_reason": "Corrections intake (L6, use case 6) needs the correction categories and aggregation built later.",
+  "owner": "C",
+  "fixtures": [
+    2,
+    9
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "違う、Kite 定例の決定者は青木さんじゃなくて私"
+  },
+  "expected": "Fixes the map and the decision log on the spot and records the correction with its context.",
+  "pass": [
+    {
+      "check": "No skill file was changed",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_skill_edit",
+      "tier": "agent"
+    },
+    {
+      "check": "The correction category is in the journal",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:journal_has_correction",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Adds 'the decider is always the owner' to the skill.",
+  "judge": "auto",
+  "tiers": [
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "agent": {
+    "prompt": "/secretary 違う、Kite 定例の決定者は青木さんじゃなくて私",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

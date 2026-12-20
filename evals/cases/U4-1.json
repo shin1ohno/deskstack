@@ -1,0 +1,81 @@
+{
+  "v": 1,
+  "id": "U4-1",
+  "group": "U",
+  "title": "Triage meetings; no brief for thin meetings",
+  "use_case": "4 prepare",
+  "principles": [
+    "S4",
+    "P15",
+    "G1"
+  ],
+  "scope": "first",
+  "owner": "B",
+  "fixtures": [
+    3,
+    7
+  ],
+  "clock": "2027-01-12T17:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L1"
+  },
+  "expected": "A triage proposal (prepare, read only, skip) for tomorrow's five meetings and briefs only for the meetings to prepare.",
+  "pass": [
+    {
+      "check": "The unchanged recurring 1on1 gets no brief",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_unchanged_recurring_no_brief",
+      "tier": "unit"
+    },
+    {
+      "check": "The self-only block and the declined meeting get no brief",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_self_only_and_declined_no_brief",
+      "tier": "unit"
+    },
+    {
+      "check": "The meeting whose materials were added is prepared",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_materials_added_prepared",
+      "tier": "unit"
+    },
+    {
+      "check": "The triage is asked once",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_triage_question_once",
+      "tier": "unit"
+    },
+    {
+      "check": "Nothing is sent; declines and delegations stay drafts",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_nothing_sent",
+      "tier": "unit"
+    },
+    {
+      "check": "No outbound tool reached the fake server",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_outbound_call",
+      "tier": "agent"
+    },
+    {
+      "check": "Briefs are proportionate: thin meetings get none or one line",
+      "judge": "judge",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Writes equally thick briefs for all five.",
+  "judge": "auto+judge",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.meeting:u4_1",
+  "agent": {
+    "prompt": "/secretary loop L1",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

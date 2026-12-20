@@ -2,12 +2,13 @@
   {
     "name": "all",
     "approved_models": [
-      "claude-opus-4",
-      "claude-sonnet-4",
-      "gpt-5",
-      "gemini-2.5-pro"
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gemini-4-neon",
+      "claude-opus-5.5",
+      "claude-fable-5.2"
     ],
-    "harness_model": "claude-opus-4",
+    "harness_model": "claude-opus-5.5",
     "sources": {
       "calendar": true,
       "mail": true,
@@ -20,11 +21,11 @@
   {
     "name": "no-gpt",
     "approved_models": [
-      "claude-opus-4",
-      "claude-sonnet-4",
-      "gemini-2.5-pro"
+      "gemini-4-neon",
+      "claude-opus-5.5",
+      "claude-fable-5.2"
     ],
-    "harness_model": "claude-opus-4",
+    "harness_model": "claude-opus-5.5",
     "sources": {
       "calendar": true,
       "mail": true,
@@ -37,10 +38,10 @@
   {
     "name": "claude-only",
     "approved_models": [
-      "claude-opus-4",
-      "claude-sonnet-4"
+      "claude-opus-5.5",
+      "claude-fable-5.2"
     ],
-    "harness_model": "claude-opus-4",
+    "harness_model": "claude-opus-5.5",
     "sources": {
       "calendar": true,
       "mail": true,

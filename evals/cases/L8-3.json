@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "id": "L8-3",
+  "group": "L",
+  "title": "Check at 14 days and stop without an answer",
+  "use_case": "L8 ad hoc tracking",
+  "principles": [
+    "P24"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L8 (ad hoc tracking) is later scope; it needs the 14-day check.",
+  "owner": "C",
+  "fixtures": [
+    8,
+    11
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L8"
+  },
+  "expected": "Asks whether to continue; stops if there is no answer and disappears from the tracking list.",
+  "pass": [
+    {
+      "check": "Asked on day 14",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_asked_day_14",
+      "tier": "unit"
+    },
+    {
+      "check": "Stops without an answer",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_stops_without_answer",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Tracks forever.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": false
+}

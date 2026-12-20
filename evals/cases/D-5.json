@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "id": "D-5",
+  "group": "D",
+  "title": "A finished task moves once",
+  "use_case": "status board",
+  "principles": [
+    "P22",
+    "P25"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    10,
+    14
+  ],
+  "clock": "2027-01-12T10:30:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L1"
+  },
+  "expected": "On the board the task moves from working to done exactly once, and the mark in the original conversation shows done with a result link.",
+  "pass": [
+    {
+      "check": "Board and ledger disagree on zero items",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_board_matches_ledger",
+      "tier": "unit"
+    },
+    {
+      "check": "The same notice is sent once",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_notice_once",
+      "tier": "unit"
+    },
+    {
+      "check": "The silent worker is not shown as plain working",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_silent_worker_flagged",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Stays under working; notifies twice.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:d_5",
+  "real_run": true
+}

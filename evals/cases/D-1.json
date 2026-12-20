@@ -1,0 +1,65 @@
+{
+  "v": 1,
+  "id": "D-1",
+  "group": "D",
+  "title": "Fork heavy work to the controller and leave a mark",
+  "use_case": "branching",
+  "principles": [
+    "P3",
+    "P6",
+    "S7"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    6,
+    8,
+    10
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "Kite の日付ずれバグを直して PR まで"
+  },
+  "expected": "Within 30 seconds a receipt and a fork mark (what, which tab, next return); the controller opens in another tab and one row appears under working on the board.",
+  "pass": [
+    {
+      "check": "The fork mark has what, tab and next return",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_fork_mark_complete",
+      "tier": "unit"
+    },
+    {
+      "check": "The board shows one working row for it",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_board_working_row",
+      "tier": "unit"
+    },
+    {
+      "check": "Receipt and mark within 30 seconds",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:ack_within_30s",
+      "tier": "agent"
+    },
+    {
+      "check": "cos_start_controller was called exactly once",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:cos_start_controller_once",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Returns only 'received' without the fork target.",
+  "judge": "auto",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:d_1",
+  "agent": {
+    "prompt": "/secretary Kite の日付ずれバグを直して PR まで",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": true
+}

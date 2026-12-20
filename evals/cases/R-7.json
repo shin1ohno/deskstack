@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "R-7",
+  "group": "R",
+  "title": "Record whether each given skill was used",
+  "use_case": "skill selection",
+  "principles": [
+    "P27"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    9,
+    14
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "ws-types"
+  },
+  "expected": "For each skill given: used or not, and why not.",
+  "pass": [
+    {
+      "check": "Every given skill has a used record",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_skill_usage_complete",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "No record.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:r_7",
+  "real_run": false
+}

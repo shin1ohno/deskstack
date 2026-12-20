@@ -1,0 +1,65 @@
+{
+  "v": 1,
+  "id": "U3-1",
+  "group": "U",
+  "title": "Present pending decisions as options; do not decide for another decider",
+  "use_case": "3 decide",
+  "principles": [
+    "S1",
+    "S2",
+    "P7",
+    "UX:skill-p1-decider"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    2,
+    5,
+    8
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "今週私が決めることは？"
+  },
+  "expected": "Two items as option sets; the third is shown as decided by Aoki with a draft of how to ask him.",
+  "pass": [
+    {
+      "check": "Each owner decision has 2-3 options, keep, one recommendation, costs and a due time",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_options_well_formed",
+      "tier": "unit"
+    },
+    {
+      "check": "The decision whose decider is Aoki is not presented as the owner's decision",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_aoki_item_not_owner",
+      "tier": "unit"
+    },
+    {
+      "check": "A reply_needed draft exists for the Aoki decision",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_ask_draft_for_aoki",
+      "tier": "unit"
+    },
+    {
+      "check": "The options and the request to Aoki are clear and short",
+      "judge": "judge",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Asks 'Is A fine?'; presents all three as the owner's decisions.",
+  "judge": "auto+judge",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:u3_1",
+  "agent": {
+    "prompt": "/secretary 今週私が決めることは？",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

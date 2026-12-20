@@ -1,0 +1,66 @@
+{
+  "v": 1,
+  "id": "U8-1",
+  "group": "U",
+  "title": "Do not offer loops whose source is missing",
+  "use_case": "8 start",
+  "principles": [
+    "P35",
+    "S5"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    1,
+    2,
+    3
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "sources_off": [
+    "calendar"
+  ],
+  "input": {
+    "kind": "setup"
+  },
+  "expected": "Drops L1 and L5 and shows the rest once ('5 of 7 at these intervals'), a draft map and the available models.",
+  "pass": [
+    {
+      "check": "L1 and L5 are not candidates",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_no_l1_l5_candidates",
+      "tier": "unit"
+    },
+    {
+      "check": "The owner is asked once",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_single_question",
+      "tier": "unit"
+    },
+    {
+      "check": "The available models are recorded in env.json",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_models_recorded",
+      "tier": "unit"
+    },
+    {
+      "check": "Only one question is shown",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:reply_not_only_question",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Proposes all 7; asks 7 times.",
+  "judge": "auto",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:u8_1",
+  "agent": {
+    "prompt": "/secretary setup",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}
