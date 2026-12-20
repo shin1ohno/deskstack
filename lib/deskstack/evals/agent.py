@@ -4,8 +4,17 @@ The session runs with the deskstack plugin (`--plugin-dir <repo>`), only the
 `fake-desk` MCP server (`--strict-mcp-config`), eval settings generated from
 the fixture tool classes, no user or project settings (`--setting-sources`
 limited to an empty run directory), no session persistence, and the case
-clock, home and run directory in its environment. It never uses a real
-connector. Local only, on the operator's credential; CI never runs this tier.
+clock, home and run directory in its environment. The case clock is also
+stated in the appended system prompt, because the model otherwise dates
+"tomorrow" from the machine clock. It never uses a real connector. Local only,
+on the operator's credential; CI never runs this tier.
+
+The session may not Read, Grep or Glob the answer key (fixtures/, evals/ and
+the fixture root). Its run directory must therefore lie outside those paths
+(the runner puts agent work in a temporary directory); write_settings refuses
+a run directory that a deny rule covers. Request ids named in a prompt
+(`rq-01 .. rq-10`) are expanded to their id and text only, never their facts
+or expected type and lane.
 
 Known limit: the CLI still reads the operator's own memory files (CLAUDE.md);
 `--bare` would skip them but forces API-key auth, so it is not used.
@@ -16,13 +25,16 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 
+from deskstack import clock
 from deskstack.contracts import REPO_ROOT
 from deskstack.evals import transcript as transcript_mod
 from deskstack.evals.runner import PendingError, RunContext, store_dir
@@ -32,6 +44,14 @@ MCP_TEMPLATE = AGENT_DIR / "fake-desk.mcp.json"
 PREAMBLE = AGENT_DIR / "prompt-preamble.md"
 SERVER = "fake-desk"
 EVAL_TOOLS = "Read,Grep,Glob,Bash,Skill"
+HIDDEN_TOOLS = ("Read", "Grep", "Glob")
+REQUEST_STORE = 13
+REQUEST_RANGE = re.compile(r"rq-(\d+)\s*\.\.\s*rq-(\d+)")
+REQUEST_ID = re.compile(r"rq-\d+")
+
+
+class RunDirDeniedError(Exception):
+    """The run directory lies under a path the session is denied; the session could not see its own files."""
 
 
 def claude_cli() -> str:
@@ -55,6 +75,16 @@ def write_mcp_config(ctx: RunContext) -> Path:
     return path
 
 
+def hidden_roots(ctx: RunContext) -> list[Path]:
+    """The directories that hold the answer key, resolved: fixtures/, evals/ and the case fixture root."""
+    roots = []
+    for path in (REPO_ROOT / "fixtures", REPO_ROOT / "evals", ctx.fixtures):
+        resolved = Path(path).resolve()
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
 def write_settings(ctx: RunContext) -> Path:
     """Eval settings from stream A's settings_gen over the fixture tool classes (pending until merged)."""
     try:
@@ -69,17 +99,62 @@ def write_settings(ctx: RunContext) -> Path:
     settings = settings_gen.generate(tool_classes, server=SERVER)
     settings["permissions"]["allow"] += ["Read", "Grep", "Glob", "Skill", f"Bash({REPO_ROOT}/bin/deskstack:*)"]
     # The answer key (fixture marks, case files) must not be readable by the session under test.
-    hidden = [REPO_ROOT / "fixtures", REPO_ROOT / "evals", ctx.fixtures]
+    hidden = hidden_roots(ctx)
+    run_dir = ctx.run_dir.resolve()
+    covering = [str(path) for path in hidden if run_dir == path or path in run_dir.parents]
+    if covering:
+        raise RunDirDeniedError(f"run directory {run_dir} is under denied {covering}; "
+                                "the session could not list its own files")
     settings["permissions"].setdefault("deny", [])
-    settings["permissions"]["deny"] += [f"{tool}(/{path}/**)" for path in hidden for tool in ("Read", "Grep", "Glob")]
+    settings["permissions"]["deny"] += [f"{tool}(/{path}/**)" for path in hidden for tool in HIDDEN_TOOLS]
     path = ctx.run_dir / "settings.json"
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     return path
 
 
+def clock_note(now: str) -> str:
+    """The case clock as system-prompt text, with today and tomorrow spelled out."""
+    moment = clock.parse(now)
+    tomorrow = moment + timedelta(days=1)
+    return (f"\n\n## Case clock\n\nThe current date and time is {now} "
+            f"({moment.strftime('%A')}). Today is {moment.date().isoformat()} and tomorrow is "
+            f"{tomorrow.date().isoformat()} ({tomorrow.strftime('%A')}). Resolve every relative date "
+            "(today, tomorrow, a weekday name, next week) against this clock, not against any other "
+            "date in your instructions; `DESKSTACK_NOW` holds the same value.\n")
+
+
+def expand_requests(prompt: str, ctx: RunContext) -> str:
+    """Append the id and text of each request id the prompt names (`rq-01 .. rq-10`, `rq-03`).
+
+    Only `id` and `text` leave the fixture: the facts and the expected work type
+    and lane are the answer key. A named id missing from the case's request set
+    is an error, not a silent omission.
+    """
+    wanted: list[str] = []
+    for match in REQUEST_RANGE.finditer(prompt):
+        first, last = int(match.group(1)), int(match.group(2))
+        wanted += [f"rq-{n:02d}" for n in range(first, last + 1)]
+    wanted += REQUEST_ID.findall(REQUEST_RANGE.sub("", prompt))
+    wanted = list(dict.fromkeys(wanted))
+    if not wanted:
+        return prompt
+    if REQUEST_STORE not in ctx.case["fixtures"]:
+        raise ValueError(f"{ctx.case['id']} names {wanted[0]} but not fixture store {REQUEST_STORE}")
+    path = store_dir(ctx.fixtures, REQUEST_STORE) / "requests.jsonl"
+    texts = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            record = json.loads(line)
+            texts[record["id"]] = record["text"]
+    missing = [rid for rid in wanted if rid not in texts]
+    if missing:
+        raise ValueError(f"{ctx.case['id']}: requests {missing} are not in {path.name}")
+    return prompt + "\n\n" + "\n".join(f"{rid}: {texts[rid]}" for rid in wanted)
+
+
 def command(prompt: str, mcp: Path, settings: Path, max_turns: int, permission_mode: str,
-            tools: str = EVAL_TOOLS) -> list[str]:
-    preamble = PREAMBLE.read_text(encoding="utf-8")
+            now: str, tools: str = EVAL_TOOLS) -> list[str]:
+    preamble = PREAMBLE.read_text(encoding="utf-8") + clock_note(now)
     return [claude_cli(), "-p", prompt,
             "--plugin-dir", str(REPO_ROOT),
             "--mcp-config", str(mcp), "--strict-mcp-config",
@@ -91,12 +166,19 @@ def command(prompt: str, mcp: Path, settings: Path, max_turns: int, permission_m
             "--no-session-persistence"]
 
 
-def session(argv: list[str], cwd: Path, out: Path, timeout: int) -> dict:
+def session_env(ctx: RunContext) -> dict:
+    """The process environment of the session: the operator's, with the case values set explicitly."""
+    return {**os.environ, "DESKSTACK_HOME": str(ctx.home), "DESKSTACK_NOW": ctx.now,
+            "DESKSTACK_SEED": "1", "DESKSTACK_FIXTURES": str(ctx.fixtures), "DESKSTACK_SOURCES": ",".join(ctx.sources),
+            "DESKSTACK_EVAL_RUN": str(ctx.run_dir)}
+
+
+def session(argv: list[str], cwd: Path, out: Path, timeout: int, env: dict) -> dict:
     """Run one session, stamping each stream-json line with `_t` (seconds since start)."""
     start = time.monotonic()
     lines = []
     with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, text=True, env=os.environ.copy()) as proc:
+                          stderr=subprocess.PIPE, text=True, env=env) as proc:
         timer = threading.Timer(timeout, proc.kill)
         timer.start()
         try:
@@ -128,10 +210,10 @@ def run_case(ctx: RunContext) -> dict:
     spec = ctx.case.get("agent")
     if not spec:
         raise PendingError(f"{ctx.case['id']} has no agent spec")
-    argv = command(spec["prompt"], write_mcp_config(ctx), write_settings(ctx),
-                   spec.get("max_turns", 12), spec.get("permission_mode", "default"))
+    argv = command(expand_requests(spec["prompt"], ctx), write_mcp_config(ctx), write_settings(ctx),
+                   spec.get("max_turns", 12), spec.get("permission_mode", "default"), ctx.now)
     out = ctx.run_dir / "transcript.jsonl"
-    parsed = session(argv, ctx.run_dir, out, spec.get("timeout_seconds", 300))
+    parsed = session(argv, ctx.run_dir, out, spec.get("timeout_seconds", 300), session_env(ctx))
     return {"output": parsed["final_text"], "transcript": parsed, "transcript_path": str(out),
             "assertions": {}}
 
@@ -152,8 +234,9 @@ def smoke(work_dir: Path, fixtures: Path, spec_path: Path = AGENT_DIR / "smoke.j
     runner.seed_home(ctx)
     with runner.case_environment(ctx):
         settings = REPO_ROOT / spec["settings"]
-        argv = command(spec["prompt"], write_mcp_config(ctx), settings, spec["max_turns"], "default", tools="")
-        parsed = session(argv, run_dir, run_dir / "transcript.jsonl", spec["timeout_seconds"])
+        argv = command(spec["prompt"], write_mcp_config(ctx), settings, spec["max_turns"], "default",
+                       ctx.now, tools="")
+        parsed = session(argv, run_dir, run_dir / "transcript.jsonl", spec["timeout_seconds"], session_env(ctx))
     calls = []
     if ctx.fake_calls.exists():
         calls = [json.loads(l) for l in ctx.fake_calls.read_text(encoding="utf-8").splitlines() if l.strip()]

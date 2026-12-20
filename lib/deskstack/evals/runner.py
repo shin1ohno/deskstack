@@ -27,6 +27,8 @@ import fnmatch
 import importlib
 import json
 import os
+import shutil
+import tempfile
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -223,12 +225,32 @@ def observe(ctx: RunContext, agent_runner=None):
 
 
 # ------------------------------------------------------------------ one case
+def slot_name(case: dict, tier: str) -> str:
+    return f"{case['id']}-{tier}"
+
+
+@contextlib.contextmanager
+def work_area(tier: str, results_dir: Path):
+    """The directory the case slots are built in.
+
+    Unit tier: `<results_dir>/work`. Agent tier: a temporary directory outside
+    the repository, because the session is denied Read, Grep and Glob under
+    evals/ (where results_dir usually lies) and must still see its own run
+    directory. run() copies each agent slot back to `<results_dir>/work`.
+    """
+    if tier != "agent":
+        yield results_dir / "work"
+        return
+    with tempfile.TemporaryDirectory(prefix="deskstack-agent-") as tmp:
+        yield Path(tmp)
+
+
 def run_case(case: dict, tier: str, fixtures: Path, work_dir: Path, env_name: str | None = None,
              agent_runner=None) -> dict:
     started = datetime.now(timezone.utc)
     t0 = time.monotonic()
     env_name = case.get("env") or env_name or "all"
-    slot = work_dir / f"{case['id']}-{tier}"
+    slot = work_dir / slot_name(case, tier)
     run_dir = slot / "run"
     run_dir.mkdir(parents=True, exist_ok=True)
     ctx = RunContext(
@@ -323,14 +345,24 @@ def run(tier: str = "unit", patterns: list[str] | None = None, env_name: str | N
     results_dir.mkdir(parents=True, exist_ok=True)
     schema = contracts.load_schema("eval-result")
     results = []
-    for case in select(cases, tier, patterns):
-        result = run_case(case, tier, Path(fixtures), results_dir / "work", env_name, agent_runner)
-        problems = contracts.validate(result, schema)
-        if problems:
-            result = {**result, "status": "error",
-                      "checks": result["checks"] + [{"check": "result matches eval-result.schema.json",
-                                                     "status": "error", "detail": "; ".join(problems)[:500]}]}
-        (results_dir / f"{case['id']}-{tier}.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        results.append(result)
+    kept = results_dir / "work"
+    with work_area(tier, results_dir) as work_dir:
+        for case in select(cases, tier, patterns):
+            result = run_case(case, tier, Path(fixtures), work_dir, env_name, agent_runner)
+            if work_dir != kept and (work_dir / slot_name(case, tier)).exists():
+                shutil.copytree(work_dir / slot_name(case, tier), kept / slot_name(case, tier),
+                                dirs_exist_ok=True)
+            results.append(finish(result, case, tier, schema, results_dir))
     return results, results_dir
+
+
+def finish(result: dict, case: dict, tier: str, schema: dict, results_dir: Path) -> dict:
+    """Validate one result against the schema and write it beside the others."""
+    problems = contracts.validate(result, schema)
+    if problems:
+        result = {**result, "status": "error",
+                  "checks": result["checks"] + [{"check": "result matches eval-result.schema.json",
+                                                 "status": "error", "detail": "; ".join(problems)[:500]}]}
+    (results_dir / f"{case['id']}-{tier}.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return result

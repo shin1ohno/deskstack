@@ -171,7 +171,11 @@ Statuses:
 `--allow-pending` is for local runs while the streams are apart. CI never sets
 it. Results go to `evals/results/<UTC timestamp>/<ID>-<tier>.json` (git-ignored).
 Each result is valid against `eval-result.schema.json`. The per-case work
-directories sit under `work/` beside them. `--json PATH` also writes all
+directories sit under `work/` beside them. For `--tier agent`, the runner
+builds each work directory in a temporary directory outside the repository and
+copies it to `work/` after the case. The session under test is denied `evals/`,
+so a run directory under `evals/results/` would hide the session's own files
+from it. `--json PATH` also writes all
 results as one array. `--real-run` and `--connector live` exit 3 (gate GT11).
 
 ## Agent tier
@@ -184,10 +188,19 @@ results as one array. `--real-run` and `--connector live` exit 3 (gate GT11).
   environment, plus `--strict-mcp-config`;
 - eval settings from stream A's `settings_gen` over the fixture tool classes,
   plus `Read`, `Grep`, `Glob`, `Skill` and `bin/deskstack` through `Bash`;
-  `Read`, `Grep` and `Glob` are denied under `fixtures/` and `evals/`, so the
-  session under test cannot read the answer key;
+  `Read`, `Grep` and `Glob` are denied under `fixtures/`, `evals/` and the
+  fixture root, so the session under test cannot read the answer key. A run
+  directory under one of those paths is refused (`RunDirDeniedError`, status
+  `error`);
 - `--setting-sources project,local` in an empty run directory;
-- `evals/agent/prompt-preamble.md` appended to the system prompt;
+- `evals/agent/prompt-preamble.md` appended to the system prompt, followed by
+  the case clock: the date and time, the weekday, and tomorrow's date. The
+  model otherwise resolves "tomorrow" against the machine's date. The session
+  environment also sets `DESKSTACK_NOW` to the case clock;
+- the case's `agent.prompt`. When it names request ids (`rq-01 .. rq-10`,
+  `rq-03`), each id and its text from store 13 `requests.jsonl` are appended
+  to the prompt. The facts and the expected work type and lane stay in the
+  fixture. An id missing from the request set is an error;
 - `--output-format stream-json --verbose`, and the case's `max_turns` and
   `permission_mode`;
 - `--no-session-persistence`.
