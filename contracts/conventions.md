@@ -1,0 +1,78 @@
+# Conventions (contract v1)
+
+## Runtime and language
+
+- Python 3.12, standard library only. No third-party package at runtime or in
+  tests. Tests run with `python3 -m unittest discover -s tests -t .` from the
+  repository root (bootstrap adds this to CI).
+- Package `deskstack` lives in `lib/deskstack/`. Every entry point puts `lib/`
+  on `sys.path` itself; nothing is installed.
+- Code, comments, commit messages and specification documents are English.
+  Text the product shows to the user (board, briefs, notices, question
+  options) is Japanese. Fixture content is Japanese.
+- Files are UTF-8, LF line endings, JSON with two-space indent; JSON Lines
+  (`.jsonl`) has one compact object per line, keys in schema order.
+
+## Time
+
+- All timestamps are RFC 3339 with an explicit offset. Product code never calls
+  `datetime.now()` directly: it calls `deskstack.clock.now()`, which returns
+  `DESKSTACK_NOW` when set (RFC 3339, must carry an offset) and the system clock
+  otherwise.
+- The fixture clock is `2027-01-12T10:00:00+09:00` (Tuesday). Fixture time zone
+  is `+09:00`. Working hours default to weekdays 09:00-19:00, configurable.
+- "Business days" skip Saturday and Sunday only (no holiday calendar in v1).
+
+## State directory
+
+- `DESKSTACK_HOME` (default `~/.local/state/deskstack`, created 0700) holds all
+  product state: `ledger.jsonl`, `decisions.jsonl`, `journal.jsonl`,
+  `notices.jsonl`, `queue.jsonl`, `drafts/`, `briefs/`, `env.json`,
+  `config.json`. Tests always set `DESKSTACK_HOME` to a temporary directory.
+- Append-only files are only ever appended to through `deskstack.store`
+  (validate against the schema, then one `write` of one line with `O_APPEND`).
+  Nothing rewrites or deletes a line. Current state is a fold over the events.
+
+## Identifiers
+
+- Person IDs `p-<slug>` (`p-aoki`, `p-mori-ken`, `p-mori-mayu`, `p-ogawa`,
+  `p-self`, ...). Meeting series `s-<slug>`. Source record IDs
+  `<store>:<local-id>`. Ledger items `it-<YYYYMMDD>-<4 hex>`. Drafts
+  `dr-<YYYYMMDD>-<4 hex>`. Eval cases use the IDs of the evaluation catalogue
+  verbatim (`U1-1` ... `G4-2`, `LC-1`).
+- Random parts come from `deskstack.ids.new(prefix)`, which is seeded by
+  `DESKSTACK_SEED` when set (tests and evals set it) so runs are reproducible.
+
+## Schema subset
+
+`deskstack.contracts.validate(instance, schema)` implements this JSON Schema
+subset and nothing else; schemas must not use other keywords:
+`type`, `required`, `properties`, `additionalProperties` (boolean or schema),
+`enum`, `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`,
+`pattern`, `minimum`, `maximum`, `format: date-time`, local `$ref`
+(`#/$defs/...`) and the extension `x-discriminator`
+(`{"property": "kind", "mapping": {"<value>": "#/$defs/<name>"}}`), which
+validates the object additionally against the mapped definition.
+`validate` returns a list of error strings; empty means valid.
+
+## CLI
+
+- `bin/deskstack <command> [args]` imports `deskstack.commands.<command>` (a
+  `-` in the command name becomes `_`) and calls its `main(argv) -> int`; an
+  unknown command exits 2 and lists the modules present. A command module is owned by exactly one
+  stream (plan.md). Output for machines is JSON on stdout; messages for people
+  go to stderr. Exit codes: 0 ok, 1 check failed, 2 usage error, 3 refused by a
+  gate (the refusal names the gate and what to do instead).
+- Command names in v1: bootstrap `contracts`; A `route`, `ledger`, `decide`,
+  `board`, `env`, `setup`, `brief`, `journal`, `metrics`; B `l1`, `digest`;
+  C `eval`, `fixtures`, `fake-mcp`, `realrun`.
+
+## Privacy
+
+- The repository is public. No real person, company, customer, host name,
+  e-mail address, IP address, home path or verbatim copy of a private document
+  may be committed. Fixture people, companies and numbers are fictional; URLs
+  and addresses use `sample.example` (RFC 2606). `tools/check_privacy.py`
+  enforces the generic patterns in CI; a local, uncommitted deny-list
+  (`DESKSTACK_PRIVATE_DENYLIST`, one literal per line) adds personal terms in
+  the pre-push run.

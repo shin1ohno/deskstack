@@ -1,0 +1,44 @@
+{
+  "$id": "deskstack/board.schema.json",
+  "title": "Status board JSON (deskstack board --format json)",
+  "type": "object",
+  "required": ["v", "generated_at", "sources", "columns", "errors"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "generated_at": {"type": "string", "format": "date-time"},
+    "sources": {"type": "object", "required": ["cos", "secretary"], "additionalProperties": false, "properties": {
+      "cos": {"type": "object", "required": ["mode"], "additionalProperties": false, "properties": {
+        "mode": {"enum": ["dump_command", "dump_file", "absent", "error"]},
+        "read_at": {"type": "string", "format": "date-time"},
+        "dump_generated_at": {"type": "string", "format": "date-time"},
+        "error": {"type": "string", "maxLength": 200}}},
+      "secretary": {"type": "object", "required": ["read_at", "items"], "additionalProperties": false, "properties": {
+        "read_at": {"type": "string", "format": "date-time"},
+        "items": {"type": "integer", "minimum": 0}}}}},
+    "columns": {"type": "object", "required": ["you", "working", "done", "waiting"], "additionalProperties": false, "properties": {
+      "you": {"type": "array", "items": {"$ref": "#/$defs/item"}},
+      "working": {"type": "array", "items": {"$ref": "#/$defs/item"}},
+      "done": {"type": "array", "items": {"$ref": "#/$defs/item"}},
+      "waiting": {"type": "array", "items": {"$ref": "#/$defs/item"}}}},
+    "errors": {"type": "array", "items": {"type": "object", "required": ["source", "reason"], "additionalProperties": false, "properties": {
+      "source": {"enum": ["cos", "secretary"]},
+      "id": {"type": "string", "maxLength": 40},
+      "reason": {"type": "string", "maxLength": 200}}}}
+  },
+  "$defs": {
+    "item": {"type": "object", "required": ["id", "source", "title", "state"], "additionalProperties": false, "properties": {
+      "id": {"type": "string", "maxLength": 40},
+      "source": {"enum": ["cos", "secretary"]},
+      "title": {"type": "string", "maxLength": 120},
+      "state": {"type": "string", "maxLength": 20},
+      "next_action": {"type": "string", "maxLength": 120},
+      "due": {"type": "string", "format": "date-time"},
+      "since": {"type": "string", "format": "date-time"},
+      "counterpart": {"type": "string", "maxLength": 80},
+      "controller_tag": {"type": "string", "maxLength": 80},
+      "link": {"type": "string", "maxLength": 300},
+      "seen_at": {"type": "string", "format": "date-time"},
+      "stalled": {"type": "boolean"}}}
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "$id": "deskstack/route.schema.json",
+  "title": "Routing decision (deskstack route). The model supplies facts; the table decides (principle 4).",
+  "type": "object",
+  "required": ["v", "facts", "work_type", "lane", "reasons", "model", "skills", "acknowledge_first"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "facts": {"type": "object", "required": ["writes_repo", "outbound_or_irreversible", "deliverables", "independent_check", "answerable_from_context"], "additionalProperties": false, "properties": {
+      "writes_repo": {"type": "boolean"},
+      "outbound_or_irreversible": {"type": "boolean"},
+      "deliverables": {"type": "integer", "minimum": 0},
+      "independent_check": {"type": "boolean"},
+      "answerable_from_context": {"type": "boolean"},
+      "unsure": {"type": "boolean", "description": "true when the model is not sure of a fact; tips the lane to heavy (迷ったら重い側)."}}},
+    "work_type": {"enum": ["direct", "dig", "write", "expand", "structure", "review", "develop"]},
+    "lane": {"enum": ["direct", "light", "heavy"]},
+    "reasons": {"type": "array", "minItems": 1, "items": {"enum": ["writes_repo", "outbound_or_irreversible", "deliverables_gt_1", "independent_check", "unsure", "answerable_from_context", "light_default", "retry_exhausted"]}},
+    "model": {"type": "object", "required": ["chosen", "first_choice"], "additionalProperties": false, "properties": {
+      "chosen": {"type": "string", "maxLength": 60},
+      "first_choice": {"type": "string", "maxLength": 60},
+      "fallback_reason": {"enum": ["not_approved", "not_available", "harness_default"]}}},
+    "skills": {"type": "array", "maxItems": 12, "items": {"type": "string", "maxLength": 60}},
+    "acknowledge_first": {"type": "boolean", "description": "heavy lane only: return the receipt and the next expected return before anything else (principle 6)."}
+  }
+}

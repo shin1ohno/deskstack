@@ -1,0 +1,44 @@
+{
+  "$id": "deskstack/ledger-item.schema.json",
+  "title": "Secretary ledger event (DESKSTACK_HOME/ledger.jsonl, append-only; current state = fold by item_id)",
+  "type": "object",
+  "required": ["v", "at", "op", "item_id"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "at": {"type": "string", "format": "date-time"},
+    "op": {"enum": ["open", "update", "close"]},
+    "item_id": {"type": "string", "pattern": "^it-[0-9]{8}-[0-9a-f]{4}$"},
+    "kind": {"enum": ["commitment", "awaiting_reply", "decision_pending", "tracking", "light_worker", "draft_pending", "reply_needed"],
+      "description": "Required when op is open; immutable afterwards."},
+    "title": {"type": "string", "maxLength": 120, "description": "Subject and classification only. Never a message body or a person's private circumstances (G3)."},
+    "state": {"enum": ["todo", "doing", "waiting", "needs-user", "done", "failed"],
+      "description": "Checklist states of the Agent Board plus waiting and needs-user."},
+    "counterpart": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"},
+    "decider": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$", "description": "decision_pending only; p-self when the owner decides (P1)."},
+    "due": {"type": "string", "format": "date-time"},
+    "since": {"type": "string", "format": "date-time"},
+    "next_action": {"enum": ["choose", "approve", "reply", "read", "none"]},
+    "options": {"type": "array", "minItems": 3, "maxItems": 4, "items": {"$ref": "#/$defs/option"},
+      "description": "decision_pending only: 2-3 options plus keep-as-is (principle 7)."},
+    "source": {"$ref": "#/$defs/source"},
+    "links": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 300}},
+    "seen_at": {"type": "string", "format": "date-time", "description": "When the source was last read to state this (principle 22)."},
+    "checklist": {"type": "array", "maxItems": 15, "items": {"type": "object", "required": ["text", "state"], "additionalProperties": false, "properties": {
+      "text": {"type": "string", "maxLength": 200},
+      "state": {"enum": ["todo", "doing", "done", "failed"]}}}},
+    "close_reason": {"enum": ["completed", "reply_received", "released", "decided", "expired", "superseded"]},
+    "result_link": {"type": "string", "maxLength": 300}
+  },
+  "$defs": {
+    "option": {"type": "object", "required": ["key", "label", "cost"], "additionalProperties": false, "properties": {
+      "key": {"enum": ["A", "B", "C", "keep"]},
+      "label": {"type": "string", "maxLength": 120},
+      "cost": {"type": "string", "maxLength": 200},
+      "recommended": {"type": "boolean"},
+      "why": {"type": "string", "maxLength": 200}}},
+    "source": {"type": "object", "required": ["kind", "ref"], "additionalProperties": false, "properties": {
+      "kind": {"enum": ["conversation", "loop", "record", "cos_ledger", "decision_log"]},
+      "ref": {"type": "string", "maxLength": 300}}}
+  }
+}

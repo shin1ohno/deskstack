@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""deskstack command dispatcher (contracts/conventions.md, "CLI")."""
+
+import importlib
+import pkgutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+
+
+def available() -> list[str]:
+    import deskstack.commands as commands
+    return sorted(m.name.replace("_", "-") for m in pkgutil.iter_modules(commands.__path__))
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print("usage: deskstack <command> [args]\ncommands: " + ", ".join(available()), file=sys.stderr)
+        return 0 if argv else 2
+    name = argv[0].replace("-", "_")
+    if not name.isidentifier() or name.startswith("_"):
+        print(f"deskstack: unknown command {argv[0]!r}", file=sys.stderr)
+        return 2
+    try:
+        module = importlib.import_module(f"deskstack.commands.{name}")
+    except ModuleNotFoundError as exc:
+        if exc.name != f"deskstack.commands.{name}":
+            raise
+        print(f"deskstack: unknown command {argv[0]!r}; available: {', '.join(available())}",
+              file=sys.stderr)
+        return 2
+    return module.main(argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

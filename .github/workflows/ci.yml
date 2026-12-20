@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: unit tests
+        run: python3 -m unittest discover -s tests -t . -v
+      - name: contracts check
+        run: bin/deskstack contracts check
+      - name: privacy check (files and commits)
+        run: python3 tools/check_privacy.py --commits HEAD
+      - name: ownership check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            python3 tools/check_ownership.py --branch "$GITHUB_HEAD_REF" \
+              --base "origin/$GITHUB_BASE_REF" --head "$PR_HEAD_SHA" --labels "$PR_LABELS"
+          else
+            python3 tools/check_ownership.py --branch "$GITHUB_REF_NAME"
+          fi
+      - name: unit-tier evals
+        run: |
+          if [ -f lib/deskstack/evals/runner.py ]; then
+            bin/deskstack eval run --tier unit
+          else
+            echo "SKIP: eval runner not merged yet (stream C, step C2)"
+          fi

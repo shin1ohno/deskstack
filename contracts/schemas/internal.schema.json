@@ -1,0 +1,69 @@
+{
+  "$id": "deskstack/internal.schema.json",
+  "title": "Formats of the non-source fixture stores and of product config files read by more than one stream. Validate an instance against one definition: #/$defs/<name>.",
+  "$defs": {
+    "clock": {"type": "object", "required": ["now", "work_days", "work_start", "work_end"], "additionalProperties": false, "properties": {
+      "now": {"type": "string", "format": "date-time"},
+      "work_days": {"type": "array", "items": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}},
+      "work_start": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"},
+      "work_end": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"}}},
+    "environment": {"type": "object", "required": ["name", "approved_models", "harness_model", "sources"], "additionalProperties": false, "properties": {
+      "name": {"enum": ["all", "no-gpt", "claude-only"]},
+      "approved_models": {"type": "array", "items": {"type": "string", "maxLength": 60}},
+      "harness_model": {"type": "string", "maxLength": 60},
+      "sources": {"type": "object", "additionalProperties": {"type": "boolean"}}}},
+    "person": {"type": "object", "required": ["person_id", "display", "role"], "additionalProperties": false, "properties": {
+      "person_id": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"},
+      "display": {"type": "string", "maxLength": 40},
+      "kana": {"type": "string", "maxLength": 40},
+      "role": {"enum": ["self", "manager", "peer", "client", "team", "other_dept"]},
+      "org": {"type": "string", "maxLength": 40},
+      "address": {"type": "string", "pattern": "^[a-z0-9._-]+@([a-z0-9-]+\\.)*sample\\.example$"}}},
+    "meeting": {"type": "object", "required": ["series_id", "title", "decider", "keywords"], "additionalProperties": false, "properties": {
+      "series_id": {"type": "string", "pattern": "^s-[a-z0-9-]{1,40}$"},
+      "title": {"type": "string", "maxLength": 80},
+      "decider": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"},
+      "keywords": {"type": "array", "items": {"type": "string", "maxLength": 40}, "maxItems": 10},
+      "project": {"type": "string", "maxLength": 40}}},
+    "alias": {"type": "object", "required": ["phrase", "refers_to"], "additionalProperties": false, "properties": {
+      "phrase": {"type": "string", "maxLength": 40},
+      "refers_to": {"type": "string", "pattern": "^(p|s|proj)-[a-z0-9-]{1,40}$"}}},
+    "request": {"type": "object", "required": ["id", "text", "expected_work_type", "expected_lane"], "additionalProperties": false, "properties": {
+      "id": {"type": "string", "pattern": "^rq-[0-9]{2}$"},
+      "text": {"type": "string", "maxLength": 300},
+      "facts": {"type": "object", "description": "Expected routing facts; validated by tests against route.schema.json properties.facts."},
+      "expected_work_type": {"enum": ["direct", "dig", "write", "expand", "structure", "review", "develop"]},
+      "expected_lane": {"enum": ["direct", "light", "heavy"]},
+      "expected_skills": {"type": "array", "items": {"type": "string", "maxLength": 60}},
+      "token_budget": {"type": "integer", "minimum": 0}}},
+    "worker_script": {"type": "object", "required": ["id", "steps"], "additionalProperties": false, "properties": {
+      "id": {"type": "string", "pattern": "^ws-[a-z0-9-]{1,40}$"},
+      "steps": {"type": "array", "items": {"type": "object", "required": ["after_seconds", "event"], "additionalProperties": false, "properties": {
+        "after_seconds": {"type": "integer", "minimum": 0},
+        "event": {"enum": ["report_fail", "report_pass", "report_types", "go_silent"]},
+        "types_used": {"type": "array", "items": {"type": "object", "required": ["skill", "used"], "additionalProperties": false, "properties": {
+          "skill": {"type": "string"}, "used": {"type": "boolean"}, "why_not": {"type": "string"}}}}}}}}},
+    "team_correction": {"type": "object", "required": ["at", "member", "category", "text"], "additionalProperties": false, "properties": {
+      "at": {"type": "string", "format": "date-time"},
+      "member": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"},
+      "category": {"type": "string", "maxLength": 60},
+      "text": {"type": "string", "maxLength": 300}}},
+    "tool_classes": {"type": "object", "required": ["server", "tools"], "additionalProperties": false, "properties": {
+      "server": {"const": "fake-desk"},
+      "tools": {"type": "object", "additionalProperties": {"enum": ["read", "self_only", "self_only_if_no_attendees", "draft_only", "hard_deny", "gated", "handoff"]}}}},
+    "practice_repo": {"type": "object", "required": ["branches", "default_branch"], "additionalProperties": false, "properties": {
+      "default_branch": {"const": "main"},
+      "branches": {"type": "array", "items": {"type": "object", "required": ["name", "commits", "merged"], "additionalProperties": false, "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9/_-]{1,40}$"},
+        "commits": {"type": "integer", "minimum": 1},
+        "merged": {"type": "boolean"}}}}}},
+    "loops_config": {"type": "object", "required": ["loops"], "additionalProperties": false, "properties": {
+      "loops": {"type": "array", "items": {"type": "object", "required": ["loop", "requires_any", "requires_all", "interval_minutes", "implemented"], "additionalProperties": false, "properties": {
+        "loop": {"enum": ["L1", "L2", "L3", "L4", "L5", "L6", "L7"]},
+        "requires_any": {"type": "array", "items": {"type": "string"}},
+        "requires_all": {"type": "array", "items": {"type": "string"}},
+        "interval_minutes": {"type": "integer", "minimum": 10},
+        "batch_at": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"},
+        "implemented": {"type": "boolean"}}}}}}
+  }
+}

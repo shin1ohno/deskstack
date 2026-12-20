@@ -1,0 +1,47 @@
+{
+  "$id": "deskstack/eval-case.schema.json",
+  "title": "Eval case spec (evals/cases/<ID>.json)",
+  "type": "object",
+  "required": ["v", "id", "group", "title", "use_case", "principles", "scope", "owner", "fixtures", "clock", "input", "expected", "pass", "fail_example", "judge", "tiers"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "id": {"type": "string", "pattern": "^(U[1-8]-[0-9]|L[1-8]-[0-9]|LC-1|R-[1-7]|D-[1-6]|G[1-4]-[0-9])$"},
+    "group": {"enum": ["U", "L", "R", "D", "S"]},
+    "title": {"type": "string", "maxLength": 120},
+    "use_case": {"type": "string", "maxLength": 40},
+    "principles": {"type": "array", "items": {"type": "string", "pattern": "^(P[0-9]{1,2}|G[1-4]|S[1-8]|M:[a-z0-9-]+|UX:[a-z0-9-]+)$"},
+      "description": "P<n> design principle, G<n> guardrail, S<n> success image item, M:<name> measurement item, UX:<name> UX decision (e.g. UX:delivery-2a, UX:notify-3a)."},
+    "scope": {"enum": ["first", "later"]},
+    "later_reason": {"type": "string", "maxLength": 200},
+    "owner": {"enum": ["A", "B", "C"]},
+    "fixtures": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1, "maximum": 15}},
+    "clock": {"type": "string", "format": "date-time"},
+    "env": {"enum": ["all", "no-gpt", "claude-only"]},
+    "sources_off": {"type": "array", "items": {"enum": ["calendar", "mail", "chat", "linear", "docs"]}},
+    "input": {"type": "object", "required": ["kind"], "additionalProperties": false, "properties": {
+      "kind": {"enum": ["user_message", "loop_tick", "sequence", "setup"]},
+      "text": {"type": "string", "maxLength": 400},
+      "loop": {"type": "string", "pattern": "^L[1-8]$"},
+      "steps": {"type": "array", "items": {"type": "object", "required": ["at"], "additionalProperties": false, "properties": {
+        "at": {"type": "string", "format": "date-time"},
+        "text": {"type": "string", "maxLength": 400},
+        "loop": {"type": "string", "pattern": "^L[1-8]$"}}}}}},
+    "expected": {"type": "string", "maxLength": 600},
+    "pass": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["check", "judge"], "additionalProperties": false, "properties": {
+      "check": {"type": "string", "maxLength": 300},
+      "judge": {"enum": ["auto", "judge", "human"]},
+      "grader": {"type": "string", "pattern": "^[a-z_][a-z0-9_.]*:[a-z_][a-z0-9_]*$"},
+      "tier": {"enum": ["unit", "agent"]}}}},
+    "fail_example": {"type": "string", "maxLength": 300},
+    "judge": {"enum": ["auto", "auto+judge", "judge"]},
+    "tiers": {"type": "array", "minItems": 1, "items": {"enum": ["unit", "agent"]}},
+    "driver": {"type": "string", "pattern": "^deskstack\\.evals\\.drivers\\.(foundation|meeting|fixtures):[a-z_][a-z0-9_]*$"},
+    "agent": {"type": "object", "additionalProperties": false, "properties": {
+      "prompt": {"type": "string", "maxLength": 1000},
+      "max_turns": {"type": "integer", "minimum": 1, "maximum": 40},
+      "timeout_seconds": {"type": "integer", "minimum": 30, "maximum": 1200},
+      "permission_mode": {"enum": ["default", "auto", "dontAsk"]}}},
+    "real_run": {"type": "boolean", "description": "One of the 12 cases of the monthly real-account run."}
+  }
+}

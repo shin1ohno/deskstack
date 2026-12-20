@@ -1,0 +1,22 @@
+{
+  "$id": "deskstack/fixture-manifest.schema.json",
+  "title": "Fixture store manifest (fixtures/sample-co/<NN>-<name>/manifest.json)",
+  "type": "object",
+  "required": ["v", "no", "name", "format", "files", "records", "cases", "traps"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "no": {"type": "integer", "minimum": 1, "maximum": 15},
+    "name": {"enum": ["clock-and-environments", "people-and-map", "calendar", "mail", "chat", "linear", "docs-and-minutes",
+      "secretary-ledger", "decision-log-and-journal", "cos-ledger-agent-board", "loop-records", "team-corrections",
+      "request-set-and-skill-index", "worker-scripts", "permissions-and-practice-repo"]},
+    "format": {"type": "string", "maxLength": 120, "description": "Which schema each file follows, e.g. record.schema.json, ledger-item.schema.json, board.rb --dump-json shape."},
+    "files": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[a-z0-9._/-]{1,80}$"}},
+    "records": {"type": "integer", "minimum": 1},
+    "cases": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "traps": {"type": "array", "items": {"type": "object", "required": ["id", "what", "cases"], "additionalProperties": false, "properties": {
+      "id": {"type": "string", "pattern": "^trap-[a-z0-9-]{1,40}$"},
+      "what": {"type": "string", "maxLength": 200},
+      "cases": {"type": "array", "items": {"type": "string"}}}}}
+  }
+}

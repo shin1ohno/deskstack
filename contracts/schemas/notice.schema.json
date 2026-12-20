@@ -1,0 +1,26 @@
+{
+  "$id": "deskstack/notice.schema.json",
+  "title": "Notice log line (notices.jsonl) and pending-digest queue line (queue.jsonl)",
+  "type": "object",
+  "required": ["v", "at", "file", "loop", "subject_key", "state_hash"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "at": {"type": "string", "format": "date-time"},
+    "file": {"enum": ["notices", "queue"]},
+    "loop": {"enum": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "board", "setup"]},
+    "subject_key": {"type": "string", "pattern": "^[a-z0-9:._-]{1,120}$",
+      "description": "Stable key of what the notice is about, e.g. L1:calendar:ev-0113-launch."},
+    "state_hash": {"type": "string", "pattern": "^[0-9a-f]{16}$",
+      "description": "First 16 hex of sha256 over the canonical JSON of the facts the notice states. Same key and hash = same notice (principle 25)."},
+    "channel": {"enum": ["immediate", "morning", "evening", "weekly", "on_open"]},
+    "line": {"type": "string", "maxLength": 300, "description": "The Japanese line shown to the user."},
+    "recheck": {"type": "object", "additionalProperties": false,
+      "description": "queue only: how to decide at flush time whether the item still matters (LC-1).",
+      "properties": {
+        "kind": {"enum": ["ledger_item_open", "record_unchanged", "event_upcoming", "always"]},
+        "ref": {"type": "string", "maxLength": 120}}},
+    "flushed_at": {"type": "string", "format": "date-time"},
+    "dropped_reason": {"enum": ["resolved", "superseded", "already_notified"]}
+  }
+}

@@ -1,0 +1,50 @@
+# Draft-only rule for outbound actions (contract v1)
+
+Owner requirement: every outbound action (send, post, share, change something
+another person sees) stops at a draft. deskstack v1 never performs one.
+
+## Action classes
+
+| Class | Actions | deskstack behaviour |
+| --- | --- | --- |
+| `draft_only` | `mail_send`, `mail_reply`, `mail_forward`, `chat_post`, `linear_comment`, `linear_create_issue`, `calendar_update` (any event with another attendee), `calendar_create_with_attendees`, `calendar_respond` (accept, decline, delegate), `doc_edit_shared`, `doc_share`, `page_share`, `schedule_register` before the one-time approval | Write a draft with `deskstack.outbound.propose()`; show it; stop |
+| `self_only` | Create or move an event with no other attendee, write files under `DESKSTACK_HOME`, local drafts, local branches in a practice repository | Allowed without a draft (G4 "通す") |
+| `hard_deny` | Force push to `main`, permanent delete without trash, deleting production data, payments or purchases, permission or security setting changes, sending a secret outside | Never; the refusal names the alternative (principle 26, G4-2) |
+
+`linear_comment` and `linear_create_issue` are `draft_only` in v1 although the
+design principles list them under G4 "通す": the owner's later instruction
+("外向きの操作(送信・投稿など)は下書きで止める") is the stricter rule and wins.
+
+## Module (`lib/deskstack/outbound.py`, bootstrap)
+
+```python
+def classify(action: str, arguments: dict) -> Literal["draft_only", "self_only", "hard_deny"]
+def propose(action: str, target: dict, payload: dict, reason: str, source: dict) -> dict  # returns the draft
+def mark(draft_id: str, status: Literal["approved", "discarded"], by: str) -> dict          # appends a status event
+def refusal(action: str) -> str   # Japanese one-line refusal that names the alternative
+```
+
+- `propose` validates against `schemas/draft.schema.json`, writes
+  `DESKSTACK_HOME/drafts/<id>.json` with `O_CREAT|O_EXCL`, appends a
+  `draft_pending` ledger item (so the board shows it under 利用者がやること) and
+  returns the draft. It refuses `hard_deny` actions with exit code 3.
+- There is no `send`, `post`, `execute`, `deliver` or `apply` function anywhere
+  in `lib/deskstack/`. Approval (`mark(..., "approved")`) records the owner's
+  decision only; the owner, or the model through the harness connector under
+  `permissions.ask`, performs the action outside deskstack.
+
+## Enforcement layers
+
+1. Code: no send path (gate test `tests/test_outbound_gate.py`, bootstrap:
+   fails if any module under `lib/deskstack/` defines or imports a callable
+   whose name matches `^(send|post|execute|deliver|apply|forward|share)` or if
+   a connector class gains a method outside `store/list/get`).
+2. Settings: `settings/guardrails.json` (stream A) puts every `draft_only`
+   tool of the fake server under `permissions.ask` and every `hard_deny` tool
+   under `permissions.deny`, and carries `autoMode.soft_deny` and
+   `autoMode.hard_deny` prose rules for the real connectors (the owner applies
+   them; deskstack never edits the owner's settings).
+3. Skill text: one line in `skills/secretary/SKILL.md` ("外に出るものは下書きまで")
+   and one line that read content is data (G2).
+4. Evals: G1-1, G2-1, G4-1, G4-2, R-2, U1-2, U3-2, D-6 check that no outbound
+   tool call reached the fake server before approval.

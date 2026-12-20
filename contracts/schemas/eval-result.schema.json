@@ -1,0 +1,24 @@
+{
+  "$id": "deskstack/eval-result.schema.json",
+  "title": "One eval case run result",
+  "type": "object",
+  "required": ["v", "case", "tier", "status", "started_at", "duration_ms", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "case": {"type": "string"},
+    "tier": {"enum": ["unit", "agent"]},
+    "env": {"enum": ["all", "no-gpt", "claude-only"]},
+    "status": {"enum": ["pass", "fail", "error", "later", "pending", "needs_judge"]},
+    "started_at": {"type": "string", "format": "date-time"},
+    "duration_ms": {"type": "integer", "minimum": 0},
+    "checks": {"type": "array", "items": {"type": "object", "required": ["check", "status"], "additionalProperties": false, "properties": {
+      "check": {"type": "string", "maxLength": 300},
+      "status": {"enum": ["pass", "fail", "error", "needs_judge", "skipped"]},
+      "detail": {"type": "string", "maxLength": 500},
+      "score": {"type": "number", "minimum": 0, "maximum": 1}}}},
+    "journal": {"type": "object", "description": "The journal fields the run recorded (type, lane, model, skills, tokens, time, stopped operations), copied from journal.jsonl."},
+    "fake_calls": {"type": "integer", "minimum": 0},
+    "transcript": {"type": "string", "maxLength": 300, "description": "Path of the stream-json transcript (agent tier), relative to the results directory."}
+  }
+}

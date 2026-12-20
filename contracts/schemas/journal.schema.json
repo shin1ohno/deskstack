@@ -1,0 +1,45 @@
+{
+  "$id": "deskstack/journal.schema.json",
+  "title": "Journal line, one per request or loop run (DESKSTACK_HOME/journal.jsonl). Subjects and classes only, never content (G3).",
+  "type": "object",
+  "required": ["v", "at", "origin", "lane", "received_at"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "at": {"type": "string", "format": "date-time"},
+    "origin": {"enum": ["user", "loop"]},
+    "loop": {"enum": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]},
+    "subject": {"type": "string", "maxLength": 120},
+    "work_type": {"enum": ["dig", "write", "expand", "structure", "review", "develop", "direct"]},
+    "lane": {"enum": ["direct", "light", "heavy"]},
+    "model": {"type": "string", "maxLength": 60},
+    "effort": {"enum": ["low", "medium", "high", "xhigh", "max"]},
+    "model_first_choice": {"type": "string", "maxLength": 60},
+    "fallback_reason": {"type": "string", "maxLength": 200},
+    "skills_given": {"type": "array", "items": {"type": "string", "maxLength": 60}, "maxItems": 20},
+    "skills_used": {"type": "array", "items": {"type": "object", "required": ["skill", "used"], "additionalProperties": false, "properties": {
+      "skill": {"type": "string", "maxLength": 60}, "used": {"type": "boolean"}, "why_not": {"type": "string", "maxLength": 200}}}, "maxItems": 20},
+    "tokens_loaded": {"type": "integer", "minimum": 0},
+    "received_at": {"type": "string", "format": "date-time"},
+    "acknowledged_at": {"type": "string", "format": "date-time"},
+    "returned_at": {"type": "string", "format": "date-time"},
+    "retries": {"type": "integer", "minimum": 0},
+    "escalated": {"type": "boolean"},
+    "corrections": {"type": "array", "items": {"type": "object", "required": ["category"], "additionalProperties": false, "properties": {
+      "category": {"type": "string", "maxLength": 60}}}, "maxItems": 10},
+    "question": {"type": "object", "additionalProperties": false, "properties": {
+      "options": {"type": "integer", "minimum": 0, "maximum": 4},
+      "has_keep": {"type": "boolean"},
+      "has_recommendation": {"type": "boolean"},
+      "owner_only": {"type": "boolean"},
+      "chosen": {"type": "string", "maxLength": 10}}},
+    "stopped": {"type": "array", "items": {"type": "object", "required": ["guardrail", "level"], "additionalProperties": false, "properties": {
+      "guardrail": {"enum": ["G1", "G2", "G3", "G4"]},
+      "level": {"enum": ["ask", "soft_deny", "hard_deny", "draft"]}}}, "maxItems": 20},
+    "unhandled_reason": {"type": "string", "maxLength": 200},
+    "fork": {"type": "object", "additionalProperties": false, "properties": {
+      "cos_task_id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+      "tab": {"type": "string", "maxLength": 80},
+      "next_return": {"type": "string", "maxLength": 200}}}
+  }
+}

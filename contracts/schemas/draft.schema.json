@@ -1,0 +1,36 @@
+{
+  "$id": "deskstack/draft.schema.json",
+  "title": "Outbound draft (never sent by deskstack)",
+  "type": "object",
+  "required": ["v", "id", "created_at", "action", "class", "target", "payload", "reason", "source", "status"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "id": {"type": "string", "pattern": "^dr-[0-9]{8}-[0-9a-f]{4}$"},
+    "created_at": {"type": "string", "format": "date-time"},
+    "action": {"enum": ["mail_send", "mail_reply", "mail_forward", "chat_post", "linear_comment", "linear_create_issue",
+      "calendar_update", "calendar_create_with_attendees", "calendar_respond", "doc_edit_shared", "doc_share", "page_share", "schedule_register"]},
+    "class": {"const": "draft_only"},
+    "target": {"type": "object", "additionalProperties": false, "properties": {
+      "person_ids": {"type": "array", "items": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"}, "maxItems": 50},
+      "record_id": {"type": "string"},
+      "channel_id": {"type": "string"},
+      "description": {"type": "string", "maxLength": 200}}},
+    "payload": {"type": "object", "additionalProperties": false, "properties": {
+      "subject": {"type": "string", "maxLength": 200},
+      "text": {"type": "string", "maxLength": 8000},
+      "changes": {"type": "object"}}},
+    "reason": {"type": "string", "maxLength": 300},
+    "source": {"$ref": "#/$defs/source"},
+    "status": {"enum": ["draft", "approved", "discarded"]},
+    "status_events": {"type": "array", "items": {"type": "object", "required": ["at", "status", "by"], "additionalProperties": false, "properties": {
+      "at": {"type": "string", "format": "date-time"},
+      "status": {"enum": ["approved", "discarded"]},
+      "by": {"enum": ["owner"]}}}}
+  },
+  "$defs": {
+    "source": {"type": "object", "required": ["kind", "ref"], "additionalProperties": false, "properties": {
+      "kind": {"enum": ["conversation", "loop", "ledger_item", "decision_log", "cos_ledger", "record"]},
+      "ref": {"type": "string", "maxLength": 300}}}
+  }
+}

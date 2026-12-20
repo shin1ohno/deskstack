@@ -1,0 +1,16 @@
+{
+  "name": "deskstack",
+  "owner": {
+    "name": "shin1ohno"
+  },
+  "metadata": {
+    "description": "deskstack: a secretary skill collection for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "deskstack",
+      "source": "./",
+      "description": "Secretary skill collection (in development; outbound actions stop at drafts)."
+    }
+  ]
+}

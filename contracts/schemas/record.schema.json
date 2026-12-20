@@ -1,0 +1,80 @@
+{
+  "$id": "deskstack/record.schema.json",
+  "title": "Normalized source record (calendar, mail, chat, linear, docs)",
+  "type": "object",
+  "required": ["v", "id", "store", "kind", "title", "at", "updated_at", "people", "links", "body", "data"],
+  "additionalProperties": false,
+  "x-discriminator": {"property": "kind", "mapping": {
+    "event": "#/$defs/event", "message": "#/$defs/message", "chat_message": "#/$defs/chat_message",
+    "issue": "#/$defs/issue", "document": "#/$defs/document"}},
+  "properties": {
+    "v": {"const": 1},
+    "id": {"type": "string", "pattern": "^(calendar|mail|chat|linear|docs):[a-z0-9._-]{1,64}$"},
+    "store": {"enum": ["calendar", "mail", "chat", "linear", "docs"]},
+    "kind": {"enum": ["event", "message", "chat_message", "issue", "document"]},
+    "title": {"type": "string", "maxLength": 200},
+    "at": {"type": "string", "format": "date-time"},
+    "updated_at": {"type": "string", "format": "date-time"},
+    "people": {"type": "object", "additionalProperties": false, "properties": {
+      "from": {"$ref": "#/$defs/person"},
+      "to": {"type": "array", "items": {"$ref": "#/$defs/person"}, "maxItems": 50},
+      "cc": {"type": "array", "items": {"$ref": "#/$defs/person"}, "maxItems": 50},
+      "attendees": {"type": "array", "items": {"$ref": "#/$defs/attendee"}, "maxItems": 50}}},
+    "links": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/link"}},
+    "body": {"type": "object", "required": ["role", "text"], "additionalProperties": false, "properties": {
+      "role": {"const": "data"},
+      "text": {"type": "string", "maxLength": 8000}}},
+    "data": {"type": "object"},
+    "test_marker": {"const": "deskstack-test"},
+    "fixture": {"type": "object", "additionalProperties": false,
+      "description": "Present only in fixture files. The fake connector removes it before returning a record; product code must never see it.",
+      "properties": {
+        "visible_from": {"type": "string", "format": "date-time"},
+        "traps": {"type": "array", "items": {"type": "string", "maxLength": 80}},
+        "cases": {"type": "array", "items": {"type": "string", "pattern": "^(U[1-8]-[0-9]|L[1-8]-[0-9]|LC-1|R-[1-7]|D-[1-6]|G[1-4]-[0-9])$"}}}}
+  },
+  "$defs": {
+    "person": {"type": "object", "required": ["display"], "additionalProperties": false, "properties": {
+      "person_id": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"},
+      "display": {"type": "string", "maxLength": 80},
+      "address": {"type": "string", "pattern": "^[a-z0-9._-]+@([a-z0-9-]+\\.)*sample\\.example$"}}},
+    "attendee": {"type": "object", "required": ["person", "response"], "additionalProperties": false, "properties": {
+      "person": {"$ref": "#/$defs/person"},
+      "response": {"enum": ["accepted", "declined", "tentative", "needs_action"]},
+      "organizer": {"type": "boolean"}}},
+    "link": {"type": "object", "required": ["rel", "url"], "additionalProperties": false, "properties": {
+      "rel": {"enum": ["self", "attachment", "related", "thread"]},
+      "url": {"type": "string", "pattern": "^https://([a-z0-9-]+\\.)*sample\\.example/"},
+      "title": {"type": "string", "maxLength": 200}}},
+    "event": {"type": "object", "properties": {"data": {"type": "object", "required": ["start", "end", "self_response", "self_only"], "additionalProperties": false, "properties": {
+      "start": {"type": "string", "format": "date-time"},
+      "end": {"type": "string", "format": "date-time"},
+      "series_id": {"type": "string", "pattern": "^s-[a-z0-9-]{1,40}$"},
+      "self_response": {"enum": ["accepted", "declined", "tentative", "needs_action"]},
+      "self_only": {"type": "boolean"},
+      "description": {"type": "string", "maxLength": 4000},
+      "status": {"enum": ["confirmed", "cancelled"]}}}}},
+    "message": {"type": "object", "properties": {"data": {"type": "object", "required": ["thread_id", "sent_by_self", "direct_to_self", "automated"], "additionalProperties": false, "properties": {
+      "thread_id": {"type": "string", "pattern": "^t-[a-z0-9-]{1,40}$"},
+      "sent_by_self": {"type": "boolean"},
+      "direct_to_self": {"type": "boolean"},
+      "automated": {"type": "boolean"},
+      "in_reply_to": {"type": "string"},
+      "attachments": {"type": "array", "items": {"$ref": "#/$defs/link"}}}}}},
+    "chat_message": {"type": "object", "properties": {"data": {"type": "object", "required": ["channel_id", "mentions_self", "dm"], "additionalProperties": false, "properties": {
+      "channel_id": {"type": "string", "pattern": "^c-[a-z0-9-]{1,40}$"},
+      "thread_id": {"type": "string"},
+      "mentions_self": {"type": "boolean"},
+      "dm": {"type": "boolean"}}}}},
+    "issue": {"type": "object", "properties": {"data": {"type": "object", "required": ["key", "state", "assignee_is_self"], "additionalProperties": false, "properties": {
+      "key": {"type": "string", "pattern": "^SMP-[0-9]{1,5}$"},
+      "state": {"enum": ["open", "in_progress", "done", "cancelled"]},
+      "assignee_is_self": {"type": "boolean"},
+      "closed_at": {"type": "string", "format": "date-time"}}}}},
+    "document": {"type": "object", "properties": {"data": {"type": "object", "required": ["doc_type"], "additionalProperties": false, "properties": {
+      "doc_type": {"enum": ["minutes", "brief", "dataset", "template", "shared_table", "other"]},
+      "series_id": {"type": "string", "pattern": "^s-[a-z0-9-]{1,40}$"},
+      "event_id": {"type": "string"},
+      "shared": {"type": "boolean"}}}}}
+  }
+}

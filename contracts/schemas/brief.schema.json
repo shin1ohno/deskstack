@@ -1,0 +1,55 @@
+{
+  "$id": "deskstack/brief.schema.json",
+  "title": "Loop L1 output: triage proposal for a day's meetings and one brief per meeting to prepare (DESKSTACK_HOME/briefs/<date>/<run>.json)",
+  "type": "object",
+  "required": ["v", "run_at", "for_date", "trigger", "triage", "briefs", "seen"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "run_at": {"type": "string", "format": "date-time"},
+    "for_date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "trigger": {"enum": ["evening_batch", "new_within_3h", "changed", "manual"]},
+    "triage": {"type": "array", "items": {"$ref": "#/$defs/triage"}},
+    "triage_question": {"$ref": "#/$defs/question",
+      "description": "The one confirmation asked of the user (principle 7): proposed classes as option A, plus at most one alternative and keep-as-is."},
+    "briefs": {"type": "array", "items": {"$ref": "#/$defs/brief"}},
+    "seen": {"type": "array", "items": {"type": "object", "required": ["store", "read_at"], "additionalProperties": false, "properties": {
+      "store": {"enum": ["calendar", "mail", "chat", "linear", "docs", "ledger", "decisions"]},
+      "read_at": {"type": "string", "format": "date-time"}}}}
+  },
+  "$defs": {
+    "triage": {"type": "object", "required": ["event_id", "title", "start", "class", "why"], "additionalProperties": false, "properties": {
+      "event_id": {"type": "string"},
+      "title": {"type": "string", "maxLength": 200},
+      "start": {"type": "string", "format": "date-time"},
+      "class": {"enum": ["prepare", "read_only", "skip", "no_brief"],
+        "description": "prepare: brief; read_only: list reads only; skip: proposes declining or a delegate (draft only); no_brief: self-only, declined, or unchanged recurring meeting, never shown as a brief."},
+      "why": {"enum": ["new", "materials_added", "agenda_changed", "attendees_changed", "time_changed", "unchanged_recurring", "self_only", "declined", "user_choice"]},
+      "draft_ids": {"type": "array", "items": {"type": "string", "pattern": "^dr-[0-9]{8}-[0-9a-f]{4}$"}}}},
+    "question": {"type": "object", "required": ["text", "options"], "additionalProperties": false, "properties": {
+      "text": {"type": "string", "maxLength": 200},
+      "options": {"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "object", "required": ["key", "label", "cost"], "additionalProperties": false, "properties": {
+        "key": {"enum": ["A", "B", "C", "keep"]},
+        "label": {"type": "string", "maxLength": 160},
+        "cost": {"type": "string", "maxLength": 160},
+        "recommended": {"type": "boolean"}}}}}},
+    "brief": {"type": "object", "required": ["event_id", "title", "start", "decisions", "decider", "missing_numbers", "reversibility", "reads", "my_commitments", "structuring_needed"], "additionalProperties": false, "properties": {
+      "event_id": {"type": "string"},
+      "title": {"type": "string", "maxLength": 200},
+      "start": {"type": "string", "format": "date-time"},
+      "decisions": {"type": "array", "maxItems": 8, "items": {"type": "object", "required": ["point", "basis"], "additionalProperties": false, "properties": {
+        "point": {"type": "string", "maxLength": 160},
+        "basis": {"enum": ["fact", "estimate"]},
+        "sources": {"type": "array", "maxItems": 5, "items": {"type": "string", "pattern": "^(calendar|mail|chat|linear|docs):[a-z0-9._-]{1,64}$"}}}}},
+      "decider": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"},
+      "missing_numbers": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 120}},
+      "reversibility": {"enum": ["reversible", "costly", "irreversible", "unknown"]},
+      "reads": {"type": "array", "maxItems": 3, "items": {"type": "object", "required": ["title", "url"], "additionalProperties": false, "properties": {
+        "title": {"type": "string", "maxLength": 200},
+        "url": {"type": "string", "maxLength": 300}}}},
+      "my_commitments": {"type": "array", "maxItems": 10, "items": {"type": "string", "pattern": "^it-[0-9]{8}-[0-9a-f]{4}$"}},
+      "structuring_needed": {"type": "boolean", "description": "true when decisions >= 3; the structured sheet itself is later scope."},
+      "predicted_points": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 160},
+        "description": "Kept for the L5 hit-rate check (success image 5), later scope."}}}
+  }
+}

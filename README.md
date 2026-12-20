@@ -1,1 +1,45 @@
 # deskstack
+
+deskstack is a Claude Code plugin with a secretary skill and a `/secretary`
+command. The secretary answers simple requests directly, hands light work to a
+subagent and heavy work to a Chief of Staff controller, keeps a ledger of what
+it holds for you, shows a four-column status board, and prepares briefs for
+new meetings (loop L1).
+
+Status: in development. The first version is being built in three parallel
+streams (see `docs/streams.md`). Every outbound action (sending mail, posting,
+sharing, changing what another person sees) stops at a draft: deskstack has no
+code path that sends anything.
+
+## Install
+
+```
+/plugin marketplace add shin1ohno/deskstack
+/plugin install deskstack --marketplace shin1ohno/deskstack
+```
+
+The status board reads the Chief of Staff ledger only through the Agent
+Board's JSON export. To use it, set the path of the Agent Board's `board.rb`
+as `cos.board_rb` in `config.json` under the state directory
+(`DESKSTACK_HOME`, default `~/.local/state/deskstack`). Nothing
+machine-specific is committed to this repository.
+
+## Development
+
+Python 3.12, standard library only.
+
+```
+python3 -m unittest discover -s tests -t .
+bin/deskstack contracts check
+python3 tools/check_privacy.py --commits HEAD
+python3 tools/check_ownership.py --branch "$(git branch --show-current)"
+claude plugin validate .
+```
+
+`contracts/` holds the shared contracts the streams build against.
+
+## Test data
+
+All test data describes a fictional company, Sample Co. (サンプル社). People,
+companies, numbers and documents are invented; every address and URL uses the
+reserved domain `sample.example`.

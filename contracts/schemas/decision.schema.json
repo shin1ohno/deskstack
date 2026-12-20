@@ -1,0 +1,24 @@
+{
+  "$id": "deskstack/decision.schema.json",
+  "title": "Decision log line (DESKSTACK_HOME/decisions.jsonl, append-only, principle 13)",
+  "type": "object",
+  "required": ["v", "at", "decision", "reason", "source", "decider"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {"const": 1},
+    "at": {"type": "string", "format": "date-time"},
+    "decision": {"type": "string", "maxLength": 200},
+    "reason": {"type": "string", "maxLength": 300},
+    "decider": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"},
+    "source": {"type": "object", "required": ["kind", "ref"], "additionalProperties": false, "properties": {
+      "kind": {"enum": ["conversation", "cos_ledger", "decision_log"],
+        "description": "Where the decision was recorded. A document that only lists options is never a source (principle 17)."},
+      "ref": {"type": "string", "maxLength": 300}}},
+    "item_id": {"type": "string", "pattern": "^it-[0-9]{8}-[0-9a-f]{4}$"},
+    "review_on": {"type": "string", "format": "date-time"},
+    "kind": {"enum": ["decision", "correction", "result"], "description": "correction rows carry a category; result rows point back with refers_to."},
+    "category": {"type": "string", "maxLength": 60},
+    "refers_to": {"type": "string", "maxLength": 40},
+    "result": {"type": "string", "maxLength": 300}
+  }
+}

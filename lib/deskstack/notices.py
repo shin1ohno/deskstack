@@ -1,0 +1,70 @@
+"""Notice log and pending-digest queue (principle 25, contracts/schemas/notice.schema.json).
+
+Gate GT03: a notice whose subject key and state hash equal the last notice
+recorded for that key is not sent again.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from deskstack import clock, store
+
+
+def state_hash(facts) -> str:
+    """First 16 hex of sha256 over the canonical JSON of the facts a notice states."""
+    canonical = json.dumps(facts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _last_hash(subject_key: str) -> str | None:
+    last = None
+    for line in store.read_all("notices"):
+        if line["subject_key"] == subject_key:
+            last = line["state_hash"]
+    return last
+
+
+def should_notify(subject_key: str, state_hash_value: str) -> bool:
+    """False when the last notice for this key stated the same facts."""
+    return _last_hash(subject_key) != state_hash_value
+
+
+def record(loop: str, subject_key: str, state_hash_value: str, channel: str, line: str) -> dict:
+    """Append a sent notice to notices.jsonl."""
+    return store.append("notices", {
+        "v": 1, "at": clock.stamp(), "file": "notices", "loop": loop,
+        "subject_key": subject_key, "state_hash": state_hash_value,
+        "channel": channel, "line": line,
+    })
+
+
+def enqueue(loop: str, subject_key: str, state_hash_value: str, channel: str, line: str,
+            recheck: dict) -> dict:
+    """Hold a notice for the next session (delivery 2A); `recheck` says how to confirm it at flush time."""
+    return store.append("queue", {
+        "v": 1, "at": clock.stamp(), "file": "queue", "loop": loop,
+        "subject_key": subject_key, "state_hash": state_hash_value,
+        "channel": channel, "line": line, "recheck": recheck,
+    })
+
+
+def pending() -> list[dict]:
+    """Queued notices that no later queue line has flushed or dropped."""
+    lines = store.read_all("queue")
+    done = {(q["subject_key"], q["state_hash"]) for q in lines if "flushed_at" in q}
+    return [q for q in lines
+            if "flushed_at" not in q and (q["subject_key"], q["state_hash"]) not in done]
+
+
+def mark_flushed(entry: dict, dropped_reason: str | None = None) -> dict:
+    """Append a queue line that closes `entry`, optionally saying why it was dropped."""
+    closing = {
+        "v": 1, "at": clock.stamp(), "file": "queue", "loop": entry["loop"],
+        "subject_key": entry["subject_key"], "state_hash": entry["state_hash"],
+        "flushed_at": clock.stamp(),
+    }
+    if dropped_reason is not None:
+        closing["dropped_reason"] = dropped_reason
+    return store.append("queue", closing)
