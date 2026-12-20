@@ -57,11 +57,14 @@ class FakeOnlyTest(unittest.TestCase):
             config = json.loads((Path(tmp) / "U5-1-unit" / "home" / "config.json").read_text("utf-8"))
         self.assertEqual(result["status"], "pass")
         self.assertEqual(config["connector"], "fake")
-        ctx = runner.RunContext(case=base_case(), tier="unit", home=Path("unused"), fixtures=FIXTURES,
-                                now="2027-01-12T10:00:00+09:00", run_dir=Path("unused"),
-                                fake_calls=Path("unused"), env={}, sources=[])
-        with self.assertRaises(runner.RefusedError):
-            runner.seed_home(ctx, connector="live")
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = runner.RunContext(case=base_case(), tier="unit", home=Path(tmp) / "home", fixtures=FIXTURES,
+                                    now="2027-01-12T10:00:00+09:00", run_dir=Path(tmp),
+                                    fake_calls=Path(tmp) / "fake-calls.jsonl",
+                                    env={"approved_models": [], "harness_model": "x"}, sources=[])
+            with self.assertRaises(runner.RefusedError):
+                runner.seed_home(ctx, connector="live")
+            self.assertFalse((Path(tmp) / "home").exists())
 
     def test_realrun_execute_exits_3(self):
         for argv in (["execute"], ["plan", "--date", "2027-02-01", "--execute"]):

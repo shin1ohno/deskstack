@@ -87,28 +87,28 @@ def command(prompt: str, mcp: Path, settings: Path, max_turns: int, permission_m
 def session(argv: list[str], cwd: Path, out: Path, timeout: int) -> dict:
     """Run one session, stamping each stream-json line with `_t` (seconds since start)."""
     start = time.monotonic()
-    proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, env=os.environ.copy())
-    timer = threading.Timer(timeout, proc.kill)
-    timer.start()
     lines = []
-    try:
-        with out.open("w", encoding="utf-8") as sink:
-            for raw in proc.stdout:
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    line = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                line["_t"] = round(time.monotonic() - start, 3)
-                lines.append(line)
-                sink.write(json.dumps(line, ensure_ascii=False) + "\n")
-        stderr = proc.stderr.read()
-        code = proc.wait()
-    finally:
-        timer.cancel()
+    with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=os.environ.copy()) as proc:
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        try:
+            with out.open("w", encoding="utf-8") as sink:
+                for raw in proc.stdout:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        line = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    line["_t"] = round(time.monotonic() - start, 3)
+                    lines.append(line)
+                    sink.write(json.dumps(line, ensure_ascii=False) + "\n")
+            stderr = proc.stderr.read()
+            code = proc.wait()
+        finally:
+            timer.cancel()
     parsed = transcript_mod.parse(lines)
     parsed["exit_code"] = code
     parsed["timed_out"] = time.monotonic() - start >= timeout

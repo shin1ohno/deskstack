@@ -26,8 +26,12 @@ PROTOCOL = "2025-06-18"
 _TEXT = {"type": "string"}
 _TIME = {"type": "string", "description": "RFC 3339 time with an offset"}
 _LIMIT = {"type": "integer", "minimum": 1, "maximum": 200}
-_SEARCH = {"text": _TEXT, "since": _TIME, "until": _TIME, "person_ids": {"type": "array", "items": _TEXT},
-           "thread_id": _TEXT, "series_id": _TEXT, "limit": _LIMIT}
+_SEARCH = {
+    "text": {"type": "string", "description": "case-insensitive substring of the title or body"},
+    "since": {"type": "string", "description": "RFC 3339; only records created or updated at or after this time"},
+    "until": {"type": "string", "description": "RFC 3339; only records whose time (event start, sent time) is before this"},
+    "person_ids": {"type": "array", "items": _TEXT, "description": "any of sender, recipients or attendees"},
+    "thread_id": _TEXT, "series_id": _TEXT, "limit": _LIMIT}
 
 # tool -> (store for read tools or None, "list" | "get" | effect, description, input properties, required)
 TOOLS = {
