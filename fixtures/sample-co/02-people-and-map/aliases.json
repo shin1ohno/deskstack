@@ -1,0 +1,42 @@
+[
+  {
+    "phrase": "いつもの定例",
+    "refers_to": "s-kite-weekly"
+  },
+  {
+    "phrase": "Kite の定例",
+    "refers_to": "s-kite-weekly"
+  },
+  {
+    "phrase": "数字の会",
+    "refers_to": "s-numbers-review"
+  },
+  {
+    "phrase": "1on1",
+    "refers_to": "s-1on1-mori"
+  },
+  {
+    "phrase": "見積りの件",
+    "refers_to": "s-b-estimate"
+  },
+  {
+    "phrase": "雑談会",
+    "refers_to": "s-team-chat"
+  },
+  {
+    "phrase": "森さん",
+    "refers_to": "p-mori-ken"
+  },
+  {
+    "phrase": "上司",
+    "refers_to": "p-aoki"
+  },
+  {
+    "phrase": "B 社の小川さん",
+    "refers_to": "p-ogawa"
+  },
+  {
+    "phrase": "カイト",
+    "refers_to": "proj-kite"
+  }
+]

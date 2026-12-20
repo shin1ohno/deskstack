@@ -1,0 +1,203 @@
+{
+  "generated_at": "2027-01-12T10:00:00+09:00",
+  "needs_you": [
+    {
+      "id": "a1b2c3d4e5f60003",
+      "topic": "churn-analysis 解約分析",
+      "owner": "cos",
+      "controller_tag": "a1b2c3d4e5f60003",
+      "state": "needs-user",
+      "section": "needs_you",
+      "phase": "needs",
+      "need": "分析の方針を選んでください",
+      "now": {
+        "kind": "step",
+        "text": "選択待ち"
+      },
+      "waiting_on": null,
+      "progress": {
+        "done": 1,
+        "total": 3,
+        "doing": 0,
+        "failed": 0,
+        "todo": 2,
+        "source": "checklist"
+      },
+      "updated_at": "2027-01-12T09:30:00+09:00",
+      "started_at": "2027-01-11T15:00:00+09:00",
+      "recent": false,
+      "prs": [],
+      "last_report": null,
+      "timeline": []
+    }
+  ],
+  "errors": [],
+  "groups": [
+    {
+      "owner": "cos",
+      "label": "Chief of Staff",
+      "tag": "cos",
+      "counts": {
+        "needs_you": 1,
+        "working": 4,
+        "idle": 0
+      },
+      "rows": [
+        {
+          "id": "a1b2c3d4e5f60001",
+          "topic": "kite-date-fix 社内ツールの日付ずれ修正",
+          "owner": "cos",
+          "controller_tag": "a1b2c3d4e5f60001",
+          "state": "running",
+          "section": "working",
+          "phase": "working",
+          "need": "",
+          "now": {
+            "kind": "step",
+            "text": "修正方針 B で実装中"
+          },
+          "waiting_on": null,
+          "progress": {
+            "done": 2,
+            "total": 4,
+            "doing": 1,
+            "failed": 0,
+            "todo": 1,
+            "source": "checklist"
+          },
+          "updated_at": "2027-01-12T09:55:00+09:00",
+          "started_at": "2027-01-11T11:00:00+09:00",
+          "recent": false,
+          "prs": [],
+          "last_report": null,
+          "timeline": [
+            {
+              "at": "2027-01-12T09:20:00+09:00",
+              "text": "owner decision: 修正は方針 B で"
+            },
+            {
+              "at": "2027-01-12T09:40:00+09:00",
+              "text": "owner note: 締め切りは来週でいい"
+            }
+          ]
+        },
+        {
+          "id": "a1b2c3d4e5f60002",
+          "topic": "b-sha-estimate-draft 見積りの下書き",
+          "owner": "cos",
+          "controller_tag": "a1b2c3d4e5f60002",
+          "state": "running",
+          "section": "working",
+          "phase": "working",
+          "need": "",
+          "now": {
+            "kind": "step",
+            "text": "見積りの表を作成中"
+          },
+          "waiting_on": null,
+          "progress": {
+            "done": 1,
+            "total": 3,
+            "doing": 1,
+            "failed": 0,
+            "todo": 1,
+            "source": "checklist"
+          },
+          "updated_at": "2027-01-12T09:48:00+09:00",
+          "started_at": "2027-01-12T09:00:00+09:00",
+          "recent": false,
+          "prs": [],
+          "last_report": null,
+          "timeline": []
+        },
+        {
+          "id": "a1b2c3d4e5f60003",
+          "topic": "churn-analysis 解約分析",
+          "owner": "cos",
+          "controller_tag": "a1b2c3d4e5f60003",
+          "state": "needs-user",
+          "section": "needs_you",
+          "phase": "needs",
+          "need": "分析の方針を選んでください",
+          "now": {
+            "kind": "step",
+            "text": "選択待ち"
+          },
+          "waiting_on": null,
+          "progress": {
+            "done": 1,
+            "total": 3,
+            "doing": 0,
+            "failed": 0,
+            "todo": 2,
+            "source": "checklist"
+          },
+          "updated_at": "2027-01-12T09:30:00+09:00",
+          "started_at": "2027-01-11T15:00:00+09:00",
+          "recent": false,
+          "prs": [],
+          "last_report": null,
+          "timeline": []
+        },
+        {
+          "id": "a1b2c3d4e5f60004",
+          "topic": "weekly-report-automation 週報の自動化",
+          "owner": "cos",
+          "controller_tag": "a1b2c3d4e5f60004",
+          "state": "running",
+          "section": "working",
+          "phase": "working",
+          "need": "",
+          "now": {
+            "kind": "step",
+            "text": "最後の確認中"
+          },
+          "waiting_on": null,
+          "progress": {
+            "done": 3,
+            "total": 4,
+            "doing": 1,
+            "failed": 0,
+            "todo": 0,
+            "source": "checklist"
+          },
+          "updated_at": "2027-01-12T09:50:00+09:00",
+          "started_at": "2027-01-10T10:00:00+09:00",
+          "recent": false,
+          "prs": [],
+          "last_report": null,
+          "timeline": []
+        },
+        {
+          "id": "a1b2c3d4e5f60005",
+          "topic": "vendor-contract-check 契約条件の確認",
+          "owner": "cos",
+          "controller_tag": "a1b2c3d4e5f60005",
+          "state": "running",
+          "section": "working",
+          "phase": "waiting",
+          "need": "",
+          "now": {
+            "kind": "step",
+            "text": "法務の返事待ち"
+          },
+          "waiting_on": "法務の返事",
+          "progress": {
+            "done": 1,
+            "total": 2,
+            "doing": 0,
+            "failed": 0,
+            "todo": 1,
+            "source": "checklist"
+          },
+          "updated_at": "2027-01-11T16:00:00+09:00",
+          "started_at": "2027-01-11T10:00:00+09:00",
+          "recent": false,
+          "prs": [],
+          "last_report": null,
+          "timeline": []
+        }
+      ]
+    }
+  ]
+}

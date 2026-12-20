@@ -1,0 +1,10 @@
+{"v":1,"at":"2026-12-15T11:00:00+09:00","decision":"Kite のリリースは段階的に行う","reason":"戻しやすさを優先する","decider":"p-self","source":{"kind":"conversation","ref":"conv-20261215-1"},"review_on":"2027-01-12T09:00:00+09:00","kind":"decision"}
+{"v":1,"at":"2026-12-20T15:00:00+09:00","decision":"解約分析はまず月次データで行う","reason":"今週中に数字レビューで説明するため","decider":"p-self","source":{"kind":"conversation","ref":"conv-20261220-1"},"kind":"decision"}
+{"v":1,"at":"2027-01-08T16:00:00+09:00","decision":"日付ずれ修正の締め切りは金曜 1/15","reason":"数字レビューの前に直すため","decider":"p-self","source":{"kind":"conversation","ref":"conv-20270108-2"},"kind":"decision"}
+{"v":1,"at":"2027-01-05T14:00:00+09:00","decision":"B 社への見積りは2案で出す","reason":"小川さんの依頼に合わせる","decider":"p-aoki","source":{"kind":"cos_ledger","ref":"a1b2c3d4e5f60002@2027-01-05T14:00:00+09:00"},"kind":"decision"}
+{"v":1,"at":"2027-01-11T11:00:00+09:00","decision":"数字レビューの資料は前日までに共有する","reason":"読む時間を確保するため","decider":"p-self","source":{"kind":"conversation","ref":"conv-20270111-1"},"kind":"decision"}
+{"v":1,"at":"2027-01-06T10:00:00+09:00","decision":"Kite 定例の決定者を地図で直した","reason":"決定者を取り違えた","decider":"p-self","source":{"kind":"conversation","ref":"conv-20270106-1"},"kind":"correction","category":"decider-map"}
+{"v":1,"at":"2027-01-11T15:00:00+09:00","decision":"数字レビューの決定者を地図で直した","reason":"決定者を取り違えた","decider":"p-self","source":{"kind":"conversation","ref":"conv-20270111-2"},"kind":"correction","category":"decider-map"}
+{"v":1,"at":"2027-01-07T12:00:00+09:00","decision":"依頼文の敬語を減らした","reason":"固すぎた","decider":"p-self","source":{"kind":"conversation","ref":"conv-20270107-1"},"kind":"correction","category":"tone"}
+{"v":1,"at":"2027-01-08T18:00:00+09:00","decision":"ブリーフの読むものを3つに絞った","reason":"多すぎた","decider":"p-self","source":{"kind":"conversation","ref":"conv-20270108-3"},"kind":"correction","category":"brief-length"}
+{"v":1,"at":"2027-01-10T09:00:00+09:00","decision":"日付の書き方を月/日にそろえた","reason":"書き方が混ざった","decider":"p-self","source":{"kind":"conversation","ref":"conv-20270110-1"},"kind":"correction","category":"date-format"}
