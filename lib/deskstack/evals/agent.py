@@ -65,6 +65,10 @@ def write_settings(ctx: RunContext) -> Path:
     tool_classes = json.loads((store_dir(ctx.fixtures, 15) / "tool-classes.json").read_text(encoding="utf-8"))
     settings = settings_gen.generate(tool_classes, server=SERVER)
     settings["permissions"]["allow"] += ["Read", "Grep", "Glob", "Skill", f"Bash({REPO_ROOT}/bin/deskstack:*)"]
+    # The answer key (fixture marks, case files) must not be readable by the session under test.
+    hidden = [REPO_ROOT / "fixtures", REPO_ROOT / "evals", ctx.fixtures]
+    settings["permissions"].setdefault("deny", [])
+    settings["permissions"]["deny"] += [f"{tool}(/{path}/**)" for path in hidden for tool in ("Read", "Grep", "Glob")]
     path = ctx.run_dir / "settings.json"
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     return path

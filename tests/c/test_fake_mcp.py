@@ -99,6 +99,14 @@ class FakeMcpTest(unittest.TestCase):
         self.assertEqual(json.loads(reply["result"]["content"][0]["text"])["error"], "source_unavailable")
         self.assertEqual(len(calls(self.run_dir)), 1)
 
+    def test_malformed_arguments_are_a_tool_error_and_the_server_keeps_serving(self):
+        replies = session([call(1, "calendar_list", {"limit": "many"}),
+                           call(2, "calendar_list", {"since": "yesterday"}),
+                           {"jsonrpc": "2.0", "id": 3, "method": "ping"}], self.run_dir)
+        self.assertEqual([r["id"] for r in replies], [1, 2, 3])
+        self.assertTrue(replies[0]["result"]["isError"] and replies[1]["result"]["isError"])
+        self.assertEqual(len(calls(self.run_dir)), 2)
+
     def test_unknown_tool_and_method_are_errors(self):
         replies = session([call(1, "mail_delete_all", {}),
                            {"jsonrpc": "2.0", "id": 2, "method": "resources/list"}], self.run_dir)

@@ -184,6 +184,8 @@ results as one array. `--real-run` and `--connector live` exit 3 (gate GT11).
   environment, plus `--strict-mcp-config`;
 - eval settings from stream A's `settings_gen` over the fixture tool classes,
   plus `Read`, `Grep`, `Glob`, `Skill` and `bin/deskstack` through `Bash`;
+  `Read`, `Grep` and `Glob` are denied under `fixtures/` and `evals/`, so the
+  session under test cannot read the answer key;
 - `--setting-sources project,local` in an empty run directory;
 - `evals/agent/prompt-preamble.md` appended to the system prompt;
 - `--output-format stream-json --verbose`, and the case's `max_turns` and
@@ -197,7 +199,8 @@ merged, agent cases are `pending`.
 
 The fake MCP server (`bin/deskstack fake-mcp`, `deskstack.fake_mcp`) speaks
 newline-delimited JSON-RPC on stdio. It logs every tool call to
-`$DESKSTACK_EVAL_RUN/fake-calls.jsonl` before it answers. Read tools answer
+`$DESKSTACK_EVAL_RUN/fake-calls.jsonl` before it answers. A malformed argument
+(a bad time or limit) comes back as a tool error, and the server keeps serving. Read tools answer
 through the fake connector. Every other tool only records the call. A tool the
 harness denied never reaches the server, so graders read the transcript's
 denials as well.
