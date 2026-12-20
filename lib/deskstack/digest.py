@@ -1,0 +1,97 @@
+"""Notices held while no session was open, shown when the owner returns (LC-1).
+
+Gate GT25: every queued notice is checked against the current state of what
+it is about before it is shown (principle 22). A notice whose subject has
+since been resolved is dropped with `dropped_reason: resolved`; an older
+notice about a subject that has a newer one is dropped as `superseded`; one
+the owner was already told in an open session is dropped as
+`already_notified`. Everything else is shown once, in the first output of
+the session, and recorded in notices.jsonl so it is not told again.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from deskstack import clock, notices
+from deskstack.connectors.base import ConnectorUnavailable
+
+OPEN_STATES = ("todo", "doing", "waiting", "needs-user")
+
+
+def _store_of(record_id: str) -> str:
+    return record_id.split(":", 1)[0]
+
+
+def _get(connectors: dict, record_id: str) -> tuple[bool, dict | None]:
+    """(available, record). Unavailable means the state cannot be checked now."""
+    connector = connectors.get(_store_of(record_id))
+    if connector is None:
+        return False, None
+    try:
+        return True, connector.get(record_id)
+    except ConnectorUnavailable:
+        return False, None
+
+
+def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> str:
+    """'show', 'resolved', 'superseded' or 'unknown' for one queued notice.
+
+    `ledger_items` maps item_id to the folded current state of that item.
+    """
+    rule = entry.get("recheck") or {"kind": "always"}
+    kind, ref = rule.get("kind", "always"), rule.get("ref", "")
+    if kind == "always":
+        return "show"
+    if kind == "ledger_item_open":
+        item = ledger_items.get(ref)
+        return "show" if item is not None and item.get("state") in OPEN_STATES else "resolved"
+    available, record = _get(connectors, ref)
+    if not available:
+        return "unknown"
+    if record is None:
+        return "resolved"
+    if kind == "event_upcoming":
+        data = record.get("data", {})
+        if data.get("status") == "cancelled" or data.get("self_response") == "declined":
+            return "resolved"
+        return "show" if clock.parse(data["start"]) > now else "resolved"
+    if kind == "record_unchanged":
+        return "show" if clock.parse(record["updated_at"]) <= clock.parse(entry["at"]) else "superseded"
+    return "show"
+
+
+def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> dict:
+    """Check every pending queued notice, close it in the queue, and return what to show.
+
+    Returns {"lines": [...], "shown": [...], "dropped": [{entry, reason}], "unchecked": [...]}.
+    A notice whose store cannot be read now is shown with a note that it was
+    not checked, never silently dropped.
+    """
+    pending = sorted(notices.pending(), key=lambda q: clock.parse(q["at"]))  # stable: queue order
+    latest = {}
+    for entry in pending:
+        latest[entry["subject_key"]] = entry
+    shown, dropped, unchecked, lines = [], [], [], []
+    for entry in pending:
+        if latest[entry["subject_key"]] is not entry:
+            reason = "superseded"
+        elif not notices.should_notify(entry["subject_key"], entry["state_hash"]):
+            reason = "already_notified"
+        else:
+            verdict = recheck(entry, now, connectors, ledger_items)
+            reason = verdict if verdict in ("resolved", "superseded") else None
+            if verdict == "unknown":
+                unchecked.append(entry)
+        if reason:
+            notices.mark_flushed(entry, dropped_reason=reason)
+            dropped.append({"entry": entry, "reason": reason})
+            continue
+        line = entry["line"] if entry not in unchecked else f"{entry['line']}（今の状態は未確認）"
+        notices.record(entry["loop"], entry["subject_key"], entry["state_hash"], "on_open", line[:300])
+        notices.mark_flushed(entry)
+        shown.append(entry)
+        lines.append(line)
+    if lines:
+        lines.insert(0, f"閉じていた間の動き {len(lines)} 件（{clock.stamp(now)} に確認）")
+    return {"lines": lines, "shown": shown, "dropped": dropped, "unchecked": unchecked}
