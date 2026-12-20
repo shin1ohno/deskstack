@@ -61,6 +61,18 @@ class FlushTest(unittest.TestCase):
         self.assertIn(("l2:mail:m-quote", "superseded"),
                       [(d["entry"]["subject_key"], d["reason"]) for d in out["dropped"]])
 
+    def test_an_issue_closed_after_queueing_is_resolved(self):
+        from tests.b.data import issue
+        closed = issue("i-9", "2027-01-05T10:00:00+09:00", "週報テンプレート")
+        closed["updated_at"] = "2027-01-12T09:30:00+09:00"
+        closed["data"]["state"] = "done"
+        with StateDir("2027-01-12T04:00:00+09:00"):
+            notices.enqueue("L4", "l4:linear:i-9", notices.state_hash({"n": 1}), "on_open", "期限が近い",
+                            {"kind": "record_unchanged", "ref": "linear:i-9"})
+            out = digest.flush(clock.parse(OPENED), {"linear": ListConnector("linear", [closed])}, {})
+        self.assertEqual([(d["entry"]["subject_key"], d["reason"]) for d in out["dropped"]],
+                         [("l4:linear:i-9", "resolved")])
+
     def test_a_meeting_that_has_started_is_resolved(self):
         with StateDir("2027-01-12T10:00:00+09:00"):
             queue_five()

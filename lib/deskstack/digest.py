@@ -34,6 +34,11 @@ def _get(connectors: dict, record_id: str) -> tuple[bool, dict | None]:
         return False, None
 
 
+def _closed(record: dict) -> bool:
+    data = record.get("data", {})
+    return data.get("state") in ("done", "cancelled") or data.get("status") == "cancelled"
+
+
 def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> str:
     """'show', 'resolved', 'superseded' or 'unknown' for one queued notice.
 
@@ -45,7 +50,9 @@ def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str
         return "show"
     if kind == "ledger_item_open":
         item = ledger_items.get(ref)
-        return "show" if item is not None and item.get("state") in OPEN_STATES else "resolved"
+        if item is None:
+            return "unknown"  # not in this ledger: cannot tell, so never dropped silently
+        return "show" if item.get("state") in OPEN_STATES and not item.get("closed") else "resolved"
     available, record = _get(connectors, ref)
     if not available:
         return "unknown"
@@ -57,7 +64,9 @@ def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str
             return "resolved"
         return "show" if clock.parse(data["start"]) > now else "resolved"
     if kind == "record_unchanged":
-        return "show" if clock.parse(record["updated_at"]) <= clock.parse(entry["at"]) else "superseded"
+        if clock.parse(record["updated_at"]) <= clock.parse(entry["at"]):
+            return "show"
+        return "resolved" if _closed(record) else "superseded"
     return "show"
 
 

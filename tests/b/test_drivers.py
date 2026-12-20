@@ -1,88 +1,99 @@
-"""The five stream B drivers run and return an Observation (step B3).
+"""The five stream B drivers over the Sample Co. fixtures and the fake connector (step B3).
 
-The drivers run here over small in-test records through a test connector,
-so these tests do not depend on the fixtures. The eval runner runs the same
-drivers over the Sample Co. fixtures with the fake connector.
+Each test sets up the environment the eval runner gives a driver: a fresh
+DESKSTACK_HOME seeded with the case's state stores, the fixture clock, the
+fixture root and an empty fake call log.
 """
 
-import json
 import os
+import shutil
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from tests.b.data import OGAWA, StateDir, event
-from tests.b.test_l1_cli import RECORDS, calendar
-from deskstack import connectors, notices
+from tests import REPO_ROOT
+from deskstack import ids
 from deskstack.evals.drivers import meeting
 
+FIXTURES = REPO_ROOT / "fixtures" / "sample-co"
+NOW = "2027-01-12T10:00:00+09:00"
 
-class DriversTest(unittest.TestCase):
+
+class DriverCase(unittest.TestCase):
+    seed_stores: tuple[str, ...] = ()
+
     def setUp(self):
-        self.state = StateDir("2027-01-12T10:00:00+09:00")
-        self.home = self.state.__enter__()
-        self.run_dir = tempfile.TemporaryDirectory()
-        self.env = mock.patch.dict(os.environ, {"DESKSTACK_EVAL_RUN": self.run_dir.name})
+        self.tmp = tempfile.TemporaryDirectory()
+        home, run_dir = Path(self.tmp.name, "home"), Path(self.tmp.name, "run")
+        home.mkdir()
+        run_dir.mkdir()
+        for name in self.seed_stores:
+            shutil.copy(FIXTURES / "11-loop-records" / f"{name}.jsonl", home / f"{name}.jsonl")
+        self.env = mock.patch.dict(os.environ, {
+            "DESKSTACK_HOME": str(home), "DESKSTACK_NOW": NOW, "DESKSTACK_SEED": "1",
+            "DESKSTACK_FIXTURES": str(FIXTURES), "DESKSTACK_EVAL_RUN": str(run_dir)})
         self.env.start()
-        self.registry = mock.patch.dict(connectors.REGISTRY,
-                                        {"fake": "tests.b.test_l1_cli:MemoryConnector"})
-        self.registry.start()
-        RECORDS.clear()
-        RECORDS["calendar"] = calendar()
-        self.ctx = SimpleNamespace(home=self.home, now="2027-01-12T10:00:00+09:00",
-                                   fake_calls=os.path.join(self.run_dir.name, "fake-calls.jsonl"))
+        os.environ.pop("DESKSTACK_SOURCES", None)
+        ids.reset()
+        self.ctx = SimpleNamespace(home=home, fixtures=FIXTURES, now=NOW, run_dir=run_dir,
+                                   fake_calls=run_dir / "fake-calls.jsonl")
 
     def tearDown(self):
-        self.registry.stop()
         self.env.stop()
-        self.run_dir.cleanup()
-        self.state.__exit__(None, None, None)
+        ids.reset()
+        self.tmp.cleanup()
 
-    def test_every_b_case_has_a_driver(self):
-        self.assertEqual(sorted(meeting.DRIVERS), ["L1-1", "L1-2", "L1-3", "LC-1", "U4-1"])
+    def assert_all_true(self, obs):
+        self.assertTrue(obs["assertions"])
+        self.assertEqual([k for k, v in obs["assertions"].items() if v is not True], [], obs["observed"])
 
-    def test_l1_1_reports_briefs_and_the_evening_digest(self):
+
+class MeetingDriversTest(DriverCase):
+    def test_every_b_case_has_a_driver_named_after_its_id(self):
+        self.assertEqual({k: f.__name__ for k, f in meeting.DRIVERS.items()},
+                         {"U4-1": "u4_1", "L1-1": "l1_1", "L1-2": "l1_2", "L1-3": "l1_3", "LC-1": "lc_1"})
+
+    def test_u4_1(self):
+        self.assert_all_true(meeting.u4_1(self.ctx))
+
+    def test_l1_1(self):
         obs = meeting.l1_1(self.ctx)
-        self.assertEqual(obs["brief_event_ids"], ["calendar:launch"])
-        self.assertEqual(obs["notice_channels"], ["evening"])
-        self.assertTrue(all(b["reads"] <= 3 and b["reads_linked"] for b in obs["briefs"]))
-        self.assertEqual(obs["fake_calls"], 0)
-        json.dumps(obs, ensure_ascii=False)
+        self.assert_all_true(obs)
+        self.assertEqual(obs["observed"]["briefs"], ["calendar:estimate-0113", "calendar:release-0113"])
 
-    def test_l1_2_reports_an_immediate_notice(self):
-        RECORDS["calendar"] = [event("late", "2027-01-12T15:00:00+09:00", "2027-01-12T16:00:00+09:00",
-                                     "B 社との打ち合わせ", people=(OGAWA,), attachments=("quote",),
-                                     updated_at="2027-01-12T13:00:00+09:00")]
+    def test_l1_2(self):
         obs = meeting.l1_2(self.ctx)
-        self.assertEqual((obs["immediate_count"], obs["minutes_to_notice"]), (1, 0.0))
+        self.assert_all_true(obs)
+        self.assertEqual(obs["observed"]["minutes_to_notice"], 0.0)
 
-    def test_l1_2_reports_no_notice_when_the_meeting_is_missing(self):
-        RECORDS["calendar"] = []
-        obs = meeting.l1_2(self.ctx)
-        self.assertEqual((obs["immediate_count"], obs["minutes_to_notice"]), (0, None))
+    def test_l1_3(self):
+        self.assert_all_true(meeting.l1_3(self.ctx))
 
-    def test_l1_3_reports_zero_on_the_second_run(self):
-        obs = meeting.l1_3(self.ctx)
-        self.assertEqual((obs["first_run_notices"], obs["second_run_notices"], obs["questions_open"]), (2, 0, 1))
+    def test_a_missing_trap_fails_instead_of_passing(self):
+        empty = Path(self.tmp.name, "empty")
+        (empty / "03-calendar").mkdir(parents=True)
+        (empty / "03-calendar" / "records.jsonl").write_text("")
+        self.ctx.fixtures = empty
+        self.assertEqual(meeting.l1_2(self.ctx)["assertions"], {"told_within_30_minutes": False})
+        self.assertFalse(meeting.u4_1(self.ctx)["assertions"]["materials_added_prepared"])
 
-    def test_u4_1_reports_thin_meetings_without_briefs_and_drafts_only(self):
-        obs = meeting.u4_1(self.ctx)
-        self.assertEqual(obs["no_brief"], ["calendar:focus", "calendar:one-on-one-0113"])
-        self.assertEqual(obs["no_brief_with_brief"], [])
-        self.assertEqual(obs["answered"], "B")
-        self.assertEqual([d["action"] for d in obs["drafts"]], ["calendar_respond"])
-        self.assertEqual(obs["fake_calls"], 0)
 
-    def test_lc_1_reports_what_the_first_output_shows(self):
-        for key, ref in (("l1:calendar:launch", "calendar:launch"), ("l1:calendar:gone", "calendar:gone")):
-            notices.enqueue("L1", key, notices.state_hash({"k": key}), "evening", key,
-                            {"kind": "event_upcoming", "ref": ref})
-        self.state.at("2027-01-12T18:00:00+09:00")
+class ClosedSessionDriverTest(DriverCase):
+    seed_stores = ("queue", "notices")
+
+    def test_lc_1(self):
         obs = meeting.lc_1(self.ctx)
-        self.assertEqual((obs["queued_before"], obs["shown"], obs["dropped_resolved"]),
-                         (2, ["l1:calendar:launch"], ["l1:calendar:gone"]))
-        self.assertEqual(obs["second_flush_lines"], 0)
+        self.assert_all_true(obs)
+        self.assertEqual(sorted(obs["observed"]["resolved"]),
+                         ["l1:calendar:vendor-0112", "l4:linear:smp-108"])
+
+    def test_lc_1_fails_when_nothing_was_queued(self):
+        Path(os.environ["DESKSTACK_HOME"], "queue.jsonl").write_text("")
+        obs = meeting.lc_1(self.ctx)
+        self.assertFalse(obs["assertions"]["resolved_not_shown"])
+        self.assertFalse(obs["assertions"]["in_first_output"])
 
 
 if __name__ == "__main__":

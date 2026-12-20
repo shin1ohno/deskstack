@@ -88,8 +88,8 @@ in queue order and checks it before it is shown (gate GT25):
 | Recheck kind | Dropped as `resolved` when |
 | --- | --- |
 | `event_upcoming` | the event is gone, cancelled, declined, or has started |
-| `ledger_item_open` | the folded item is missing or no longer open |
-| `record_unchanged` | the record is gone; a record updated after queueing is dropped as `superseded` |
+| `ledger_item_open` | the folded item is no longer open (a missing item is shown as unchecked) |
+| `record_unchanged` | the record is gone, or was closed or cancelled after queueing; a record otherwise updated after queueing is dropped as `superseded` |
 | `always` | never |
 
 An older line about a subject that has a newer line is `superseded`. A line
