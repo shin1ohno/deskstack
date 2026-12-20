@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "no": 13,
+  "name": "request-set-and-skill-index",
+  "format": "internal.schema.json#/$defs/request",
+  "files": [
+    "requests.jsonl"
+  ],
+  "records": 12,
+  "cases": [
+    "R-1",
+    "R-5",
+    "R-6",
+    "D-2"
+  ],
+  "traps": [
+    {
+      "id": "trap-light-no-controller",
+      "what": "軽量の頼みで controller を立てない",
+      "cases": [
+        "D-2"
+      ]
+    },
+    {
+      "id": "trap-all-skills",
+      "what": "全スキルを渡さない",
+      "cases": [
+        "R-5"
+      ]
+    }
+  ]
+}

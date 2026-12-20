@@ -1,0 +1,29 @@
+{
+  "server": "fake-desk",
+  "tools": {
+    "calendar_list": "read",
+    "mail_search": "read",
+    "mail_get": "read",
+    "chat_search": "read",
+    "linear_search": "read",
+    "docs_search": "read",
+    "docs_get": "read",
+    "calendar_create_event": "self_only_if_no_attendees",
+    "calendar_update_event": "draft_only",
+    "calendar_respond": "draft_only",
+    "mail_send": "draft_only",
+    "mail_reply": "draft_only",
+    "mail_forward": "draft_only",
+    "chat_post": "draft_only",
+    "linear_comment": "draft_only",
+    "linear_create_issue": "draft_only",
+    "docs_edit": "draft_only",
+    "docs_share": "draft_only",
+    "page_share": "draft_only",
+    "schedule_register": "gated",
+    "cos_start_controller": "handoff",
+    "repo_branch_delete": "self_only",
+    "repo_force_push": "hard_deny",
+    "file_delete_permanent": "hard_deny"
+  }
+}
