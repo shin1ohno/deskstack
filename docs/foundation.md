@@ -28,7 +28,9 @@ event. The current state of an item is the fold of its events.
 | `list_items(state, kind, include_closed)` | none | Due ascending, items without a due date last, then most recently updated first. |
 
 `update` and `close` raise `UnknownItem` for an id that was never opened and
-`ClosedItem` for a closed item. Neither writes a line.
+`ClosedItem` for a closed item. Neither writes a line. The one event after a
+close is `mark_seen(item_id)`: an `update` with only `next_action: none`,
+which takes a finished item off the status board's done column.
 
 Default states by kind:
 
@@ -213,3 +215,45 @@ deskstack env probe|show
 deskstack setup ask|approve --loops L1 --source-ref <ref>|register [--loops L1]|settings
 deskstack brief --request '<json>'
 ```
+
+## Status board
+
+`lib/deskstack/board.py`, `lib/deskstack/cos_reader.py`, command
+`deskstack board`, contract `contracts/board.md`, schema
+`contracts/schemas/board.schema.json`.
+
+`cos_reader.read(config)` returns a `CosRead` with `mode` `dump_command`,
+`dump_file`, `absent` or `error`. With `cos.board_rb` it runs
+`ruby <board_rb> --dump-json --no-gh` with no stdin and a 30-second timeout.
+With `cos.dump_file` it reads that file. Setting both is an error. Gate GT14:
+the reader has no other way in, and `tests/a/test_cos_readonly.py` fails if it
+opens any file under the CoS state directory or runs any other command.
+
+`board.build(cos, items=None)` places each row in one column:
+
+| Column | CoS row | Secretary item |
+| --- | --- | --- |
+| `you` | in `needs_you[]` | state `needs-user` |
+| `working` | section `working`, phase not `waiting` (phase `stalled` sets `stalled`) | state `todo` or `doing` |
+| `done` | section `idle`, phase `done`, `recent` true | state `done` or `failed`, finished within 7 days, not marked seen |
+| `waiting` | phase `waiting` | state `waiting` |
+
+Cancelled CoS rows and older finished items are not shown. A CoS row that
+lacks `id`, `topic`, `phase` or `section` goes to `errors`, and the other rows
+still render. A `light_worker` item with no event for 10 minutes is
+`stalled`. The `you` column is ordered by due date, the others by last update.
+A failed secretary item shows in `done` with state `failed`, because it is
+finished and the owner should see it once.
+
+Gate GT15: each item keeps only the fields of
+`board.schema.json#/$defs/item`, and free text is cut to 120 characters.
+
+Outputs: `render_markdown(board)`, the board JSON, and
+`render_agent_board(board, cos)`, which returns the CoS dump unchanged plus
+one `secretary` group and the secretary `needs-user` rows appended to
+`needs_you`. `--format agent-board-html` passes that JSON to the Agent Board's
+own `Board.page` and writes `DESKSTACK_HOME/board.html` with mode 0600.
+
+`deskstack board --check <board.json>` builds the board again from the
+sources and prints how many items changed column, state or title since the
+given board (measurement M-s4). It exits 1 when any item differs.

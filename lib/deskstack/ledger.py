@@ -4,9 +4,10 @@
 one event per line, `open`, `update` or `close`. The current state of an item
 is the fold of its events. An item's lifecycle is
 
-    (absent) --open--> open --update*--> open --close--> closed
+    (absent) --open--> open --update*--> open --close--> closed --mark_seen?--> seen
 
-and nothing follows a close. Gates:
+Only `mark_seen` follows a close; it hides a finished item from the board's
+done column and changes nothing else. Gates:
 
 - GT20: a `decision_pending` item needs options that pass `questions.validate`.
 - GT26: a decision whose decider is not the owner is never put to the owner;
@@ -156,6 +157,27 @@ def close(item_id: str, reason: str, result_link: str | None = None, state: str 
     return fold()[item_id]
 
 
+def _is_seen_mark(event: dict) -> bool:
+    extra = {k for k in event if k not in ("v", "at", "op", "item_id")}
+    return event["op"] == "update" and extra == {"next_action"} and event["next_action"] == "none"
+
+
+def mark_seen(item_id: str) -> dict:
+    """The owner saw a finished item: it leaves the board's done column (board.md).
+
+    The one event allowed after a close is this update with only
+    `next_action: none`; it changes no state.
+    """
+    item = fold().get(item_id)
+    if item is None:
+        raise UnknownItem(f"no ledger item {item_id}")
+    if not item["closed"]:
+        raise LedgerError(f"ledger item {item_id} is not finished yet")
+    store.append("ledger", {"v": 1, "at": clock.stamp(), "op": "update", "item_id": item_id,
+                            "next_action": "none"})
+    return fold()[item_id]
+
+
 def fold(events: list[dict] | None = None) -> dict[str, dict]:
     """Current state of every item: item_id -> fields plus opened_at, updated_at, closed.
 
@@ -173,6 +195,9 @@ def fold(events: list[dict] | None = None) -> dict[str, dict]:
             items[item_id] = item
             continue
         item = items.get(item_id)
+        if item is not None and item["closed"] and _is_seen_mark(event):
+            item["seen_folded"] = True
+            continue
         if item is None or item["closed"]:
             continue
         for key, value in event.items():
