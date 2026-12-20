@@ -355,11 +355,21 @@ def show(day: str | None) -> tuple[int, dict]:
 # CLI
 
 
+def _day(text: str) -> str:
+    """A YYYY-MM-DD argument. Anything else could name a directory outside DESKSTACK_HOME."""
+    try:
+        if date.fromisoformat(text).isoformat() == text:
+            return text
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {text!r}")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="deskstack l1", description="Loop L1: meeting briefs")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("tick")
-    p.add_argument("--date")
+    p.add_argument("--date", type=_day)
     p.add_argument("--closed", action="store_true", help="no session is open: queue the notices")
     p.add_argument("--open", action="store_true", help="a session is open (default)")
     p.add_argument("--trigger", choices=["evening_batch", "new_within_3h", "changed", "manual"])
@@ -367,14 +377,14 @@ def main(argv: list[str]) -> int:
     p.add_argument("item_id")
     p.add_argument("key", choices=["A", "B", "C", "keep"])
     p = sub.add_parser("brief")
-    p.add_argument("date")
+    p.add_argument("date", type=_day)
     p.add_argument("file")
     p = sub.add_parser("validate-brief")
     p.add_argument("file")
     p = sub.add_parser("notify")
-    p.add_argument("--date")
+    p.add_argument("--date", type=_day)
     p = sub.add_parser("show")
-    p.add_argument("--date")
+    p.add_argument("--date", type=_day)
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:

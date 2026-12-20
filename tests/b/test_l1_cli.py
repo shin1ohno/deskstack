@@ -173,6 +173,19 @@ class CliTest(unittest.TestCase):
         self.assertEqual([n["channel"] for n in told["notices"]], ["immediate"])
         self.assertEqual(notices.pending(), [])
 
+    def test_a_date_that_is_not_a_calendar_day_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as outer:
+            home = Path(outer, "home")
+            with mock.patch.dict(os.environ, {"DESKSTACK_HOME": str(home)}):
+                brief = Path(outer, "brief.json")
+                brief.write_text("{}", encoding="utf-8")
+                for argv in (("brief", "../../outside", str(brief)), ("show", "--date", "../../outside"),
+                             ("notify", "--date", "2027/01/13")):
+                    code, _ = run(l1_cmd, *argv)
+                    self.assertEqual(code, 2, argv)
+            self.assertFalse(Path(outer, "outside").exists())
+            self.assertFalse(Path(home, "briefs").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
