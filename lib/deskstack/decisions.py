@@ -48,3 +48,65 @@ def due_for_review(day: str | None = None) -> list[dict]:
     day = day or clock.now().date().isoformat()
     return [line for line in entries("decision")
             if line.get("review_on") and clock.parse(line["review_on"]).date().isoformat() == day]
+
+
+def decide(item_id: str, key: str, source_ref: str, reason: str | None = None) -> dict:
+    """The owner chose option `key` of a pending decision in this conversation.
+
+    Records one decision line (source = the conversation), closes the ledger
+    item as decided and writes a draft announcement; nothing is sent. Returns
+    {"decision": line, "draft": draft}.
+    """
+    from deskstack import ledger, outbound
+
+    item = ledger.fold().get(item_id)
+    if item is None or item.get("kind") != "decision_pending" or item["closed"]:
+        raise ValueError(f"{item_id} is not an open pending decision")
+    if item.get("decider") != ledger.SELF:
+        raise ValueError(f"{item_id} is decided by {item.get('decider')}, not the owner")
+    option = next((o for o in item["options"] if o["key"] == key), None)
+    if option is None:
+        raise ValueError(f"{item_id} has no option {key!r}")
+    source = {"kind": "conversation", "ref": source_ref}
+    line = record(f"{item['title']}: {option['label']}"[:200],
+                  (reason or option.get("why") or f"選択肢 {key} を選んだ。代償: {option['cost']}")[:300],
+                  ledger.SELF, source, item_id=item_id)
+    ledger.close(item_id, "decided")
+    draft = outbound.propose(
+        "chat_post", {"description": f"決定の告知: {item['title']}"[:200]},
+        {"subject": f"決定: {item['title']}"[:200],
+         "text": f"{item['title']}は「{option['label']}」に決めました。"},
+        "決定を関係者に知らせる。送るのは利用者", source)
+    return {"decision": line, "draft": draft}
+
+
+COS_DECISION_PREFIX = "owner decision:"
+
+
+def import_cos_decisions(dump: dict) -> list[dict]:
+    """Copy owner decisions from a CoS board dump into the log (read only on the CoS side).
+
+    A timeline entry whose text starts with "owner decision:" is a decision the
+    owner made in the controller's tab; its source is the CoS ledger, ref
+    "<task id>@<time>". Notes and other entries are not decisions. Lines already
+    in the log (same ref) are skipped, so a loop may call this every tick.
+    """
+    known = {line["source"]["ref"] for line in entries() if line["source"]["kind"] == "cos_ledger"}
+    rows = list(dump.get("needs_you") or [])
+    for group in dump.get("groups") or []:
+        rows.extend(group.get("rows") or [])
+    added, seen = [], set()
+    for row in rows:
+        for event in row.get("timeline") or []:
+            text = str(event.get("text", ""))
+            if not text.startswith(COS_DECISION_PREFIX) or not row.get("id") or not event.get("at"):
+                continue
+            ref = f"{row['id']}@{event['at']}"
+            if ref in known or ref in seen:
+                continue
+            seen.add(ref)
+            topic = str(row.get("topic", ""))
+            decision = text[len(COS_DECISION_PREFIX):].strip()
+            added.append(record(f"{topic}: {decision}"[:200], "controller のタブで利用者が決めた",
+                                "p-self", {"kind": "cos_ledger", "ref": ref}))
+    return added

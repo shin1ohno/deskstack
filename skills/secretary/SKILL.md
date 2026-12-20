@@ -34,7 +34,7 @@ description: 利用者の窓口になる秘書。頼みごとを直答・軽量�
 4. 返ってきた `lane` に従う。レーンを自分で変えない（原則4）。
    - `direct`: 自分で答える。出典のリンクと、見た時刻を付ける。
    - `light`: `deskstack brief --request '<JSON>'` で brief を作り、同じセッションのサブエージェントに渡す。モデルは `model.chosen`、スキルは `skills` だけを渡す。戻ったら受け入れ基準を1つずつ確かめる（原則9）。満たさなければ1回だけやり直す。2回目も満たさなければ `--light-failures 2` で route をやり直す（重いレーンに上がる）。
-   - `heavy`: 30秒以内に「受け付けました。次に返るのは〜です」と返す（原則6）。台帳に `light_worker` ではなく追跡の項目を開き、controller 用の brief を作り、chief-of-staff スキルで controller を立てる。以後の状態は状況ボードで見る。
+   - `heavy`: 30秒以内に「受け付けました。次に返るのは〜です」と返す（原則6）。controller 用の brief を作り、chief-of-staff スキルで controller を立てる。分岐の印（何を、どのタブで、次に何が返るか）は journal の `fork`（`cos_task_id`・`tab`・`next_return`）に残す。台帳には項目を開かない。作業中の行は CoS の台帳から状況ボードに出るので、二重に数えない。
 5. `deskstack journal end --entry '<begin の出力>' --lane <lane> --json '{...}'` でレーン・型・モデル・渡したスキル・時刻・止めた操作を記録する。
 
 詳しい表は `references/routing.md`、worker に渡す共通ルールは `references/worker-rules.md`。
@@ -42,6 +42,12 @@ description: 利用者の窓口になる秘書。頼みごとを直答・軽量�
 ## 抱えるもの（台帳）
 
 約束、返事待ち、判断待ち、追跡、軽量 worker、承認待ちの下書きは `deskstack ledger open|update|close` で記録する。判断待ちは `--json` に `decider` と `options`（上の問いの形）を入れる。利用者が決めたことは `deskstack decide record --source-kind conversation --source-ref <どの会話か>` で判断ログに残す。案を並べた文書は出典にしない。
+
+- 「今週私が決めることは？」には、決定者が利用者の判断待ちだけを問いの形で並べる。決定者が別の人の判断待ちは、その人への依頼（`reply_needed`）に移し、聞き方の下書きを添える。
+- 「2 は B で」のように会話で選ばれたら、判断ログに1行（出典はこの会話）を残し、項目を閉じ、告知は下書きにする。送らない。
+- 「抱えているものは？」には、返事待ちを元のメールやチャットで見直してから答える。返事が来ていれば「返事あり（何時に確認）」として閉じる。
+- 「〇〇さんの返事待ち、金曜まで」は、同じ相手の返事待ちがあれば期限と出典を更新し、なければ1行開く。聞き返さない。
+- CoS の controller のタブで利用者が決めたこと（`owner decision:`）は、次のループで判断ログに写す（出典 cos_ledger）。CoS の台帳には書かない。
 
 ## 状況ボード
 

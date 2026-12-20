@@ -43,3 +43,14 @@ def end(entry: dict, *, lane: str, **fields) -> dict:
 
 def entries() -> list[dict]:
     return store.read_all("journal")
+
+
+def fork_mark(cos_task_id: str, tab: str, next_return: str) -> dict:
+    """The mark left in the conversation when work forks to a controller (D-1).
+
+    What went where and what comes back: the CoS task id (its board row comes
+    from the CoS ledger, not from a secretary item), the tab, and the next return.
+    """
+    if not (cos_task_id and tab and next_return):
+        raise ValueError("a fork mark needs the CoS task id, the tab and the next return")
+    return {"cos_task_id": cos_task_id, "tab": tab[:80], "next_return": next_return[:200]}

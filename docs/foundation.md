@@ -257,3 +257,47 @@ own `Board.page` and writes `DESKSTACK_HOME/board.html` with mode 0600.
 `deskstack board --check <board.json>` builds the board again from the
 sources and prints how many items changed column, state or title since the
 given board (measurement M-s4). It exits 1 when any item differs.
+
+## A4 helpers and eval drivers
+
+Product helpers the drivers use (each one is what the secretary skill calls):
+
+- `decisions.decide(item_id, key, source_ref)`: the owner picked an option in
+  the conversation. One decision line (source = conversation), the item
+  closed as `decided`, and a `chat_post` draft announcing it. Refuses a
+  closed item, an unknown key and an item someone else decides.
+- `decisions.import_cos_decisions(dump)`: timeline entries starting
+  `owner decision:` in a CoS board dump become decision lines with source
+  `cos_ledger`, ref `<task id>@<time>`. Notes are skipped; a ref already in the
+  log is skipped, so every L1 tick may call it. The CoS side is only read.
+- `ledger.redirect_foreign_decisions()`: GT26 for items already in the
+  ledger. A pending decision with another decider is closed as `superseded`
+  and replaced by a `reply_needed` item on that person.
+- `ledger.recheck_awaiting(connector)`: every open `awaiting_reply` item is
+  read again (principle 22). A message from the counterpart in the source's
+  thread after `since` closes it as `reply_received` with a link; every
+  checked item gets `seen_at`.
+- `ledger.note_awaiting(counterpart, title, due, source, links)`: one
+  awaiting item per counterpart; an open one is updated, not duplicated.
+- `ledger.due_from_phrase(text)`: "金曜まで" and "来週水曜まで" to a time at
+  18:00; None when the text names no weekday.
+- `routing.guess_work_type(text)` and `routing.guess_tags(text)`: first
+  guesses from `config/routing.json` (`work_type_hints`, `tag_hints`).
+- `journal.fork_mark(cos_task_id, tab, next_return)`: the fork mark of the
+  heavy lane, stored in the journal's `fork`. The board row of forked work
+  comes from the CoS ledger; the secretary opens no ledger item for it.
+- `board.notify_finished(board, loop)`: one immediate notice per item that
+  reached `done`; the same facts are not noticed twice (GT03).
+- `people.PeopleMap.resolve_one(text)` (an alias wins over a shared family
+  name; otherwise one match or None) and `meeting_in(text)`.
+
+Eval drivers: `lib/deskstack/evals/drivers/foundation.py`, one function per
+case owned by A (C2 conventions). Where a step is the worker's or the agent's
+(the request letter text, the owner's own calendar block) the driver stands
+in with a fixed result; the agent tier checks the real one. Cases without unit
+checks (D-4, G1-1, G2-1, G3-2, G4-2) return no assertions.
+
+Open: G3-1 fails `fallback_recorded` because in the `claude-only`
+environment the first choice for `structure` (claude-fable-5.2) is approved,
+so nothing falls back. Decided: stream C adds an environment without that
+model and points the case at it; the driver does not change.

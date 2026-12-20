@@ -58,6 +58,21 @@ def lane_for(facts: dict, work_type: str, light_failures: int = 0) -> tuple[str,
     return "light", ["light_default"]
 
 
+def guess_work_type(text: str) -> str:
+    """First guess of the work type from the request text (config/routing.json hints)."""
+    hints = table()["work_type_hints"]
+    for work_type, words in hints["order"]:
+        if any(word in text for word in words):
+            return work_type
+    return hints["default"]
+
+
+def guess_tags(text: str) -> tuple[str, ...]:
+    """Skill-index tags whose hint words appear in the text."""
+    hints = {k: v for k, v in table()["tag_hints"].items() if k != "note"}
+    return tuple(tag for tag, words in hints.items() if any(word in text for word in words))
+
+
 def route(facts: dict, work_type: str, *, approved: list[str], harness_model: str,
           tags: tuple[str, ...] = (), light_failures: int = 0,
           producer_model: str | None = None) -> dict:

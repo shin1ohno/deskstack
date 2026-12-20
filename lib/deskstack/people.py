@@ -93,6 +93,28 @@ class PeopleMap:
                 found.add(person["person_id"])
         return [p for p in self.people if p["person_id"] in found]
 
+    def resolve_one(self, text: str) -> dict | None:
+        """The one person `text` names, or None when nobody or several match.
+
+        An alias the owner wrote ("森さん" -> p-mori-ken) wins over a family
+        name shared by several people; without one, the caller asks.
+        """
+        targets = [t for t in self._alias_targets(text) if t.startswith("p-")]
+        targets = targets or [t for t in self._alias_targets(_strip_honorific(text.strip()))
+                              if t.startswith("p-")]
+        if len(set(targets)) == 1:
+            return self.person(targets[0])
+        found = self.resolve(text)
+        return found[0] if len(found) == 1 else None
+
+    def meeting_in(self, text: str) -> dict | None:
+        """The meeting series a sentence mentions by alias or full title, or None if several."""
+        key = _norm(text)
+        hits = {a["refers_to"] for a in self.aliases
+                if a["refers_to"].startswith("s-") and _norm(a["phrase"]) in key}
+        hits |= {m["series_id"] for m in self.meetings if _norm(m["title"]) in key}
+        return self.meeting(hits.pop()) if len(hits) == 1 else None
+
     def meeting_by_alias(self, text: str) -> dict | None:
         """The meeting series a phrase names ("いつもの定例"), or None.
 

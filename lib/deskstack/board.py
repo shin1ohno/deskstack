@@ -13,7 +13,7 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timedelta
 
-from deskstack import clock, contracts, ledger
+from deskstack import clock, contracts, ledger, notices
 from deskstack.cos_reader import CosRead
 
 COLUMNS = (("you", "利用者がやること"), ("working", "作業中"), ("done", "終わったこと"),
@@ -184,6 +184,26 @@ def build(cos: CosRead, items: dict[str, dict] | None = None) -> dict:
     if problems:
         raise contracts.SchemaError(problems)
     return board
+
+
+def notify_finished(board: dict, loop: str = "L1") -> list[dict]:
+    """One immediate notice per item that reached the done column (principle 25).
+
+    The subject key is the item id; the state hash covers id, column, title and
+    link, so a later tick that sees the same finished item sends nothing (GT03).
+    Returns the notices recorded now.
+    """
+    sent = []
+    for item in board["columns"]["done"]:
+        key = f"board:{item['source']}:{item['id']}".lower()
+        facts = {"id": item["id"], "column": "done", "title": item["title"], "link": item.get("link")}
+        digest = notices.state_hash(facts)
+        if not notices.should_notify(key, digest):
+            continue
+        link = f"（{item['link']}）" if item.get("link") else ""
+        line = f"終わりました: {item['title']}{link}"[:300]
+        sent.append(notices.record(loop, key, digest, "immediate", line))
+    return sent
 
 
 def render_markdown(board: dict) -> str:
