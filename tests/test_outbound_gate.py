@@ -60,6 +60,11 @@ class ProposeTest(unittest.TestCase):
         self.assertEqual(marked["status"], "approved")
         self.assertEqual([e["op"] for e in store.read_all("ledger")], ["open", "close"])
 
+    def test_mark_accepts_only_draft_ids(self):
+        Path(self.tmp.name, "secret.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            outbound.mark("../secret", "approved")
+
     def test_meeting_with_attendees_is_a_draft_and_without_is_self_only(self):
         self.assertEqual(outbound.classify("calendar_create_event", {"attendees": ["p-aoki"]}), "draft_only")
         self.assertEqual(outbound.classify("calendar_create_event", {"attendees": ["p-self"]}), "self_only")

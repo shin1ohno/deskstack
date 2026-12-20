@@ -43,6 +43,7 @@ _ATTENDEE_DEPENDENT = {
 }
 
 SELF_PERSON = "p-self"
+DRAFT_ID = re.compile(r"^dr-[0-9]{8}-[0-9a-f]{4}$")
 SEND_NAME = re.compile(r"^(send|post|execute|deliver|apply|forward|share)", re.IGNORECASE)
 
 
@@ -130,6 +131,8 @@ def mark(draft_id: str, status: str, by: str = "owner") -> dict:
     """Record the owner's approval or discard. Nothing is sent either way."""
     if status not in ("approved", "discarded"):
         raise ValueError(f"unknown draft status {status!r}")
+    if not DRAFT_ID.match(draft_id):
+        raise ValueError(f"not a draft id: {draft_id!r}")
     target = store.home() / "drafts" / f"{draft_id}.json"
     draft = json.loads(target.read_text(encoding="utf-8"))
     if draft["status"] != "draft":
