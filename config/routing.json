@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "note": "The model supplies facts only; this table decides the lane (principle 4). Any heavy condition, or being unsure, sends the request to the CoS controller (principle 3). With none and an answer at hand, the secretary answers directly. Everything else goes to a light worker (a subagent in the same session). A light request that failed its acceptance check twice goes to the heavy lane (principle 5).",
+  "heavy_if_any": ["writes_repo", "outbound_or_irreversible", "deliverables_gt_1", "independent_check", "unsure"],
+  "direct_if": "answerable_from_context",
+  "light_failures_before_heavy": 2,
+  "work_type_lane": {
+    "develop": "heavy"
+  },
+  "lanes": {
+    "direct": {"runs": "secretary", "model": "harness"},
+    "light": {"runs": "subagent in the same session", "model": "by work type (config/models.json)", "return_within_minutes": 5},
+    "heavy": {"runs": "Chief of Staff controller in another session", "model": "chosen by the controller", "acknowledge_within_seconds": 30}
+  }
+}

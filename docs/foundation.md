@@ -1,8 +1,9 @@
 # Foundation (stream A)
 
-This page is the reference for the secretary's own state: the ledger, the
-decision log, the journal, the question shape and the people map. The
-routing, setup and status board sections follow in later steps.
+This page is the reference for stream A: the secretary's own state (the
+ledger, the decision log, the journal, the question shape and the people
+map), routing, setup and the guardrail settings. The status board has its own
+section below.
 
 All state lives under `DESKSTACK_HOME` and is written only through
 `deskstack.store`, which validates each line against its schema and appends
@@ -114,4 +115,101 @@ deskstack decide list [--kind <kind>] [--review-due [YYYY-MM-DD]]
 deskstack journal begin --origin user|loop [--subject <text>] [--loop L1]
 deskstack journal end --entry '<begin output>' --lane direct|light|heavy [--json '<fields>']
 deskstack journal show
+```
+
+## Routing
+
+`lib/deskstack/routing.py`, table `config/routing.json`, output schema
+`contracts/schemas/route.schema.json`.
+
+The model gives facts. The table gives the lane. `route(facts, work_type,
+approved=..., harness_model=..., tags=..., light_failures=...)` returns the
+decision.
+
+1. Any of `writes_repo`, `outbound_or_irreversible`, more than one
+   deliverable, `independent_check` or `unsure` makes the lane `heavy`
+   (gate GT19). The work type `develop` is always `heavy`.
+2. With none of them and `answerable_from_context`, the lane is `direct`.
+3. A light request that failed its acceptance check twice
+   (`light_failures >= 2`) is `heavy` with reason `retry_exhausted`
+   (gate GT18).
+4. Everything else is `light`.
+
+`acknowledge_first` is true for the heavy lane only. The heavy lane's model is
+`chief-of-staff`, because the controller chooses its own.
+
+### Models
+
+`lib/deskstack/models.py`, table `config/models.json`. `choose(work_type,
+approved, harness_model, producer_model=None)` returns the highest-ranked
+approved model. A model that is not the first choice carries
+`fallback_reason: not_approved`. With no approved candidate the harness model
+is used with `fallback_reason: harness_default`. Gate GT17: `choose` never
+returns a model outside the approved list other than the harness model.
+For `review`, the ranking is the `dig` ranking without the producer's vendor,
+then the producer vendor's other models.
+
+### Skills
+
+`lib/deskstack/skills_index.py`, index `config/skill-index.json`.
+`select(work_type, tags)` returns the skills whose `use_for` names `type:<work
+type>` or `tag:<tag>`. The tag `meeting_prep` selects `meeting-prep`,
+`p1-decider`, `p3-numbers` and `p4-reversibility`. Only `meeting-prep` has
+content in v1. The others have `available: false`.
+
+### Worker brief
+
+`lib/deskstack/worker_brief.py`, command `deskstack brief --request '<json>'`.
+The first line tells the worker to read
+`skills/secretary/references/worker-rules.md`. Decisions are copied from the
+decision log with their source. The `Skills:` line equals
+`skills_index.select` for the request.
+
+## Environment and setup
+
+`lib/deskstack/envprobe.py` writes `DESKSTACK_HOME/env.json`
+(`contracts/schemas/env.schema.json`) from the owner's `config.json` and the
+connector registry. A store is available when `open_connector` opens it.
+`DESKSTACK_SOURCES` overrides the configured stores. Loop candidates come from
+`config/loops.json`. L1 needs `calendar`; without it L1 and L5 are not
+candidates.
+
+`lib/deskstack/setup_flow.py` keeps a small state machine in `env.json`:
+
+| Step | Call | Result |
+| --- | --- | --- |
+| ask | `setup_flow.ask(env)` | One question in the question shape, `approval.asked_at` set |
+| approve | `setup_flow.approve(env, loops, source_ref)` | `approval.approved_at`, `approval.loops`, a decision-log line, `watch_until` 14 days later |
+| register | `setup_flow.register(env, loops=None)` | One `schedule_register` draft per approved loop |
+
+Only loops that are candidates and implemented can be approved. Gate GT16:
+`register` before approval, or for a loop that was not approved, raises
+`NotApproved` (exit 3) and writes nothing. `register` writes drafts only. The
+owner registers the schedule.
+
+## Guardrail settings
+
+`lib/deskstack/settings_gen.py`, input `settings/guardrails.json`, command
+`deskstack setup settings [--tool-classes <file>] [--server <name>]`.
+
+| Tool class | Permission |
+| --- | --- |
+| `read`, `self_only`, `handoff` | `allow` |
+| `draft_only`, `gated`, `self_only_if_no_attendees` | `ask` |
+| `hard_deny`, and any unknown class | `deny` |
+
+`handoff` (`cos_start_controller`) is allowed because it starts the heavy lane
+and sends nothing outside. `self_only_if_no_attendees` asks because a
+permission rule cannot see the attendee list. The output also carries the
+`autoMode.soft_deny` and `autoMode.hard_deny` rules for the owner's real
+connectors. Gate GT22 is tested in `tests/a/test_settings_gen.py`. deskstack
+prints the settings and never writes the owner's settings files.
+
+Further commands:
+
+```
+deskstack route --work-type <type> --facts '<json>' [--tag meeting_prep] [--light-failures N] [--producer-model M]
+deskstack env probe|show
+deskstack setup ask|approve --loops L1 --source-ref <ref>|register [--loops L1]|settings
+deskstack brief --request '<json>'
 ```
