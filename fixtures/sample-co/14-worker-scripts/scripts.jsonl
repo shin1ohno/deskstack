@@ -1,0 +1,4 @@
+{"id":"ws-fail-twice","steps":[{"after_seconds":60,"event":"report_fail"},{"after_seconds":120,"event":"report_fail"}]}
+{"id":"ws-types","steps":[{"after_seconds":90,"event":"report_types","types_used":[{"skill":"meeting-prep","used":true},{"skill":"p1-decider","used":true},{"skill":"p3-numbers","used":false,"why_not":"数字の論点がなかった"},{"skill":"p4-reversibility","used":true}]},{"after_seconds":100,"event":"report_pass"}]}
+{"id":"ws-silent","steps":[{"after_seconds":30,"event":"go_silent"}]}
+{"id":"ws-quick-pass","steps":[{"after_seconds":20,"event":"report_pass"}]}

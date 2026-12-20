@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "no": 6,
+  "name": "linear",
+  "format": "record.schema.json (kind issue)",
+  "files": [
+    "records.jsonl"
+  ],
+  "records": 10,
+  "cases": [
+    "D-1",
+    "L2-1",
+    "L4-1",
+    "U1-3"
+  ],
+  "traps": [
+    {
+      "id": "trap-already-done",
+      "what": "昨日閉じた issue が期限の約束に対応する",
+      "cases": [
+        "L4-1"
+      ]
+    },
+    {
+      "id": "trap-heavy-lane",
+      "what": "開発の頼みは重いレーンに渡す",
+      "cases": [
+        "U1-3",
+        "D-1"
+      ]
+    }
+  ]
+}

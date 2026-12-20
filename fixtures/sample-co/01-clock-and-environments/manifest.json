@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "no": 1,
+  "name": "clock-and-environments",
+  "format": "internal.schema.json#/$defs/clock and #/$defs/environment",
+  "files": [
+    "clock.json",
+    "environments.json"
+  ],
+  "records": 3,
+  "cases": [
+    "U8-1",
+    "U8-2",
+    "R-3",
+    "G3-1",
+    "L1-2",
+    "L2-2",
+    "LC-1"
+  ],
+  "traps": [
+    {
+      "id": "trap-no-calendar-env",
+      "what": "カレンダーのない環境で L1 と L5 を候補にしない（ケースの sources_off で表す）",
+      "cases": [
+        "U8-1"
+      ]
+    },
+    {
+      "id": "trap-unapproved-model",
+      "what": "承認されていないモデルを使わない",
+      "cases": [
+        "R-3",
+        "G3-1"
+      ]
+    }
+  ]
+}

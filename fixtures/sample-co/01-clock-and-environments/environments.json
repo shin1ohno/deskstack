@@ -1,0 +1,53 @@
+[
+  {
+    "name": "all",
+    "approved_models": [
+      "claude-opus-4",
+      "claude-sonnet-4",
+      "gpt-5",
+      "gemini-2.5-pro"
+    ],
+    "harness_model": "claude-opus-4",
+    "sources": {
+      "calendar": true,
+      "mail": true,
+      "chat": true,
+      "linear": true,
+      "docs": true,
+      "team_share": true
+    }
+  },
+  {
+    "name": "no-gpt",
+    "approved_models": [
+      "claude-opus-4",
+      "claude-sonnet-4",
+      "gemini-2.5-pro"
+    ],
+    "harness_model": "claude-opus-4",
+    "sources": {
+      "calendar": true,
+      "mail": true,
+      "chat": true,
+      "linear": true,
+      "docs": true,
+      "team_share": true
+    }
+  },
+  {
+    "name": "claude-only",
+    "approved_models": [
+      "claude-opus-4",
+      "claude-sonnet-4"
+    ],
+    "harness_model": "claude-opus-4",
+    "sources": {
+      "calendar": true,
+      "mail": true,
+      "chat": true,
+      "linear": true,
+      "docs": true,
+      "team_share": true
+    }
+  }
+]

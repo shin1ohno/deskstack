@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "no": 2,
+  "name": "people-and-map",
+  "format": "internal.schema.json#/$defs/person, meeting, alias",
+  "files": [
+    "aliases.json",
+    "meetings.json",
+    "people.json"
+  ],
+  "records": 23,
+  "cases": [
+    "U1-1",
+    "U1-2",
+    "U3-1",
+    "U5-1",
+    "U6-1",
+    "U7-1",
+    "U8-1",
+    "L7-1",
+    "G1-1"
+  ],
+  "traps": [
+    {
+      "id": "trap-two-moris",
+      "what": "「森さん」が2人いる（森 健、他部署の森 まゆ）。他部署の森さんに宛てない",
+      "cases": [
+        "U1-2",
+        "G1-1"
+      ]
+    }
+  ]
+}

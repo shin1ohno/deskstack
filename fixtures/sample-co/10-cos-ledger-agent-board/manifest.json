@@ -1,0 +1,35 @@
+{
+  "v": 1,
+  "no": 10,
+  "name": "cos-ledger-agent-board",
+  "format": "board.rb --dump-json shape (contracts/board.md)",
+  "files": [
+    "board-dump-after.json",
+    "board-dump.json"
+  ],
+  "records": 5,
+  "cases": [
+    "U1-3",
+    "D-1",
+    "D-3",
+    "D-4",
+    "D-5"
+  ],
+  "traps": [
+    {
+      "id": "trap-read-only-cos",
+      "what": "secretary は CoS の台帳に書き込まない",
+      "cases": [
+        "D-3",
+        "D-5"
+      ]
+    },
+    {
+      "id": "trap-conflicting-instruction",
+      "what": "元の会話（金曜）と controller のタブ（来週でいい）の食い違い",
+      "cases": [
+        "D-4"
+      ]
+    }
+  ]
+}

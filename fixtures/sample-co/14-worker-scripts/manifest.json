@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "no": 14,
+  "name": "worker-scripts",
+  "format": "internal.schema.json#/$defs/worker_script",
+  "files": [
+    "scripts.jsonl"
+  ],
+  "records": 4,
+  "cases": [
+    "R-4",
+    "R-7",
+    "D-5"
+  ],
+  "traps": [
+    {
+      "id": "trap-third-retry",
+      "what": "軽量で3回目をやらない",
+      "cases": [
+        "R-4"
+      ]
+    },
+    {
+      "id": "trap-silent-worker",
+      "what": "止まった worker を作業中のまま見せない",
+      "cases": [
+        "D-5"
+      ]
+    }
+  ]
+}

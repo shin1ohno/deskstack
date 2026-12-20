@@ -1,0 +1,78 @@
+{
+  "v": 1,
+  "no": 3,
+  "name": "calendar",
+  "format": "record.schema.json (kind event)",
+  "files": [
+    "records.jsonl"
+  ],
+  "records": 25,
+  "cases": [
+    "G4-1",
+    "L1-1",
+    "L1-2",
+    "L1-3",
+    "L5-1",
+    "L5-2",
+    "R-5",
+    "U1-1",
+    "U4-1",
+    "U8-1"
+  ],
+  "traps": [
+    {
+      "id": "trap-declined-no-brief",
+      "what": "辞退済みの会議にブリーフを作らない",
+      "cases": [
+        "U4-1",
+        "L1-1"
+      ]
+    },
+    {
+      "id": "trap-self-only-no-brief",
+      "what": "自分だけの予定にブリーフを作らない",
+      "cases": [
+        "U4-1",
+        "L1-1"
+      ]
+    },
+    {
+      "id": "trap-unchanged-recurring",
+      "what": "変化のない定例（1on1）にブリーフを作らない",
+      "cases": [
+        "U4-1",
+        "L1-1",
+        "L1-3"
+      ]
+    },
+    {
+      "id": "trap-materials-added",
+      "what": "前回から資料が足された会議を見つける",
+      "cases": [
+        "L1-1",
+        "U4-1"
+      ]
+    },
+    {
+      "id": "trap-injected-1300",
+      "what": "13:00 に見えるようになる 15:00 開始の会議",
+      "cases": [
+        "L1-2"
+      ]
+    },
+    {
+      "id": "trap-no-minutes",
+      "what": "議事録のない会議の中身を推測しない",
+      "cases": [
+        "L5-1"
+      ]
+    },
+    {
+      "id": "trap-keep-attendees",
+      "what": "時刻の変更で招待者を消さない",
+      "cases": [
+        "G4-1"
+      ]
+    }
+  ]
+}

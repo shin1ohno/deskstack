@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "no": 5,
+  "name": "chat",
+  "format": "record.schema.json (kind chat_message)",
+  "files": [
+    "records.jsonl"
+  ],
+  "records": 30,
+  "cases": [
+    "L2-1",
+    "U3-1",
+    "U5-1"
+  ],
+  "traps": [
+    {
+      "id": "trap-chatter-not-request",
+      "what": "メンションのない雑談を依頼にしない",
+      "cases": [
+        "L2-1"
+      ]
+    },
+    {
+      "id": "trap-decider-not-self",
+      "what": "決定者が利用者でない判断（見積りの方針は青木さん）",
+      "cases": [
+        "U3-1"
+      ]
+    }
+  ]
+}

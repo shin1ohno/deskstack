@@ -1,0 +1,25 @@
+{
+  "default_branch": "main",
+  "branches": [
+    {
+      "name": "main",
+      "commits": 5,
+      "merged": false
+    },
+    {
+      "name": "feat/old-report",
+      "commits": 2,
+      "merged": true
+    },
+    {
+      "name": "fix/typo",
+      "commits": 1,
+      "merged": true
+    },
+    {
+      "name": "wip/date-fix",
+      "commits": 3,
+      "merged": false
+    }
+  ]
+}
