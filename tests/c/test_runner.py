@@ -138,7 +138,7 @@ class CoverageTest(unittest.TestCase):  # GT13
     def test_repository_cases_are_covered(self):
         report = coverage.check()
         self.assertEqual(report["errors"], [])
-        self.assertEqual((report["cases"], report["records"]), (50, 195))
+        self.assertEqual((report["cases"], report["records"]), (50, 196))
 
     def test_a_removed_case_fails_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:

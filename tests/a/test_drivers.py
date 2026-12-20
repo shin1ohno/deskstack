@@ -9,10 +9,6 @@ from tests import REPO_ROOT
 from deskstack.evals import runner
 
 FIXTURES = Path(REPO_ROOT) / "fixtures" / "sample-co"
-# G3-1 waits on a fixture change owned by stream C: in the claude-only
-# environment the first choice for structure is approved, so no fallback
-# happens. Decided: C adds an environment without that model (docs/foundation.md).
-OPEN_QUESTION = {"G3-1"}
 
 
 def a_cases():
@@ -29,7 +25,7 @@ class DriverTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             for case in cases:
                 result = runner.run_case(case, "unit", FIXTURES, Path(work))
-                if result["status"] != "pass" and case["id"] not in OPEN_QUESTION:
+                if result["status"] != "pass":
                     failed[case["id"]] = [c for c in result["checks"] if c["status"] != "pass"]
         self.assertEqual(failed, {}, json.dumps(failed, ensure_ascii=False)[:2000])
 

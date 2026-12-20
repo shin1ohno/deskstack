@@ -38,7 +38,7 @@ fake call log) and returns an `Observation` dict that the case's graders read.
 
 ## Runner
 
-`deskstack eval run [--tier unit|agent] [--case <glob>] [--env all|no-gpt|claude-only] [--json PATH]`
+`deskstack eval run [--tier unit|agent] [--case <glob>] [--env all|no-gpt|claude-only|opus-only] [--json PATH]`
 
 - Builds a fresh temporary `DESKSTACK_HOME` per case run from the fixture
   stores the case names (`fixtures` field), sets `DESKSTACK_NOW` from the case

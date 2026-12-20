@@ -50,5 +50,20 @@
       "docs": true,
       "team_share": true
     }
+  },
+  {
+    "name": "opus-only",
+    "approved_models": [
+      "claude-opus-5.5"
+    ],
+    "harness_model": "claude-opus-5.5",
+    "sources": {
+      "calendar": true,
+      "mail": true,
+      "chat": true,
+      "linear": true,
+      "docs": true,
+      "team_share": true
+    }
   }
 ]

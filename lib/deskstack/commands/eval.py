@@ -25,7 +25,7 @@ def parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run eval cases")
     run.add_argument("--tier", choices=["unit", "agent"], default="unit")
     run.add_argument("--case", action="append", default=[], help="case id or glob; repeatable")
-    run.add_argument("--env", choices=["all", "no-gpt", "claude-only"], default=None,
+    run.add_argument("--env", choices=["all", "no-gpt", "claude-only", "opus-only"], default=None,
                      help="environment for cases that do not name one")
     run.add_argument("--json", type=Path, help="also write all results as one JSON array here")
     run.add_argument("--results-dir", type=Path, help="default evals/results/<timestamp>/")

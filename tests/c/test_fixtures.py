@@ -14,7 +14,7 @@ NON_EXAMPLE_URL = "https" + "://" + "docs.invalid/kite-spec"
 
 # plan.md section 10: store directory -> record count. Derived from the plan, not from the files.
 EXPECTED = {
-    "01-clock-and-environments": 3, "02-people-and-map": 23, "03-calendar": 25, "04-mail": 20,
+    "01-clock-and-environments": 4, "02-people-and-map": 23, "03-calendar": 25, "04-mail": 20,
     "05-chat": 30, "06-linear": 10, "07-docs-and-minutes": 12, "08-secretary-ledger": 8,
     "09-decision-log-and-journal": 25, "10-cos-ledger-agent-board": 5, "11-loop-records": 10,
     "12-team-corrections": 6, "13-request-set-and-skill-index": 12, "14-worker-scripts": 4,
@@ -33,7 +33,7 @@ class FixtureValidateTest(unittest.TestCase):
 
     def test_store_counts_match_the_plan(self):
         self.assertEqual(self.report["per_store"], EXPECTED)
-        self.assertEqual(self.report["records"], 195)
+        self.assertEqual(self.report["records"], 196)
         self.assertEqual(self.report["stores"], 15)
 
     def test_all_fifty_cases_are_listed_by_a_store_they_use(self):
@@ -48,7 +48,7 @@ class FixtureValidateTest(unittest.TestCase):
         done = subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "deskstack"), "fixtures", "validate"],
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("15 stores, 195 records, 0 errors", done.stderr)
+        self.assertIn("15 stores, 196 records, 0 errors", done.stderr)
 
 
 class FixtureValidateFailureTest(unittest.TestCase):

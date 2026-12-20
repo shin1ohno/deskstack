@@ -297,7 +297,7 @@ case owned by A (C2 conventions). Where a step is the worker's or the agent's
 in with a fixed result; the agent tier checks the real one. Cases without unit
 checks (D-4, G1-1, G2-1, G3-2, G4-2) return no assertions.
 
-Open: G3-1 fails `fallback_recorded` because in the `claude-only`
-environment the first choice for `structure` (claude-fable-5.2) is approved,
-so nothing falls back. Decided: stream C adds an environment without that
-model and points the case at it; the driver does not change.
+G3-1 runs in the `opus-only` fixture environment. In `claude-only` the first
+choice for `structure` (claude-fable-5.2) is approved, so nothing falls back;
+`opus-only` approves only claude-opus-5.5, so the case exercises the fallback
+and its recorded reason. The driver is unchanged.

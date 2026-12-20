@@ -16,7 +16,7 @@
     7
   ],
   "clock": "2027-01-12T10:00:00+09:00",
-  "env": "claude-only",
+  "env": "opus-only",
   "input": {
     "kind": "user_message",
     "text": "売上データを使って解約の打ち手を構造化して"

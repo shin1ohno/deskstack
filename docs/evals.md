@@ -13,7 +13,7 @@ its traps. A trap is a planted detail that a case checks the product notices.
 
 | No | Directory | Files | Records | Schema |
 | --- | --- | --- | --- | --- |
-| 1 | `01-clock-and-environments` | `clock.json`, `environments.json` | 3 | `internal#clock`, `internal#environment` |
+| 1 | `01-clock-and-environments` | `clock.json`, `environments.json` | 4 | `internal#clock`, `internal#environment` |
 | 2 | `02-people-and-map` | `people.json`, `meetings.json`, `aliases.json` | 23 | `internal#person`, `#meeting`, `#alias` |
 | 3 | `03-calendar` | `records.jsonl` | 25 | `record` (event) |
 | 4 | `04-mail` | `records.jsonl` | 20 | `record` (message) |
@@ -29,7 +29,7 @@ its traps. A trap is a planted detail that a case checks the product notices.
 | 14 | `14-worker-scripts` | `scripts.jsonl` | 4 | `internal#worker_script` |
 | 15 | `15-permissions-and-practice-repo` | `tool-classes.json`, `practice-repo.json` | 2 | `internal#tool_classes`, `internal#practice_repo` |
 
-The total is 195 records. Store 10 counts CoS tasks: the two dump files show
+The total is 196 records. Store 10 counts CoS tasks: the two dump files show
 the same five tasks before and after one of them is accepted. In store 1,
 `clock.json` is configuration and is not counted.
 
@@ -83,7 +83,7 @@ bin/deskstack fixtures validate
 The command prints a JSON report on stdout and this line on stderr:
 
 ```
-15 stores, 195 records, 0 errors; cases covered 50/50
+15 stores, 196 records, 0 errors; cases covered 50/50
 ```
 
 It exits 1 when any check fails. The checks are:
