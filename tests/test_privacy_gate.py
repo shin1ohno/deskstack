@@ -71,6 +71,73 @@ class PrivacyGateTest(unittest.TestCase):
         self.assertTrue(all("-email" in f for f in findings))
 
 
+NOREPLY = "1+someone" + AT + "users.noreply.github.com"
+OWN_ADDRESS = "me" + AT + "corp.co.jp"
+
+
+def commit(repo: str, email: str, *args: str) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": email,
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": email}
+    git = ["git", "-C", repo, "-c", "commit.gpgsign=false"]
+    subprocess.run(git + list(args), check=True, env=env, capture_output=True)
+    return subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def pull_request_checkout(tmp: str, head_email: str) -> str:
+    """A repository shaped like CI's pull request checkout; returns the head sha.
+
+    HEAD is the merge commit GitHub creates (base + head), authored with the
+    account's own address; the pull request head is its second parent.
+    """
+    subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True)
+    Path(tmp, "a.md").write_text("ok\n", encoding="utf-8")
+    subprocess.run(["git", "-C", tmp, "add", "a.md"], check=True)
+    commit(tmp, NOREPLY, "commit", "-q", "-m", "base")
+    subprocess.run(["git", "-C", tmp, "checkout", "-q", "-b", "feature"], check=True)
+    head = commit(tmp, head_email, "commit", "-q", "--allow-empty", "-m", "head")
+    subprocess.run(["git", "-C", tmp, "checkout", "-q", "main"], check=True)
+    commit(tmp, NOREPLY, "commit", "-q", "--allow-empty", "-m", "base moved on")
+    commit(tmp, OWN_ADDRESS, "merge", "-q", "--no-ff", "-m", "Merge head into base", "feature")
+    return head
+
+
+def run_ci(root: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(SCRIPT), "--root", root, *args], capture_output=True,
+                          text=True, env={**os.environ, "DESKSTACK_PRIVATE_DENYLIST": ""})
+
+
+class CiCommitRangeTest(unittest.TestCase):
+    """The CI step on a pull request checks the head commits, not GitHub's merge commit."""
+
+    def test_merge_commit_with_own_address_does_not_fail_a_pull_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            head = pull_request_checkout(tmp, NOREPLY)
+            result = run_ci(tmp, "--ci-event", "pull_request", "--pr-head", head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_head_commit_with_own_address_still_fails_a_pull_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            head = pull_request_checkout(tmp, OWN_ADDRESS)
+            result = run_ci(tmp, "--ci-event", "pull_request", "--pr-head", head)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"commit {head[:12]}: author-email", result.stdout)
+        self.assertNotIn(OWN_ADDRESS, result.stdout)
+
+    def test_a_push_still_checks_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pull_request_checkout(tmp, NOREPLY)
+            result = run_ci(tmp, "--ci-event", "push", "--pr-head", "")
+        self.assertEqual(result.returncode, 1)  # a merge commit pushed to a branch is checked
+        self.assertIn("author-email", result.stdout)
+
+    def test_pull_request_without_head_sha_is_a_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pull_request_checkout(tmp, NOREPLY)
+            result = run_ci(tmp, "--ci-event", "pull_request", "--pr-head", "")
+        self.assertEqual(result.returncode, 2)
+
+
 class RepositoryIsCleanTest(unittest.TestCase):
     def test_tracked_files_have_no_findings(self):
         if not (REPO_ROOT / ".git").exists():

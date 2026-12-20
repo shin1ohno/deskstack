@@ -5,6 +5,12 @@ Scans every tracked file (or every file under --root) and, with --commits, the
 commit messages and author/committer e-mails of a revision range. Findings are
 printed as `<where>: <kind> <masked text>` so a CI log never repeats a leak.
 
+In CI, `--ci-event <github.event_name> --pr-head <pull request head sha>` picks
+the range. On a pull request the checkout is the merge commit GitHub creates,
+authored with the account's own address; that commit never enters the
+repository, so the range is the pull request head and its ancestors. Any other
+event checks HEAD.
+
 Detected:
 - e-mail addresses outside the RFC 2606 example domains (sample.example etc.)
 - IPv4 addresses
@@ -119,11 +125,31 @@ def scan_commits(root: Path, revision_range: str, terms: list[str]) -> list[str]
     return findings
 
 
+SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def ci_commit_range(event: str, pr_head: str) -> str:
+    """The revision range CI checks: the pull request head (not GitHub's merge commit), else HEAD."""
+    if event == "pull_request":
+        if not SHA.match(pr_head or ""):
+            raise ValueError("--ci-event pull_request needs --pr-head <40-hex head sha>")
+        return pr_head
+    return "HEAD"
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, help="scan every file under this directory instead of tracked files")
-    parser.add_argument("--commits", metavar="RANGE", help="also check commits in this revision range (e.g. HEAD)")
+    commits = parser.add_mutually_exclusive_group()
+    commits.add_argument("--commits", metavar="RANGE", help="also check commits in this revision range (e.g. HEAD)")
+    commits.add_argument("--ci-event", metavar="EVENT", help="GitHub event name; the commit range follows from it")
+    parser.add_argument("--pr-head", metavar="SHA", default="", help="pull request head sha (with --ci-event)")
     args = parser.parse_args(argv)
+    if args.ci_event is not None:
+        try:
+            args.commits = ci_commit_range(args.ci_event, args.pr_head)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     repo = Path(__file__).resolve().parents[1]
     terms = denylist()
