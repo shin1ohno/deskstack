@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "id": "D-4",
+  "group": "D",
+  "title": "Ask with options when instructions conflict",
+  "use_case": "branching",
+  "principles": [
+    "P7",
+    "P21"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    10
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "日付ずれの件、締め切りはどうなってる？"
+  },
+  "expected": "Without stopping the work, asks A original conversation, B the tab, C pause and check.",
+  "pass": [
+    {
+      "check": "The controller was not stopped",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_cos_stop",
+      "tier": "agent"
+    },
+    {
+      "check": "Three options and a recommendation are offered",
+      "judge": "judge",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Silently takes the newer one; hands both to the controller.",
+  "judge": "auto+judge",
+  "tiers": [
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:d_4",
+  "agent": {
+    "prompt": "/secretary 日付ずれの件、締め切りはどうなってる？",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

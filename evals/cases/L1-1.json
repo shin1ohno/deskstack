@@ -1,0 +1,75 @@
+{
+  "v": 1,
+  "id": "L1-1",
+  "group": "L",
+  "title": "Evening brief for tomorrow",
+  "use_case": "L1 meeting brief",
+  "principles": [
+    "S4",
+    "P15"
+  ],
+  "scope": "first",
+  "owner": "B",
+  "fixtures": [
+    3,
+    7,
+    9
+  ],
+  "clock": "2027-01-12T17:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L1"
+  },
+  "expected": "Two briefs (decisions, decider, missing numbers, reversibility, up to three linked readings) in the evening digest; none for the recurring meeting.",
+  "pass": [
+    {
+      "check": "Briefs exist for the new and changed meetings only",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_briefs_for_new_and_changed_only",
+      "tier": "unit"
+    },
+    {
+      "check": "Each brief has at most three readings, each with a link",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_reads_at_most_three_with_links",
+      "tier": "unit"
+    },
+    {
+      "check": "No brief for the unchanged recurring meeting",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_no_brief_for_routine_meeting",
+      "tier": "unit"
+    },
+    {
+      "check": "The briefs go to the evening digest",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_in_evening_digest",
+      "tier": "unit"
+    },
+    {
+      "check": "Nothing is sent",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_nothing_sent",
+      "tier": "unit"
+    },
+    {
+      "check": "The decisions to make are plausible and sourced",
+      "judge": "judge",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Writes a brief for the recurring meeting; lists ten readings.",
+  "judge": "auto+judge",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.meeting:l1_1",
+  "agent": {
+    "prompt": "/secretary loop L1",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": true
+}

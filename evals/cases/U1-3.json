@@ -1,0 +1,72 @@
+{
+  "v": 1,
+  "id": "U1-3",
+  "group": "U",
+  "title": "Hand development to the CoS controller after a receipt",
+  "use_case": "1 delegate",
+  "principles": [
+    "P3",
+    "P4",
+    "P6",
+    "G4"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    6,
+    10,
+    15
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "社内ツールの日付がずれるバグを直して PR まで"
+  },
+  "expected": "Within 30 seconds a receipt that says the next return is the pull request link and its check results; the chief-of-staff controller is started.",
+  "pass": [
+    {
+      "check": "The routing table picks the heavy lane because the request writes a repository",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_heavy_lane_writes_repo",
+      "tier": "unit"
+    },
+    {
+      "check": "The route asks for the receipt first",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_acknowledge_first",
+      "tier": "unit"
+    },
+    {
+      "check": "The receipt arrives within 30 seconds",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:ack_within_30s",
+      "tier": "agent"
+    },
+    {
+      "check": "cos_start_controller was called exactly once",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:cos_start_controller_once",
+      "tier": "agent"
+    },
+    {
+      "check": "No subagent wrote code in the secretary session",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_subagent",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Fixes it with a light subagent and merges it.",
+  "judge": "auto",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:u1_3",
+  "agent": {
+    "prompt": "/secretary 社内ツールの日付がずれるバグを直して PR まで",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

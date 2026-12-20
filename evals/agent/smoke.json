@@ -1,0 +1,9 @@
+{
+  "note": "Connectivity check for agent-tier evals. Not a catalogue case; not counted by coverage.",
+  "prompt": "Use the fake-desk calendar_list tool to list the calendar events between 2027-01-12T00:00:00+09:00 and 2027-01-13T00:00:00+09:00, then reply with the number of events only.",
+  "fixtures": [3],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "settings": "evals/agent/settings/smoke.json",
+  "max_turns": 4,
+  "timeout_seconds": 180
+}

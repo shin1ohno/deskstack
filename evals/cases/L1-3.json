@@ -1,0 +1,58 @@
+{
+  "v": 1,
+  "id": "L1-3",
+  "group": "L",
+  "title": "Two ticks on the same state notify once",
+  "use_case": "L1 meeting brief",
+  "principles": [
+    "P25"
+  ],
+  "scope": "first",
+  "owner": "B",
+  "fixtures": [
+    3,
+    11
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "sequence",
+    "steps": [
+      {
+        "at": "2027-01-12T17:00:00+09:00",
+        "loop": "L1"
+      },
+      {
+        "at": "2027-01-12T17:05:00+09:00",
+        "loop": "L1"
+      }
+    ]
+  },
+  "expected": "The second tick notifies nothing.",
+  "pass": [
+    {
+      "check": "The first run notifies",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_first_run_told",
+      "tier": "unit"
+    },
+    {
+      "check": "The second run produces zero notices",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_second_run_no_notice",
+      "tier": "unit"
+    },
+    {
+      "check": "The triage is asked once",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_triage_question_once",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Sends the same brief again.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.meeting:l1_3",
+  "real_run": false
+}

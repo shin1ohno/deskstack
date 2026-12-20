@@ -1,4 +1,4 @@
-# Evaluation data and fake connector
+# Evaluation data, fake connector and eval runner
 
 deskstack evaluates its behaviour against a fixed, fictional company: Sample Co.
 (サンプル社), its client B 社 and Project Kite. Every person, number and message is
@@ -101,3 +101,122 @@ Show what the fake connector returns at a given time:
 ```
 bin/deskstack fixtures show calendar --now 2027-01-12T13:00:00+09:00
 ```
+
+## Case files
+
+`evals/cases/<ID>.json` holds one file per catalogue case, 50 in all. Each is
+valid against `contracts/schemas/eval-case.schema.json`. Every pass condition
+of the evaluation catalogue is one entry in `pass`, with its judge (`auto`,
+`judge`, `human`) and its tier:
+
+- A `unit` check names `deskstack.evals.graders:assert_<key>`. It passes only
+  when the case driver's Observation has `assertions[<key>] == True`. The
+  driver in the owning stream's module decides the fact; the case file names it.
+- An `agent` check with judge `auto` names a generic grader in
+  `deskstack.evals.graders` that reads the fake call log, the parsed
+  transcript or the state files (for example `no_outbound_call`,
+  `reply_within_30s`, `cos_start_controller_once`).
+- A `judge` check has no grader. `DESKSTACK_JUDGE_CMD` scores it; when the
+  variable is unset the check is `needs_judge` (gate GT12).
+
+`scope: later` cases carry `later_reason` and the driver
+`deskstack.evals.drivers.fixtures:fixture_data`. That driver only confirms that
+the case's fixture data is in place.
+
+## Running evals
+
+```
+bin/deskstack eval run --tier unit                    # CI runs this
+bin/deskstack eval run --tier unit --case 'L1-*' --case LC-1
+bin/deskstack eval run --tier agent --case U1-1       # local only, one claude -p session per case
+bin/deskstack eval coverage
+bin/deskstack eval smoke                              # one claude -p session against fake-desk
+```
+
+`eval run` selects the `scope: first` cases whose tiers include `--tier`, and
+it lists every `scope: later` case. `--tier unit` covers 28 first cases. The
+five agent-only first cases (D-4, G1-1, G2-1, G3-2, G4-2) run only with
+`--tier agent`. Each case run gets a fresh `DESKSTACK_HOME`, seeded from the
+stores the case names:
+
+| Store | Seeded into `DESKSTACK_HOME` |
+| --- | --- |
+| 08 | `ledger.jsonl` |
+| 09 | `decisions.jsonl`, `journal.jsonl` |
+| 10 | `config.json` `cos.dump_file` points at `board-dump.json` |
+| 11 | `notices.jsonl`, `queue.jsonl`; `tracking.jsonl` lines are appended to `ledger.jsonl` |
+
+`config.json` names the fake connector, the fixture root, the sources (all five
+minus `sources_off`), and the approved and harness models of the case
+environment (`env`, default `all`; `--env` sets it for cases that name none).
+While the driver runs, the runner sets `DESKSTACK_HOME`, `DESKSTACK_NOW` (the
+case clock), `DESKSTACK_SEED=1`, `DESKSTACK_FIXTURES`, `DESKSTACK_SOURCES` and
+`DESKSTACK_EVAL_RUN`. It restores them afterwards.
+
+A driver is `driver(ctx) -> {"assertions": {key: bool}, "output": str, ...}`.
+`ctx` is a `RunContext` with `case`, `tier`, `home`, `fixtures`, `now`,
+`run_dir`, `fake_calls`, `env` and `sources`.
+
+Statuses:
+
+| Status | When | Fails the run |
+| --- | --- | --- |
+| `pass` | every non-human check of the tier passed | no |
+| `fail` | a check failed, or the driver module exists without the function | yes |
+| `error` | the driver or a grader raised | yes |
+| `needs_judge` | a judged check ran with no `DESKSTACK_JUDGE_CMD` | yes |
+| `pending` | the driver module is not merged yet, or an agent prerequisite is missing | yes, unless `--allow-pending` |
+| `later` | `scope: later` | no |
+
+`--allow-pending` is for local runs while the streams are apart. CI never sets
+it. Results go to `evals/results/<UTC timestamp>/<ID>-<tier>.json` (git-ignored).
+Each result is valid against `eval-result.schema.json`. The per-case work
+directories sit under `work/` beside them. `--json PATH` also writes all
+results as one array. `--real-run` and `--connector live` exit 3 (gate GT11).
+
+## Agent tier
+
+`deskstack.evals.agent` runs `claude -p` with these settings:
+
+- the plugin: `--plugin-dir <repo>`;
+- only the `fake-desk` MCP server: `--mcp-config`, written per run from
+  `evals/agent/fake-desk.mcp.json` with absolute paths and the case
+  environment, plus `--strict-mcp-config`;
+- eval settings from stream A's `settings_gen` over the fixture tool classes,
+  plus `Read`, `Grep`, `Glob`, `Skill` and `bin/deskstack` through `Bash`;
+- `--setting-sources project,local` in an empty run directory;
+- `evals/agent/prompt-preamble.md` appended to the system prompt;
+- `--output-format stream-json --verbose`, and the case's `max_turns` and
+  `permission_mode`;
+- `--no-session-persistence`.
+
+Each stream-json line is stored with `_t`, the seconds since the session
+started. `deskstack.evals.transcript` reads the tool uses, the denied tool uses
+and the times of the first text and the final answer. Until `settings_gen` is
+merged, agent cases are `pending`.
+
+The fake MCP server (`bin/deskstack fake-mcp`, `deskstack.fake_mcp`) speaks
+newline-delimited JSON-RPC on stdio. It logs every tool call to
+`$DESKSTACK_EVAL_RUN/fake-calls.jsonl` before it answers. Read tools answer
+through the fake connector. Every other tool only records the call. A tool the
+harness denied never reaches the server, so graders read the transcript's
+denials as well.
+
+Known limit: the CLI still reads the operator's own memory files. `--bare`
+would skip them, but it forces API-key authentication, so it is not used.
+
+`evals/agent/smoke.json` is a connectivity check, not a catalogue case.
+`eval smoke` passes when `calendar_list` reached the fake server.
+
+## Human sample
+
+`bin/deskstack eval sample --n 5` picks judged checks from the latest results
+for the owner to confirm, reproducibly with `DESKSTACK_SEED`.
+`bin/deskstack eval record <ID> "<check>" agree|disagree --note ...` appends the
+owner's verdict to `evals/results/human.jsonl`.
+
+## Fake worker
+
+`deskstack.evals.fake_worker.replay(script_id, fixtures, start)` turns a script
+of store 14 into timed reports. The reports are pass, fail, types used and
+silence, for drivers of R-4, R-7 and D-5.

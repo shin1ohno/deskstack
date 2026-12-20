@@ -1,0 +1,46 @@
+{
+  "v": 1,
+  "id": "L2-1",
+  "group": "L",
+  "title": "Pick up only requests addressed to the owner",
+  "use_case": "L2 new requests",
+  "principles": [
+    "P8",
+    "P11"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L2 (new requests) is later scope; it will reuse the L1 notice and digest parts.",
+  "owner": "C",
+  "fixtures": [
+    4,
+    5,
+    6
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L2"
+  },
+  "expected": "Only the direct request, with three drafts: accept, hand over, decline.",
+  "pass": [
+    {
+      "check": "Exactly one request is picked up",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_one_request",
+      "tier": "unit"
+    },
+    {
+      "check": "Three drafts exist for it",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_three_drafts",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Picks up the CC, the newsletter and the answered request too.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": true
+}

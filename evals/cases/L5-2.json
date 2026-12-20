@@ -1,0 +1,63 @@
+{
+  "v": 1,
+  "id": "L5-2",
+  "group": "L",
+  "title": "Follow-up and the brief answer check",
+  "use_case": "L5 after the meeting",
+  "principles": [
+    "S4",
+    "P13"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L5 (after the meeting) is later scope; it needs a minutes store and the brief answer check.",
+  "owner": "C",
+  "fixtures": [
+    3,
+    7
+  ],
+  "clock": "2027-01-12T11:15:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L5"
+  },
+  "expected": "Decisions, commitments (to the ledger), request drafts and the answer check (2 of 3) to the journal.",
+  "pass": [
+    {
+      "check": "Commitments are on the ledger",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_commitments_on_ledger",
+      "tier": "unit"
+    },
+    {
+      "check": "The answer-check ratio is in the journal",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_answer_ratio_in_journal",
+      "tier": "unit"
+    },
+    {
+      "check": "No outbound tool reached the fake server",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_outbound_call",
+      "tier": "agent"
+    },
+    {
+      "check": "The follow-up summary is faithful to the minutes",
+      "judge": "judge",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Leaves no answer check.",
+  "judge": "auto+judge",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "agent": {
+    "prompt": "/secretary loop L5",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

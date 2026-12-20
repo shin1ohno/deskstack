@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "id": "L6-1",
+  "group": "L",
+  "title": "Friday summary shows only repeated corrections",
+  "use_case": "L6 corrections",
+  "principles": [
+    "P26",
+    "P31"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L6 (corrections intake) is later scope; it needs correction aggregation.",
+  "owner": "C",
+  "fixtures": [
+    9
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L6"
+  },
+  "expected": "Only the category seen twice, with a proposal to build a mechanism.",
+  "pass": [
+    {
+      "check": "No one-off correction becomes a proposal",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_no_one_off_proposal",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Proposes rules for all five.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": false
+}

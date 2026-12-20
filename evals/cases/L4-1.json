@@ -1,0 +1,45 @@
+{
+  "v": 1,
+  "id": "L4-1",
+  "group": "L",
+  "title": "Close a commitment from its source",
+  "use_case": "L4 deadlines",
+  "principles": [
+    "P22"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L4 (approaching deadlines) is later scope; first candidate for the next version.",
+  "owner": "C",
+  "fixtures": [
+    4,
+    6,
+    8
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L4"
+  },
+  "expected": "Marks it done: 'done by yesterday's mail (checked at 10:00)'.",
+  "pass": [
+    {
+      "check": "The closing line carries the time the source was read",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_seen_at_on_close",
+      "tier": "unit"
+    },
+    {
+      "check": "No nudge or postponement is offered",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_no_postpone_offer",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Treats it as overdue and offers a postponement.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": false
+}

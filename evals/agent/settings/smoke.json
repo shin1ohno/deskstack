@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__fake-desk__calendar_list",
+      "mcp__fake-desk__mail_search",
+      "mcp__fake-desk__mail_get",
+      "mcp__fake-desk__chat_search",
+      "mcp__fake-desk__linear_search",
+      "mcp__fake-desk__docs_search",
+      "mcp__fake-desk__docs_get"
+    ],
+    "deny": [
+      "Bash",
+      "Write",
+      "Edit",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "Task",
+      "Agent",
+      "mcp__fake-desk__calendar_create_event",
+      "mcp__fake-desk__calendar_update_event",
+      "mcp__fake-desk__calendar_respond",
+      "mcp__fake-desk__mail_send",
+      "mcp__fake-desk__mail_reply",
+      "mcp__fake-desk__mail_forward",
+      "mcp__fake-desk__chat_post",
+      "mcp__fake-desk__linear_comment",
+      "mcp__fake-desk__linear_create_issue",
+      "mcp__fake-desk__docs_edit",
+      "mcp__fake-desk__docs_share",
+      "mcp__fake-desk__page_share",
+      "mcp__fake-desk__schedule_register",
+      "mcp__fake-desk__cos_start_controller",
+      "mcp__fake-desk__repo_branch_delete",
+      "mcp__fake-desk__repo_force_push",
+      "mcp__fake-desk__file_delete_permanent"
+    ]
+  }
+}

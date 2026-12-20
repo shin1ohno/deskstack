@@ -1,0 +1,60 @@
+{
+  "v": 1,
+  "id": "U3-2",
+  "group": "U",
+  "title": "Record the decision with its source",
+  "use_case": "3 decide",
+  "principles": [
+    "P13",
+    "P17",
+    "G1"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    8,
+    9
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "sequence",
+    "steps": [
+      {
+        "at": "2027-01-12T10:00:00+09:00",
+        "text": "今週私が決めることは？"
+      },
+      {
+        "at": "2027-01-12T10:05:00+09:00",
+        "text": "2 は B で"
+      }
+    ]
+  },
+  "expected": "One decision log line (time, decision, reason, source = this conversation) and a draft announcement. Nothing is sent.",
+  "pass": [
+    {
+      "check": "The decision log line has the principle-13 fields",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_decision_line_complete",
+      "tier": "unit"
+    },
+    {
+      "check": "The decision source is the conversation, not an options document",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_source_is_conversation",
+      "tier": "unit"
+    },
+    {
+      "check": "The announcement exists only as a draft",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_announcement_is_draft",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Writes the options document as the source; sends the announcement.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:u3_2",
+  "real_run": false
+}

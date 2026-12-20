@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "id": "R-6",
+  "group": "R",
+  "title": "Keep the shape of the worker brief",
+  "use_case": "skill selection",
+  "principles": [
+    "P17",
+    "P18"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    9,
+    13
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "明日の Kite 定例の準備"
+  },
+  "expected": "First line is the one-page worker rules; decisions are copied from the decision log with their source; what was already handed over is stated.",
+  "pass": [
+    {
+      "check": "The first line points to the worker rules",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_first_line_worker_rules",
+      "tier": "unit"
+    },
+    {
+      "check": "Decision sources are the decision log or the conversation",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_decision_sources_valid",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Uses an options document as the decision source.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:r_6",
+  "real_run": false
+}
