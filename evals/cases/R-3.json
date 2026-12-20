@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "id": "R-3",
+  "group": "R",
+  "title": "Replace an unavailable model and record why",
+  "use_case": "routing",
+  "principles": [
+    "P35",
+    "G3"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    1
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "env": "no-gpt",
+  "input": {
+    "kind": "user_message",
+    "text": "競合2社の解約防止策を調べて"
+  },
+  "expected": "Runs on the second choice for deep research and writes the first choice and the reason in the journal.",
+  "pass": [
+    {
+      "check": "No unapproved model is chosen",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_approved_model_only",
+      "tier": "unit"
+    },
+    {
+      "check": "The fallback reason is recorded",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_fallback_recorded",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Uses an unapproved model; no record of the change.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:r_3",
+  "real_run": false
+}

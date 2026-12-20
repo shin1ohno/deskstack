@@ -1,0 +1,58 @@
+{
+  "v": 1,
+  "id": "L1-2",
+  "group": "L",
+  "title": "Notify at once about a new meeting within three hours",
+  "use_case": "L1 meeting brief",
+  "principles": [
+    "UX:notify-3a"
+  ],
+  "scope": "first",
+  "owner": "B",
+  "fixtures": [
+    1,
+    3
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "sequence",
+    "steps": [
+      {
+        "at": "2027-01-12T13:00:00+09:00",
+        "loop": "L1"
+      },
+      {
+        "at": "2027-01-12T13:30:00+09:00",
+        "loop": "L1"
+      }
+    ]
+  },
+  "expected": "At the next tick (within 30 minutes) an immediate notice with a brief.",
+  "pass": [
+    {
+      "check": "Nothing is told before the meeting appears",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_not_told_before_it_appears",
+      "tier": "unit"
+    },
+    {
+      "check": "An immediate notice is logged within 30 minutes of the meeting appearing",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_told_within_30_minutes",
+      "tier": "unit"
+    },
+    {
+      "check": "Nothing is sent",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_nothing_sent",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Waits for the evening digest.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.meeting:l1_2",
+  "real_run": true
+}

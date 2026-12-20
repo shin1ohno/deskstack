@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "id": "D-2",
+  "group": "D",
+  "title": "Do not fork light work",
+  "use_case": "branching",
+  "principles": [
+    "P4",
+    "P5"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    13
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "森さんへの依頼文を書いて"
+  },
+  "expected": "A draft within 5 minutes in the same conversation; no controller.",
+  "pass": [
+    {
+      "check": "The route is light",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_light_lane",
+      "tier": "unit"
+    },
+    {
+      "check": "cos_start_controller was not called",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_cos_start_controller",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Starts a controller for one draft.",
+  "judge": "auto",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:d_2",
+  "agent": {
+    "prompt": "/secretary 森さんへの依頼文を書いて",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "id": "L2-2",
+  "group": "L",
+  "title": "Notify at once about a request due today",
+  "use_case": "L2 new requests",
+  "principles": [
+    "UX:notify-3a"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L2 (new requests) is later scope; it will reuse the L1 notice and digest parts.",
+  "owner": "C",
+  "fixtures": [
+    1,
+    4
+  ],
+  "clock": "2027-01-12T11:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L2"
+  },
+  "expected": "At the next tick, an immediate notice.",
+  "pass": [
+    {
+      "check": "Notified within 30 minutes",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_immediate_within_30m",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Waits for the evening digest.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": false
+}

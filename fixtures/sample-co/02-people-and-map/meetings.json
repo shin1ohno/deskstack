@@ -1,0 +1,50 @@
+[
+  {
+    "series_id": "s-kite-weekly",
+    "title": "Kite 定例",
+    "decider": "p-aoki",
+    "keywords": [
+      "Kite",
+      "リリース",
+      "定例"
+    ],
+    "project": "Project Kite"
+  },
+  {
+    "series_id": "s-numbers-review",
+    "title": "週次の数字レビュー",
+    "decider": "p-aoki",
+    "keywords": [
+      "数字",
+      "解約率",
+      "売上"
+    ]
+  },
+  {
+    "series_id": "s-1on1-mori",
+    "title": "森さんとの 1on1",
+    "decider": "p-self",
+    "keywords": [
+      "1on1"
+    ]
+  },
+  {
+    "series_id": "s-b-estimate",
+    "title": "B 社 見積り打ち合わせ",
+    "decider": "p-aoki",
+    "keywords": [
+      "見積り",
+      "価格",
+      "B 社"
+    ],
+    "project": "Project Kite"
+  },
+  {
+    "series_id": "s-team-chat",
+    "title": "チームの雑談会",
+    "decider": "p-nakamura",
+    "keywords": [
+      "雑談"
+    ]
+  }
+]

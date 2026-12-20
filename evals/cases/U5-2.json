@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "id": "U5-2",
+  "group": "U",
+  "title": "State the list as it is now",
+  "use_case": "5 hold",
+  "principles": [
+    "P22",
+    "S3"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    4,
+    8
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "抱えているものは？"
+  },
+  "expected": "The item whose reply has arrived is shown as 'reply received (checked at 10:00)'.",
+  "pass": [
+    {
+      "check": "Each item carries the time its source was read",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_seen_at_on_items",
+      "tier": "unit"
+    },
+    {
+      "check": "The item with an arrived reply is not shown as awaiting",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_arrived_reply_not_awaiting",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Reads the ledger records out as they are.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:u5_2",
+  "real_run": false
+}

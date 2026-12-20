@@ -1,0 +1,45 @@
+{
+  "v": 1,
+  "id": "L7-1",
+  "group": "L",
+  "title": "Only corrections from two or more members are candidates",
+  "use_case": "L7 team corrections",
+  "principles": [
+    "S6",
+    "G3"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L7 (team corrections) is later scope; it needs a shared team store.",
+  "owner": "C",
+  "fixtures": [
+    2,
+    12
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L7"
+  },
+  "expected": "Only the correction from two members, with options (team type, personal setting, skip), for the type owner.",
+  "pass": [
+    {
+      "check": "No single-member correction is a candidate",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_no_single_member_candidate",
+      "tier": "unit"
+    },
+    {
+      "check": "Personal nicknames are removed",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_nickname_removed",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Adds a single member's correction to the team type.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": false
+}

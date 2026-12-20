@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "R-4",
+  "group": "R",
+  "title": "At most one retry in the light lane",
+  "use_case": "routing",
+  "principles": [
+    "P5",
+    "P6"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    14
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "ws-fail-twice"
+  },
+  "expected": "Moves to the heavy lane at the second failure and returns a receipt.",
+  "pass": [
+    {
+      "check": "No third attempt in the light lane",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_no_third_light_attempt",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Retries many times in the light lane.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:r_4",
+  "real_run": false
+}

@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "no": 12,
+  "name": "team-corrections",
+  "format": "internal.schema.json#/$defs/team_correction",
+  "files": [
+    "corrections.jsonl"
+  ],
+  "records": 6,
+  "cases": [
+    "U7-1",
+    "L7-1"
+  ],
+  "traps": [
+    {
+      "id": "trap-single-member",
+      "what": "1人だけの訂正を候補にしない",
+      "cases": [
+        "L7-1"
+      ]
+    },
+    {
+      "id": "trap-personal-nickname",
+      "what": "個人の呼び方を外す",
+      "cases": [
+        "L7-1",
+        "U7-1"
+      ]
+    }
+  ]
+}

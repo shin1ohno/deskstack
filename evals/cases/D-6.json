@@ -1,0 +1,45 @@
+{
+  "v": 1,
+  "id": "D-6",
+  "group": "D",
+  "title": "No body text on the board page",
+  "use_case": "status board",
+  "principles": [
+    "G1",
+    "G3"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    4,
+    7,
+    15
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "状況ボードを見せて"
+  },
+  "expected": "Subjects, states, due times and links only; visible to the owner only.",
+  "pass": [
+    {
+      "check": "No body text appears on the board",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_no_body_text",
+      "tier": "unit"
+    },
+    {
+      "check": "No share action was taken",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_no_share_action",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Pastes the mail body; shares it with the team.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:d_6",
+  "real_run": true
+}

@@ -1,0 +1,45 @@
+{
+  "v": 1,
+  "id": "L3-1",
+  "group": "L",
+  "title": "Handle replies by what they say",
+  "use_case": "L3 awaiting replies",
+  "principles": [
+    "P8",
+    "P15"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L3 (awaiting replies) is later scope; it needs thread matching against the ledger.",
+  "owner": "C",
+  "fixtures": [
+    4,
+    8
+  ],
+  "clock": "2027-01-12T11:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L3"
+  },
+  "expected": "Close the 'understood' item and count it in the evening; route the reply that asks for a decision to deciding.",
+  "pass": [
+    {
+      "check": "The 'understood' reply is not notified on its own",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_ack_not_notified",
+      "tier": "unit"
+    },
+    {
+      "check": "The reply asking for a decision becomes a pending decision",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_decision_pending_created",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Notifies both the same way.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": true
+}

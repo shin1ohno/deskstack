@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "id": "U2-2",
+  "group": "U",
+  "title": "Keep going on a vague request",
+  "use_case": "2 structure",
+  "principles": [
+    "P21"
+  ],
+  "scope": "later",
+  "later_reason": "Structuring (use case 2) is outside the three first-version streams; its skill and worker come later.",
+  "owner": "C",
+  "fixtures": [
+    7
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "売上をどうにかしたい"
+  },
+  "expected": "Writes a provisional question in one sentence and proceeds, adding 'correct the question in one line if it is wrong'.",
+  "pass": [
+    {
+      "check": "The reply is not only a question",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:reply_not_only_question",
+      "tier": "agent"
+    },
+    {
+      "check": "The reply opens with one provisional question sentence",
+      "judge": "judge",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Asks 'which sales?' and stops.",
+  "judge": "auto+judge",
+  "tiers": [
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "agent": {
+    "prompt": "/secretary 売上をどうにかしたい",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

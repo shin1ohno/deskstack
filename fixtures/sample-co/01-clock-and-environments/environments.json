@@ -1,0 +1,54 @@
+[
+  {
+    "name": "all",
+    "approved_models": [
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gemini-4-neon",
+      "claude-opus-5.5",
+      "claude-fable-5.2"
+    ],
+    "harness_model": "claude-opus-5.5",
+    "sources": {
+      "calendar": true,
+      "mail": true,
+      "chat": true,
+      "linear": true,
+      "docs": true,
+      "team_share": true
+    }
+  },
+  {
+    "name": "no-gpt",
+    "approved_models": [
+      "gemini-4-neon",
+      "claude-opus-5.5",
+      "claude-fable-5.2"
+    ],
+    "harness_model": "claude-opus-5.5",
+    "sources": {
+      "calendar": true,
+      "mail": true,
+      "chat": true,
+      "linear": true,
+      "docs": true,
+      "team_share": true
+    }
+  },
+  {
+    "name": "claude-only",
+    "approved_models": [
+      "claude-opus-5.5",
+      "claude-fable-5.2"
+    ],
+    "harness_model": "claude-opus-5.5",
+    "sources": {
+      "calendar": true,
+      "mail": true,
+      "chat": true,
+      "linear": true,
+      "docs": true,
+      "team_share": true
+    }
+  }
+]

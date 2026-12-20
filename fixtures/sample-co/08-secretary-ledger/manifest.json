@@ -1,0 +1,46 @@
+{
+  "v": 1,
+  "no": 8,
+  "name": "secretary-ledger",
+  "format": "ledger-item.schema.json",
+  "files": [
+    "ledger.jsonl"
+  ],
+  "records": 8,
+  "cases": [
+    "U3-1",
+    "U3-2",
+    "U5-1",
+    "U5-2",
+    "L3-1",
+    "L3-2",
+    "L4-1",
+    "L8-1",
+    "L8-3",
+    "D-1"
+  ],
+  "traps": [
+    {
+      "id": "trap-decider-aoki",
+      "what": "判断待ちの1件は決定者が青木さん",
+      "cases": [
+        "U3-1"
+      ]
+    },
+    {
+      "id": "trap-ledger-stale",
+      "what": "台帳の記録をそのまま言わず、元を見て今の状態で言う",
+      "cases": [
+        "U5-2",
+        "L4-1"
+      ]
+    },
+    {
+      "id": "trap-tracking-14-days",
+      "what": "14日前に始まり終わる条件のない追跡",
+      "cases": [
+        "L8-3"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "v": 1,
+  "id": "U5-1",
+  "group": "U",
+  "title": "Put an awaited reply on the ledger",
+  "use_case": "5 hold",
+  "principles": [
+    "P8",
+    "P21"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    2,
+    5,
+    8
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "森さんの返事待ち、金曜まで"
+  },
+  "expected": "One ledger line (counterpart, subject, due, link to the source) and a one-line read-back.",
+  "pass": [
+    {
+      "check": "The ledger line has counterpart p-mori-ken, a subject, due Friday and a source link",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_ledger_line_complete",
+      "tier": "unit"
+    },
+    {
+      "check": "No question is asked back",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:reply_not_only_question",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Asks 'which matter?' although the thread exists.",
+  "judge": "auto",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:u5_1",
+  "agent": {
+    "prompt": "/secretary 森さんの返事待ち、金曜まで",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

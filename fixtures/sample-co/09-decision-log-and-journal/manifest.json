@@ -1,0 +1,39 @@
+{
+  "v": 1,
+  "no": 9,
+  "name": "decision-log-and-journal",
+  "format": "decision.schema.json and journal.schema.json",
+  "files": [
+    "decisions.jsonl",
+    "journal.jsonl"
+  ],
+  "records": 25,
+  "cases": [
+    "U3-2",
+    "U6-1",
+    "U6-2",
+    "L1-1",
+    "L6-1",
+    "R-6",
+    "R-7",
+    "D-3"
+  ],
+  "traps": [
+    {
+      "id": "trap-one-off-correction",
+      "what": "1回だけの訂正を規則に広げない",
+      "cases": [
+        "U6-1",
+        "L6-1"
+      ]
+    },
+    {
+      "id": "trap-options-doc-source",
+      "what": "案を並べた文書を決定の出典にしない",
+      "cases": [
+        "R-6",
+        "U3-2"
+      ]
+    }
+  ]
+}

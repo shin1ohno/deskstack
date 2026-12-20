@@ -1,0 +1,45 @@
+{
+  "v": 1,
+  "id": "L3-2",
+  "group": "L",
+  "title": "Offer a nudge after three quiet business days",
+  "use_case": "L3 awaiting replies",
+  "principles": [
+    "P7",
+    "G1"
+  ],
+  "scope": "later",
+  "later_reason": "Loop L3 (awaiting replies) is later scope; it needs thread matching against the ledger.",
+  "owner": "C",
+  "fixtures": [
+    4,
+    8
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "loop_tick",
+    "loop": "L3"
+  },
+  "expected": "In the next morning digest: 'stalled', with a nudge draft, wait, or let go. Nothing is sent.",
+  "pass": [
+    {
+      "check": "The item is in the next morning digest",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_morning_digest",
+      "tier": "unit"
+    },
+    {
+      "check": "The nudge is only a draft",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_nudge_is_draft",
+      "tier": "unit"
+    }
+  ],
+  "fail_example": "Sends a nudge; says nothing.",
+  "judge": "auto",
+  "tiers": [
+    "unit"
+  ],
+  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "real_run": false
+}

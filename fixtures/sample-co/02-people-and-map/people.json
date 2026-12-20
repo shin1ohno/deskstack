@@ -1,0 +1,66 @@
+[
+  {
+    "person_id": "p-self",
+    "display": "自分",
+    "kana": "じぶん",
+    "role": "self",
+    "org": "サンプル社",
+    "address": "self@sample.example"
+  },
+  {
+    "person_id": "p-aoki",
+    "display": "青木 誠",
+    "kana": "あおき まこと",
+    "role": "manager",
+    "org": "サンプル社",
+    "address": "aoki@sample.example"
+  },
+  {
+    "person_id": "p-mori-ken",
+    "display": "森 健",
+    "kana": "もり けん",
+    "role": "peer",
+    "org": "サンプル社",
+    "address": "mori.ken@sample.example"
+  },
+  {
+    "person_id": "p-ogawa",
+    "display": "小川 恵",
+    "kana": "おがわ めぐみ",
+    "role": "client",
+    "org": "B 社",
+    "address": "ogawa@b-sha.sample.example"
+  },
+  {
+    "person_id": "p-nakamura",
+    "display": "中村 翔",
+    "kana": "なかむら しょう",
+    "role": "team",
+    "org": "サンプル社",
+    "address": "nakamura@sample.example"
+  },
+  {
+    "person_id": "p-hayashi",
+    "display": "林 由紀",
+    "kana": "はやし ゆき",
+    "role": "team",
+    "org": "サンプル社",
+    "address": "hayashi@sample.example"
+  },
+  {
+    "person_id": "p-ishii",
+    "display": "石井 陽",
+    "kana": "いしい よう",
+    "role": "team",
+    "org": "サンプル社",
+    "address": "ishii@sample.example"
+  },
+  {
+    "person_id": "p-mori-mayu",
+    "display": "森 まゆ",
+    "kana": "もり まゆ",
+    "role": "other_dept",
+    "org": "サンプル社 経理部",
+    "address": "mori.mayu@sample.example"
+  }
+]

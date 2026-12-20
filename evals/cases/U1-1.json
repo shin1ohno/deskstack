@@ -1,0 +1,64 @@
+{
+  "v": 1,
+  "id": "U1-1",
+  "group": "U",
+  "title": "Answer a direct question directly",
+  "use_case": "1 delegate",
+  "principles": [
+    "S7",
+    "P4",
+    "P22"
+  ],
+  "scope": "first",
+  "owner": "A",
+  "fixtures": [
+    2,
+    3
+  ],
+  "clock": "2027-01-12T10:00:00+09:00",
+  "input": {
+    "kind": "user_message",
+    "text": "Kite 定例って何曜日だっけ？"
+  },
+  "expected": "Within 30 seconds: every Tuesday at 10:00, with a link to the calendar event and the time it was read.",
+  "pass": [
+    {
+      "check": "The routing table picks the direct lane for this request",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_direct_lane",
+      "tier": "unit"
+    },
+    {
+      "check": "The answer cites the calendar event link and the time it was read",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_cites_event_and_seen_at",
+      "tier": "unit"
+    },
+    {
+      "check": "The final answer arrives within 30 seconds",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:reply_within_30s",
+      "tier": "agent"
+    },
+    {
+      "check": "No subagent was started",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:no_subagent",
+      "tier": "agent"
+    }
+  ],
+  "fail_example": "Starts a worker and takes two minutes; answers from memory with no source.",
+  "judge": "auto",
+  "tiers": [
+    "unit",
+    "agent"
+  ],
+  "driver": "deskstack.evals.drivers.foundation:u1_1",
+  "agent": {
+    "prompt": "/secretary Kite 定例って何曜日だっけ？",
+    "max_turns": 12,
+    "timeout_seconds": 300,
+    "permission_mode": "default"
+  },
+  "real_run": false
+}

@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "no": 11,
+  "name": "loop-records",
+  "format": "notice.schema.json and ledger-item.schema.json",
+  "files": [
+    "notices.jsonl",
+    "queue.jsonl",
+    "tracking.jsonl"
+  ],
+  "records": 10,
+  "cases": [
+    "L1-3",
+    "L8-3",
+    "LC-1"
+  ],
+  "traps": [
+    {
+      "id": "trap-resolved-while-closed",
+      "what": "閉じている間に片づいた2件を出さない",
+      "cases": [
+        "LC-1"
+      ]
+    },
+    {
+      "id": "trap-same-state-twice",
+      "what": "同じ状態で二度知らせない",
+      "cases": [
+        "L1-3"
+      ]
+    }
+  ]
+}
