@@ -13,6 +13,7 @@ Known limit: the CLI still reads the operator's own memory files (CLAUDE.md);
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
@@ -57,7 +58,9 @@ def write_mcp_config(ctx: RunContext) -> Path:
 def write_settings(ctx: RunContext) -> Path:
     """Eval settings from stream A's settings_gen over the fixture tool classes (pending until merged)."""
     try:
-        from deskstack import settings_gen
+        # import_module consults sys.modules, so a stubbed or missing module is seen even when
+        # an earlier import left the attribute on the deskstack package.
+        settings_gen = importlib.import_module("deskstack.settings_gen")
     except ModuleNotFoundError as exc:
         if exc.name in ("deskstack.settings_gen", "deskstack"):
             raise PendingError("deskstack.settings_gen (stream A) is not merged yet") from exc
@@ -65,6 +68,10 @@ def write_settings(ctx: RunContext) -> Path:
     tool_classes = json.loads((store_dir(ctx.fixtures, 15) / "tool-classes.json").read_text(encoding="utf-8"))
     settings = settings_gen.generate(tool_classes, server=SERVER)
     settings["permissions"]["allow"] += ["Read", "Grep", "Glob", "Skill", f"Bash({REPO_ROOT}/bin/deskstack:*)"]
+    # The answer key (fixture marks, case files) must not be readable by the session under test.
+    hidden = [REPO_ROOT / "fixtures", REPO_ROOT / "evals", ctx.fixtures]
+    settings["permissions"].setdefault("deny", [])
+    settings["permissions"]["deny"] += [f"{tool}(/{path}/**)" for path in hidden for tool in ("Read", "Grep", "Glob")]
     path = ctx.run_dir / "settings.json"
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     return path

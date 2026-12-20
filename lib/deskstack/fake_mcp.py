@@ -128,7 +128,13 @@ def handle(message: dict) -> dict | None:
         name = params.get("name")
         if name not in TOOLS:
             return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": f"unknown tool {name!r}"}}
-        is_error, payload = run_tool(name, params.get("arguments") or {})
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": "arguments must be an object"}}
+        try:
+            is_error, payload = run_tool(name, arguments)
+        except (ValueError, TypeError) as exc:  # a malformed argument from the model is the model's error
+            is_error, payload = True, {"error": "bad_arguments", "detail": str(exc)[:200]}
         result = {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}], "isError": is_error}
     else:
         return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": f"unknown method {method!r}"}}

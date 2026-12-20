@@ -79,6 +79,7 @@ class AgentTierTest(unittest.TestCase):
         self.assertEqual(mcp["mcpServers"]["fake-desk"]["env"]["DESKSTACK_EVAL_RUN"], str(run_dir))
         settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text("utf-8"))
         self.assertIn("mcp__fake-desk__calendar_list", settings["permissions"]["allow"])
+        self.assertIn(f"Read(/{FIXTURES}/**)", settings["permissions"]["deny"])  # no answer key for the session
         self.assertEqual(result["transcript"], "U5-1-agent/run/transcript.jsonl")
         lines = (run_dir / "transcript.jsonl").read_text("utf-8").splitlines()
         self.assertTrue(all("_t" in json.loads(line) for line in lines))
