@@ -66,6 +66,9 @@ CONFIG_NAME = "config.json"
 BACKENDS = ("files", "sqlite")
 OWNER_INDEX = ".owner-index"
 TASK_ID = re.compile(r"[a-f0-9]{16}")
+ITEMS_DIR = "items"            # <root>/items/events.jsonl: the item records (FileStore, "items" below)
+ITEM_LOG = "events.jsonl"
+ITEM_MIRROR_MODES = ("metadata",)   # the client config's "items": what a personal dual host mirrors of an item
 CLIENT_CONFIG_ENV = "COS_LEDGER_CONFIG"
 DEFAULT_CLIENT_CONFIG = "~/.config/cos-ledger/config.json"
 WORK_BOUNDARY = "work"
@@ -127,6 +130,18 @@ def check_boundary(config, path):
         location = config.get("path")
         if not isinstance(location, str) or not Path(location).expanduser().is_absolute():
             raise ConfigError("ledger config %s: backend \"sqlite\" needs an absolute \"path\" (~ allowed)" % path)
+    if "items" in config:
+        # Decision 18 and plan 4.6: the item mirror runs only where the owner enabled it on a personal dual host;
+        # a work config never carries it, whatever its value (decision 21 controller guard).
+        if boundary != "personal":
+            raise ConfigError("ledger config %s: \"items\" is for boundary \"personal\"; a work host never mirrors "
+                              "an item" % path)
+        if config["items"] not in ITEM_MIRROR_MODES:
+            raise ConfigError("ledger config %s: \"items\" is %s or absent, not %s"
+                              % (path, " or ".join(json.dumps(mode) for mode in ITEM_MIRROR_MODES),
+                                 json.dumps(config["items"], ensure_ascii=False)))
+        if backend != "dual":
+            raise ConfigError("ledger config %s: \"items\" needs backend \"dual\"" % path)
     if backend == "remote" and not _test_service(config, path):
         raise ConfigError("ledger config %s: backend \"remote\" opens only with boundary \"personal\" and transport "
                           "\"inproc\", in the test config that $%s names; no host's ledger service is "
@@ -281,6 +296,27 @@ def remote_reads(root, client_config=None):
                 raise ConfigError(str(error)) from None
         _READS[key] = reads
     return _READS[key]
+
+
+def open_items(root=None, *, client_config=None, clock=None, rng=None):
+    """ledger_core.ItemLedger over the store open() returns for root: the item records beside the tasks.
+
+    The client's item mirror (ledger_client.Mirror.item_saved) rides along only when the client config sets
+    "items" for this ledger root (check_boundary allows it only with boundary "personal" and backend "dual");
+    item_saved itself sends nothing unless the work-host overlay counts this host as personal. Without "items"
+    nothing of an item leaves the host."""
+    store = open(root, client_config=client_config)
+    path = Path(client_config) if client_config is not None else client_config_path()
+    config = read_client_config(path)
+    on_saved = None
+    if config is not None and "items" in config and ledger_root_of(config) == Path(store.root).resolve():
+        client = _sibling("ledger_client")
+        try:
+            on_saved = client.Mirror(client.read_config(path)).item_saved
+        except client.ConfigError as error:
+            raise ConfigError(str(error)) from None
+    items = FileItemLog(store) if isinstance(store, FileStore) else store
+    return _sibling("ledger_core").ItemLedger(items, clock=clock, rng=rng, on_saved=on_saved)
 
 
 def read_tasks(store, command=None, **options):
@@ -846,6 +882,73 @@ class FileStore:
     def lineage_dir(self):
         """Directory of the lineage execution index; tasks.py owns its hash-chain reads and appends."""
         return self.root / ".quota-lineage"
+
+
+# --- items (unified ledger, plan section 4.2) ------------------------------------------------------------
+#
+# <root>/items/events.jsonl holds every item event, one compact JSON line each (model.event_doc), appended under the
+# ledger lock and never rewritten. Each line is validated before it is written (GT01) and only appended (GT02):
+# FileItemLog offers no way to change or remove one. It is a class of its own, not FileStore methods, so that every
+# FileStore method stays assigned to the service or the files (remote_store) and the task commands keep their surface.
+
+class FileItemLog:
+    """The item records of a files ledger: <store.root>/items/events.jsonl under store.lock()."""
+
+    def __init__(self, store):
+        self.store = store
+        self.root = store.root
+
+    def lock(self):
+        return self.store.lock()
+
+    def item_log_lines(self):
+        """The lines of <root>/items/events.jsonl, each with its newline; [] when there is none. A log whose last
+        line has no newline (a torn append) is refused (ValueError), never read past."""
+        with directory_fd(self.root / ITEMS_DIR) as items_fd:
+            if items_fd is None:
+                return []
+            try:
+                descriptor = os.open(ITEM_LOG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                                     dir_fd=items_fd)
+            except FileNotFoundError:
+                return []
+            except OSError:
+                raise ValueError("the item log must be a regular file") from None
+            with os.fdopen(descriptor, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError("the item log must be a regular file")
+                data = stream.read()
+        if data and not data.endswith(b"\n"):
+            raise ValueError("the item log %s ends in a torn line" % (self.root / ITEMS_DIR / ITEM_LOG))
+        return data.decode("utf-8").splitlines(keepends=True)
+
+    def item_events(self, item_id=None):
+        """Every item event in log order, or one item's in seq order."""
+        events = [json.loads(line) for line in self.item_log_lines()]
+        return events if item_id is None else [event for event in events if event["item_id"] == item_id]
+
+    def append_item_event(self, event, expected_seq):
+        """Append one item event; the caller holds lock(). ValueError unless the event is valid (model) and the
+        item is still at expected_seq in the log."""
+        model = _sibling("ledger_model")
+        model.validate_item_event(event)
+        held = [row for row in self.item_events() if row["item_id"] == event["item_id"]]
+        if len(held) != expected_seq or event["seq"] != expected_seq + 1:
+            raise ValueError("item %s is at seq %d, not %d" % (event["item_id"], len(held), expected_seq))
+        model.apply_item(model.project_item(held), event)
+        line = (model.event_doc(event) + "\n").encode("utf-8")
+        with directory_fd(self.root / ITEMS_DIR, create=True) as items_fd:
+            descriptor = os.open(ITEM_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC |
+                                 os.O_NONBLOCK, 0o600, dir_fd=items_fd)
+            try:
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    raise ValueError("the item log must be a regular file")
+                written = 0
+                while written < len(line):   # a short write would leave a torn line, which readers refuse
+                    written += os.write(descriptor, line[written:])
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
 
 
 # --- blobs (ledger design sections 4.1 K4, 4.3, 5.2, 13 step M10) ------------------------------------

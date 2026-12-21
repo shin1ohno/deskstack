@@ -40,7 +40,7 @@ import sys
 import uuid
 
 import ledger_model as model
-from ledger_core import Command, LocalLedger
+from ledger_core import Command, LocalLedger, item_store_append, item_store_events
 from ledger_model import Conflict, Rejected, Unavailable
 from item_store import Always, Put, SqliteItemStore
 
@@ -232,6 +232,18 @@ class SqliteStore:
 
     def read_task_text(self, name, encoding=None):
         return self.read_task_bytes(name).decode("utf-8")
+
+    # --- items (unified ledger, plan section 4.2) -------------------------------------------
+
+    def item_events(self, item_id=None):
+        """Every item event in the order it was appended, or one item's in seq order (ledger_core.item_store_events)."""
+        with kernel_errors():
+            return item_store_events(self.items, item_id)
+
+    def append_item_event(self, event, expected_seq):
+        """One item event under the item's HEAD seq condition (ledger_core.item_store_append); ValueError otherwise."""
+        with kernel_errors():
+            item_store_append(self.items, event, expected_seq)
 
     # --- named records ------------------------------------------------------------------
 

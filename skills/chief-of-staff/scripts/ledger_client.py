@@ -1034,6 +1034,35 @@ def mirror_request(before_raw, after_raw, command):
     return entry
 
 
+ITEM_MIRROR_OP = "item_mirror"   # the control function's operation for item metadata (home-monitor H1 adds it)
+ITEM_STATUS_OWNER = "items"      # the item mirror's status file: <state>/status-items.json
+
+
+def item_mirror_refusal(config, host=None):
+    """None when this host may send item metadata under config, else why not (decision 18, the decision 21 guard,
+    plan sections 3.2 and 4.6). The config must set "items": "metadata" with backend "dual" and boundary
+    "personal", and the work-host overlay must count this host as personal: a work host, or any host whose overlay
+    is missing, unreadable or broken, never sends an item, whatever the config says."""
+    import ledger_store
+    if config.get("items") not in ledger_store.ITEM_MIRROR_MODES:
+        return "the client config does not enable the item mirror"
+    if config.get("backend") != "dual" or config.get("boundary") != "personal":
+        return "the item mirror needs backend dual and boundary personal"
+    site = site_module()
+    if site.boundary_of_this_host(host if host is not None else hostname()) != site.PERSONAL:
+        return "a work host never mirrors an item (%s)" % (site.overlay_problem() or "the work-host overlay lists this host")
+    return None
+
+
+def item_mirror_request(event, projection):
+    """The outbox entry that mirrors one item event: the control function's item_mirror operation with
+    model.item_metadata, exactly the keys of model.ITEM_MIRROR_FIELDS and no text of the item."""
+    request_id = new_request_id("it")
+    return {"v": 1, "function": "control", "op": ITEM_MIRROR_OP, "request_id": request_id,
+            "item_id": event["item_id"], "owner": ITEM_STATUS_OWNER,
+            "arguments": {"request_id": request_id, "item": model.item_metadata(event, projection)}}
+
+
 def _wants_snapshot(error):
     if isinstance(error, model.Conflict):
         return error.reason == "mirror_diverged"
@@ -1065,6 +1094,24 @@ class Mirror:
             self.last = self._drain(request.get("owner"))
             return self.last
         except Exception as error:   # noqa: BLE001 - files are authoritative; the mirror never fails a command
+            self.last = {"stopped": "error:" + type(error).__name__}
+            with contextlib.suppress(Exception):
+                write_private(self.state / "mirror-error.json", {"at": self.now(), "error": type(error).__name__})
+            return self.last
+
+    def item_saved(self, event, projection, host=None):
+        """Mirror the metadata of one item write (plan section 4.6): queue item_mirror_request and drain, as
+        task_saved does. Sends nothing, and returns {"stopped": "refused", ...}, unless item_mirror_refusal finds
+        nothing wrong for this config on this host. Never raises and never prints."""
+        try:
+            refusal = item_mirror_refusal(self.config, host)
+            if refusal is not None:
+                self.last = {"stopped": "refused", "reason": refusal}
+                return self.last
+            self.outbox.put(item_mirror_request(event, projection))
+            self.last = self._drain(ITEM_STATUS_OWNER)
+            return self.last
+        except Exception as error:   # noqa: BLE001 - the local item log is authoritative; the mirror never fails a write
             self.last = {"stopped": "error:" + type(error).__name__}
             with contextlib.suppress(Exception):
                 write_private(self.state / "mirror-error.json", {"at": self.now(), "error": type(error).__name__})
