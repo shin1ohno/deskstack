@@ -157,12 +157,46 @@ jobs:
         working-directory: setup
         env:
           PYTHONDONTWRITEBYTECODE: "1"
+          # The quota/agy gate runs every mutant except the 17 whose test is setup's bin/test-worker-profiles. That
+          # script imports the fixture site from this tree but builds its codex fixture repositories under another home
+          # directory name, so its baseline fails here. A setup test is the only one that kills those mutants, and
+          # setup's CI runs them against its own copy of the skill. QUOTA_AGY_LEFT_OUT must name exactly those 17: a
+          # new or renamed mutant on that script fails this step instead of changing what runs.
+          QUOTA_AGY_LEFT_OUT: >-
+            l02_profile_isolated l02_launch_ready l02_profile_home
+            l06_updater_knob l06_binary_hash l06_frozen_knob l06_config_write
+            l07_inline_trust
+            l17_managed_root l17_backlink
+            l18_subset l18_main_effective l18_profile_effective l18_main_exact l18_profile_exact
+            l19_emitter_blank_line l19_main_line
         run: |
           evidence=$(mktemp -d)
           export COS_STATE_DIR="$evidence/state"
+          python3 - "$SKILL_IN_SETUP/scripts/test_mutate_quota_agy.py" "$evidence/quota-agy-only.txt" <<'PY'
+          import importlib.util
+          import os
+          import sys
+
+          spec = importlib.util.spec_from_file_location('mutate_quota_agy', sys.argv[1])
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          left_out = set(os.environ['QUOTA_AGY_LEFT_OUT'].split())
+          on_script = {row[0] for row in module.MUTATIONS if row[4].startswith('script:bin/test-worker-profiles:')}
+          if left_out != on_script:
+              sys.exit('QUOTA_AGY_LEFT_OUT does not match the mutants tested by bin/test-worker-profiles: '
+                       f'not listed {sorted(on_script - left_out)}, listed but not on it {sorted(left_out - on_script)}')
+          only = [row[0] for row in module.MUTATIONS if row[0] not in left_out]
+          with open(sys.argv[2], 'w') as out:
+              out.write(''.join(name + '\n' for name in only))
+          print(f'quota/agy: {len(only)} of {len(module.MUTATIONS)} mutants run; left out: {" ".join(sorted(left_out))}')
+          PY
+          mapfile -t only < "$evidence/quota-agy-only.txt"
+          only_args=()
+          for name in "${only[@]}"; do only_args+=(--only "$name"); done
           python3 "$SKILL_IN_SETUP/scripts/test_mutate_worker_placement.py" --output "$evidence/mutations" --jobs 4 &
           p1=$!
-          python3 "$SKILL_IN_SETUP/scripts/test_mutate_quota_agy.py" --output "$evidence/quota-agy-mutations" &
+          python3 "$SKILL_IN_SETUP/scripts/test_mutate_quota_agy.py" --output "$evidence/quota-agy-mutations" \
+            "${only_args[@]}" &
           p2=$!
           # `wait p1 p2` would return only the status of p2.
           status=0
