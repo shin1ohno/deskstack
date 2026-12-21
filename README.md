@@ -18,11 +18,13 @@ code path that sends anything.
 /plugin install deskstack --marketplace shin1ohno/deskstack
 ```
 
-The status board reads the Chief of Staff ledger only through the Agent
-Board's JSON export. To use it, set the path of the Agent Board's `board.rb`
-as `cos.board_rb` in `config.json` under the state directory
-(`DESKSTACK_HOME`, default `~/.local/state/deskstack`). Nothing
-machine-specific is committed to this repository.
+The status board reads the Chief of Staff task records only through the Agent
+Board's JSON export. To show them, set the path of the Agent Board's
+`board.rb` as `cos.board_rb` in `config.json` under the state directory
+(`DESKSTACK_HOME`, default `~/.local/state/deskstack`). The board reads the
+secretary's item records itself: from `ledger.jsonl` in the state directory,
+and also from the unified ledger when `config.json` sets `ledger.root`.
+Nothing machine-specific is committed to this repository.
 
 ## Development
 
