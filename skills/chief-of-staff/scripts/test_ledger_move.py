@@ -139,13 +139,17 @@ class LedgerPlaces(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertFalse(os.path.lexists(self.new))
         self.assertFalse(os.path.lexists(self.old))
-        store = ledger_store.FileStore(missing, client_config=self.config)
-        for name, write in {"watcher": lambda: store.write_watcher("w.json", {}),
-                            "watcher line": lambda: store.append_watcher("w.jsonl", b"x\n"),
-                            "prune lock": store.try_prune_lock}.items():
-            with self.subTest(name), self.assertRaises(ledger_store.RootMissing):
-                write()
-            self.assertFalse(os.path.lexists(missing))
+        # The host's client config rules: a config path passed to open() that names no ledger_root lifts nothing.
+        other = self.home / "other-config.json"
+        other.write_text(json.dumps({"schema": 1, "backend": "files"}))
+        with mock.patch.dict(os.environ, {"COS_LEDGER_CONFIG": str(self.config)}):
+            store = ledger_store.open(missing, client_config=other)
+            for name, write in {"watcher": lambda: store.write_watcher("w.json", {}),
+                                "watcher line": lambda: store.append_watcher("w.jsonl", b"x\n"),
+                                "prune lock": store.try_prune_lock}.items():
+                with self.subTest(name), self.assertRaises(ledger_store.RootMissing):
+                    write()
+                self.assertFalse(os.path.lexists(missing))
         # Without a ledger_root the command still makes its root, as before.
         self.write_config()
         self.listing(COS_STATE_DIR=str(missing))

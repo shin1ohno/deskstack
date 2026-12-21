@@ -14,10 +14,11 @@ through these states; ledger_store.located_root() reads every one of them as the
     --rollback  moved, half or legacy -> aliased: the same steps in reverse
 
 A move needs no blocker: no task in state queued, starting or running; no process (other than this one) whose
-argv or environment names either place, or whose working directory is in the ledger; and a client config that
-names this ledger as its "ledger_root", because only then do the stores refuse to create a missing root
-(ledger_store.RootMissing) while a place is briefly absent. --apply and --rollback take the ledger lock
-(<root>/.lock), look for blockers again under it, and compare the sha256 of every task.json before and after.
+argv or environment names either place, or whose working directory is in the ledger; and a host client config
+($COS_LEDGER_CONFIG, else ~/.config/cos-ledger/config.json) that names this ledger as its "ledger_root", because
+only then do the stores refuse to create a missing root (ledger_store.RootMissing) while a place is briefly absent.
+--apply and --rollback take the ledger lock (<root>/.lock), look for blockers again under it, and compare the sha256
+of every task.json before and after.
 Nothing is copied or rewritten: the directory keeps its inode, so the records keep their bytes. A run that stopped
 part way is run again. It reads the state and does only the steps left.
 
@@ -114,20 +115,21 @@ def process_blockers(real, proc="/proc"):
     return found
 
 
-def blockers(real, client_config=None):
+def blockers(real):
     """Everything that keeps a move from running now (empty lists and None when nothing does)."""
     found = process_blockers(real)
-    store = ledger_store.open(real, client_config=client_config)
+    store = ledger_store.open(real)
     found["tasks"] = sorted(task["id"] for task in store.iter_tasks(skip_unreadable=True, ordered=False)
                             if task.get("state") in ACTIVE_STATES)
-    found["client_config"] = config_problem(real, client_config)
+    found["client_config"] = config_problem(real)
     return found
 
 
-def config_problem(real, client_config=None):
-    """Why the client config does not keep the stores from creating a root during the move; None when it does: it
-    names a "ledger_root" that is this ledger."""
-    path = Path(client_config) if client_config is not None else ledger_store.client_config_path()
+def config_problem(real):
+    """Why the host's client config ($COS_LEDGER_CONFIG, else ~/.config/cos-ledger/config.json, the file every
+    store reads) does not keep the stores from creating a root during the move; None when it does: it names a
+    "ledger_root" that is this ledger."""
+    path = ledger_store.client_config_path()
     config = ledger_store.read_client_config(path) or {}
     if not config.get("ledger_root"):
         return f"the client config {path} names no ledger_root, so a store could create a root while a place is absent"
@@ -140,8 +142,8 @@ def blocked(found):
     return any(found[key] for key in ("argv", "environ", "cwd", "tasks", "client_config"))
 
 
-def refuse_blocked(real, client_config=None):
-    found = blockers(real, client_config)
+def refuse_blocked(real):
+    found = blockers(real)
     if blocked(found):
         raise Refused("blocked: " + json.dumps(found, sort_keys=True))
 
@@ -215,7 +217,7 @@ def steps_for(direction, current):
             "aliased": []}[current]
 
 
-def run(direction, client_config=None):
+def run(direction):
     """--apply or --rollback; the summary printed as JSON."""
     current, real = state()
     steps = steps_for(direction, current)
@@ -223,11 +225,11 @@ def run(direction, client_config=None):
     if not steps:
         summary.update(state_after=current, root=str(real), task_records=len(task_hashes(real)))
         return summary
-    refuse_blocked(real, client_config)   # before the lock too: a blocked run leaves no trace, not even .lock
+    refuse_blocked(real)   # before the lock too: a blocked run leaves no trace, not even .lock
     with ledger_lock(real):
         if state() != (current, real):
             raise Refused("the places changed while waiting for the ledger lock; run again")
-        refuse_blocked(real, client_config)
+        refuse_blocked(real)
         before = task_hashes(real)
         for verb, *paths in steps:
             if verb == "unlink":
@@ -247,9 +249,9 @@ def run(direction, client_config=None):
     return summary
 
 
-def check(client_config=None):
+def check():
     current, real = state()
-    found = blockers(real, client_config)
+    found = blockers(real)
     return {"state": current, "root": str(real), "blockers": found, "ready": not blocked(found),
             "counts": {key: len(found[key]) for key in ("argv", "environ", "cwd", "tasks")}}
 
@@ -260,15 +262,13 @@ def main(argv=None):
     action.add_argument("--check", action="store_true", help="print the state and the blockers")
     action.add_argument("--apply", action="store_true", help="move the ledger to the new place")
     action.add_argument("--rollback", action="store_true", help="move it back to the old place")
-    parser.add_argument("--client-config", help="the client config (default $COS_LEDGER_CONFIG, then "
-                        "~/.config/cos-ledger/config.json)")
     args = parser.parse_args(argv)
     try:
         if args.check:
-            result = check(args.client_config)
+            result = check()
             print(json.dumps(result, indent=1, sort_keys=True))
             return 0 if result["ready"] else 1
-        print(json.dumps(run("apply" if args.apply else "rollback", args.client_config), indent=1, sort_keys=True))
+        print(json.dumps(run("apply" if args.apply else "rollback"), indent=1, sort_keys=True))
         return 0
     except (Refused, ledger_store.ConfigError, OSError) as error:
         print("ledger_move.py: refused: " + " ".join(str(error).split()), file=sys.stderr)

@@ -25,8 +25,9 @@ Where the root is (plan 4.4, decision 17): $COS_STATE_DIR, else the client confi
 ~/.local/state/deskstack/ledger (where a new ledger starts). A host keeps the old place until the setup step moves
 it: first the new path becomes a link to the old directory, then ledger_move.py --apply renames the directory and
 leaves the old path as a link to the new one. The two places holding two different directories is an error
-(ConfigError), and while the client config names a "ledger_root" no store creates a missing root (RootMissing), so a
-process that still holds a path from before the move cannot start an empty ledger beside the real one.
+(ConfigError), and while the host's client config names a "ledger_root" no store creates a missing root
+(RootMissing), so a process that still holds a path from before the move cannot start an empty ledger beside the
+real one.
 
 Step M4w adds `SqliteStore` (sqlite_store.py) for a work-boundary host (design 4.3-4.5). The client config
 that the cos-ledger-client cookbook renders, ~/.config/cos-ledger/config.json ($COS_LEDGER_CONFIG in tests),
@@ -98,7 +99,7 @@ class ConfigError(ValueError):
 
 
 class RootMissing(ConfigError):
-    """The ledger root does not exist and may not be created: the client config names a "ledger_root"."""
+    """The ledger root does not exist and may not be created: the host's client config names a "ledger_root"."""
 
 
 def located_root():
@@ -253,11 +254,11 @@ def ledger_root_of(config):
     return Path(config.get("ledger_root") or located_root()).expanduser().resolve()
 
 
-def names_ledger_root(client_config=None):
-    """Whether the client config (client_config, else the default path) names a "ledger_root": then no store
-    creates a missing root (FileStore._make_root_allowed)."""
-    path = Path(client_config) if client_config is not None else client_config_path()
-    return bool((read_client_config(path) or {}).get("ledger_root"))
+def names_ledger_root():
+    """Whether the host's client config ($COS_LEDGER_CONFIG, else ~/.config/cos-ledger/config.json) names a
+    "ledger_root": then no store creates a missing root (FileStore._make_root_allowed). A client_config that a
+    caller passes to open() selects a backend; it does not lift this rule, which guards the host's ledger."""
+    return bool((read_client_config() or {}).get("ledger_root"))
 
 
 def open(root=None, *, client_config=None):  # noqa: A001 - the seam's documented entry point (design 4.4)
@@ -275,10 +276,10 @@ def open(root=None, *, client_config=None):  # noqa: A001 - the seam's documente
                                  json.dumps(selected)))
         config = client
     if config.get("backend") == "sqlite":
-        return open_sqlite(root, config, path)
+        return open_sqlite(root, config)
     if config.get("backend") == "remote":
         return open_remote(root, config, path)
-    return FileStore(root, client_config=path)
+    return FileStore(root)
 
 
 _REMOTE = {}
@@ -294,7 +295,7 @@ def open_remote(root, config, path):
     return _REMOTE[key]
 
 
-def open_sqlite(root, config, client_config=None):
+def open_sqlite(root, config):
     """SqliteStore over config["path"]; its locks and watcher records stay under root. Imported on demand,
     so a files host never loads sqlite3 or the kernel. The database must already exist: only
     `ledger_import.py --to sqlite:<path>` creates one (design 4.5 step 3), so a host whose config flips to
@@ -314,7 +315,7 @@ def open_sqlite(root, config, client_config=None):
         sys.path.insert(0, here)
     import sqlite_store
     try:
-        return sqlite_store.SqliteStore(path, FileStore(root, client_config=client_config))
+        return sqlite_store.SqliteStore(path, FileStore(root))
     except OSError as error:
         raise ConfigError("ledger sqlite store %s cannot be opened: %s" % (path, error)) from None
 
@@ -633,14 +634,13 @@ class FileStore:
 
     backend = "files"
 
-    def __init__(self, root, *, client_config=None):
+    def __init__(self, root):
         self.root = Path(root)
-        self.client_config = client_config   # the client config open() read; None: the default path
 
     def _make_root_allowed(self):
-        """Before a write that would create a missing root: allowed only while the client config names no
+        """Before a write that would create a missing root: allowed only while the host's client config names no
         "ledger_root" (plan 4.4). RootMissing otherwise, so a path held from before a move never starts a ledger."""
-        if self.root.is_dir() or not names_ledger_root(self.client_config):
+        if self.root.is_dir() or not names_ledger_root():
             return
         raise RootMissing("ledger root %s does not exist, and no ledger root is created while the client config "
                           "names a ledger_root; make it with mkdir -m 700 if it is meant to be a new ledger"

@@ -261,9 +261,10 @@ Every script finds the ledger root in this order:
 
 A link counts as the directory it leads to. When the two places in steps 3 and
 4 are two different directories, every command refuses to run. While the
-client config names a `ledger_root`, no command creates a missing root: it
-fails with `ledger root ... does not exist`. Make a new root with `mkdir -m 700`
-first.
+host's client config (the file in step 2) names a `ledger_root`, no command
+creates a missing root: it fails with `ledger root ... does not exist`. A
+client config path that a caller passes to `ledger_store.open` does not lift
+this rule. Make a new root with `mkdir -m 700` first.
 
 A host moves its ledger in two halves. The setup step makes
 `~/.local/state/deskstack/ledger` a link to `../chief-of-staff` and writes
@@ -277,7 +278,8 @@ python3 <skill-dir>/scripts/ledger_move.py --rollback  # the same steps back
 
 `--check` counts the blockers: tasks in `queued`, `starting` or `running`,
 processes whose argv or environment names either place, processes whose working
-directory is in the ledger, and a client config without `ledger_root`.
+directory is in the ledger, and a host client config whose `ledger_root` is
+not this ledger.
 `--apply` and `--rollback` look again under the ledger lock and refuse while
 any blocker is left. They compare the sha256 of every `task.json` before and
 after. Nothing is copied, and the old path stays a link, so records that name
