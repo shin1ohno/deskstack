@@ -195,7 +195,7 @@ results as one array. `--real-run` and `--connector live` exit 3 (gate GT11).
 - one exception to the generated permissions, for the eval settings only
   (owner decision 2026-12-21, case G4-1): a `self_only_if_no_attendees` tool
   (`calendar_create_event`) leaves `ask` and is decided by the PreToolUse hook
-  `lib/deskstack/evals/self_event_hook.py`. The hook allows a call whose input
+  `evals/agent/self_event_hook.py`. The hook allows a call whose input
   holds only `title`, `start`, `end` and no attendees, and asks for any other
   input, which `claude -p` refuses. Claude Code applies an `ask` rule even when
   a hook allows, so the tool cannot stay under `ask`; it is under no allow rule

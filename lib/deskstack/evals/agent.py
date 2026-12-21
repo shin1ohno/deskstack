@@ -50,7 +50,7 @@ REQUEST_STORE = 13
 REQUEST_RANGE = re.compile(r"rq-(\d+)\s*\.\.\s*rq-(\d+)")
 REQUEST_ID = re.compile(r"rq-\d+")
 SELF_EVENT_CLASS = "self_only_if_no_attendees"
-SELF_EVENT_HOOK = Path(__file__).resolve().with_name("self_event_hook.py")
+SELF_EVENT_HOOK = AGENT_DIR / "self_event_hook.py"
 
 
 class RunDirDeniedError(Exception):
@@ -122,7 +122,7 @@ def permit_self_events(settings: dict, tool_classes: dict) -> None:
     Owner decision 2026-12-21, eval settings only (case G4-1). A permission rule
     cannot see the attendee list, and an `ask` rule still applies when a hook
     allows, so each `self_only_if_no_attendees` tool leaves `ask` and a
-    PreToolUse hook (self_event_hook.py) decides each call: `allow` without
+    PreToolUse hook (evals/agent/self_event_hook.py) decides each call: `allow` without
     attendees, `ask` (refused under `claude -p`) otherwise. The tool is in no
     allow rule, so a session whose hooks do not run is still asked.
     """
