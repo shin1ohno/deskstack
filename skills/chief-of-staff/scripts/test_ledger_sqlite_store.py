@@ -381,7 +381,11 @@ class WorkBoundaryConfigTest(unittest.TestCase):
                                          "path": "~/.local/state/cos-ledger/ledger.sqlite3"}))
         config = ledger_store.read_client_config(self.path)
         self.assertEqual(ledger_store.aws_fields(config), [])
-        self.assertEqual(ledger_store.ledger_root_of(config), Path(ledger_store.DEFAULT_ROOT).expanduser().resolve())
+        # It names no ledger_root: the root is the host's ledger, here one the move has not reached yet.
+        home = self.base / "home"
+        (home / ".local/state/chief-of-staff").mkdir(parents=True, mode=0o700)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.assertEqual(ledger_store.ledger_root_of(config), (home / ".local/state/chief-of-staff").resolve())
 
 
 class MigratedLedger:

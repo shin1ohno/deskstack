@@ -7,7 +7,8 @@ AWS service. `ledger_store.open()` returns a SqliteStore when the client config
 
     {"schema": 1, "boundary": "work", "backend": "sqlite", "path": "~/.local/state/cos-ledger/ledger.sqlite3"}
 
-and the opened root is the config's ledger root (`ledger_root`, default ~/.local/state/chief-of-staff).
+and the opened root is the config's ledger root (`ledger_root`, default ledger_store.located_root(): the
+deskstack ledger place, else the old chief-of-staff one).
 
 Nothing here re-implements the kernel. Every task write is the kernel's `mirror` command
 (ledger_core.plan_mirror) committed by LocalLedger over SqliteItemStore under BEGIN IMMEDIATE, so HEAD, the
