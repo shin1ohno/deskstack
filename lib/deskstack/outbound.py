@@ -1,7 +1,10 @@
 """Draft-only rule for outbound actions (contracts/outbound.md).
 
 deskstack never performs an outbound action. `propose` writes a draft and a
-ledger item for the owner; `mark` records the owner's decision. Gates:
+ledger item for the owner; `mark` records the owner's decision and closes the
+item. Both write the item through `deskstack.ledger`, so the item lives where
+the secretary keeps its items: ledger.jsonl, or the unified ledger that
+config.json `ledger.root` names. Gates:
 
 - GT04: no module under lib/deskstack defines or imports a callable whose
   name starts with send/post/execute/deliver/apply/forward/share
@@ -17,7 +20,7 @@ import os
 import re
 from pathlib import Path
 
-from deskstack import clock, contracts, ids, store
+from deskstack import clock, contracts, ids, ledger, store
 
 DRAFT_ONLY = frozenset(contracts.load_schema("draft")["properties"]["action"]["enum"])
 
@@ -110,14 +113,10 @@ def propose(action: str, target: dict, payload: dict, reason: str, source: dict)
         os.write(fd, (json.dumps(draft, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     finally:
         os.close(fd)
-    item = {
-        "v": 1, "at": draft["created_at"], "op": "open", "item_id": ids.new("it"),
-        "kind": "draft_pending", "title": _title(action, payload, clean_target),
-        "state": "needs-user", "next_action": "approve", "links": [f"draft:{draft['id']}"],
-    }
+    fields = {"state": "needs-user", "next_action": "approve", "links": [f"draft:{draft['id']}"]}
     if source["kind"] in ("conversation", "loop", "record", "cos_ledger", "decision_log"):
-        item["source"] = source
-    store.append("ledger", item)
+        fields["source"] = source
+    ledger.open_item("draft_pending", _title(action, payload, clean_target), **fields)
     return draft
 
 
@@ -147,23 +146,16 @@ def mark(draft_id: str, status: str, by: str = "owner") -> dict:
     temp.write_text(json.dumps(draft, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.chmod(temp, 0o600)
     os.replace(temp, target)
-    link = f"draft:{draft_id}"
-    for item_id in _open_items_linking(link):
-        store.append("ledger", {
-            "v": 1, "at": now, "op": "close", "item_id": item_id, "state": "done",
-            "close_reason": "decided" if status == "approved" else "released",
-        })
+    reason = "decided" if status == "approved" else "released"
+    for item_id in _open_items_linking(f"draft:{draft_id}"):
+        ledger.close(item_id, reason)
     return draft
 
 
 def _open_items_linking(link: str) -> list[str]:
-    open_ids: dict[str, bool] = {}
-    for event in store.read_all("ledger"):
-        if event["op"] == "open" and link in event.get("links", []):
-            open_ids[event["item_id"]] = True
-        elif event["op"] == "close" and event["item_id"] in open_ids:
-            open_ids[event["item_id"]] = False
-    return [item_id for item_id, still_open in open_ids.items() if still_open]
+    """Open items that link the draft, as the secretary folds them from both of its stores."""
+    return [item_id for item_id, item in ledger.fold().items()
+            if not item["closed"] and link in item.get("links", [])]
 
 
 def find_send_paths(root: Path) -> list[str]:
