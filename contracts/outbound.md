@@ -15,6 +15,31 @@ another person sees) stops at a draft. deskstack v1 never performs one.
 design principles list them under G4 "通す": the owner's later instruction
 ("外向きの操作(送信・投稿など)は下書きで止める") is the stricter rule and wins.
 
+## The owner's own ledger (item mirror)
+
+A mirror of item records to the owner's own ledger is not an outbound action.
+No other person sees that ledger, so the mirror is in none of the classes
+above, and `outbound.classify` does not handle it. deskstack has no send path
+for it either. The kernel's ledger client (`ledger_client.Mirror.item_saved`,
+`skills/chief-of-staff/scripts`) sends a copy after an item is written to the
+unified ledger that `config.json` `ledger.root` names (`board.md`, "Item
+records"). The mirror has these limits:
+
+1. It runs only on a host whose config enables it. The Chief of Staff client
+   config (`~/.config/cos-ledger/config.json` or `$COS_LEDGER_CONFIG`) must
+   set `items` for that ledger root, with boundary `personal` and backend
+   `dual`. Without `items`, no part of an item leaves the host.
+2. A host that the work-host overlay marks as work, or a host without the
+   overlay, never mirrors, even when its config enables the mirror. A work
+   config that sets `items` is refused.
+3. It sends only the fields that the host's `items` value allows. With
+   `"metadata"`, these are the keys in `ledger_model.ITEM_MIRROR_FIELDS`.
+   The title, counterpart, decider, options, links, checklist texts, source
+   ref and result link stay on the host.
+4. It never sends a draft body. `DESKSTACK_HOME/drafts/<id>.json` is not an
+   item record, and no mirror reads it. A `draft_pending` item carries only
+   its `draft:<id>` link, which stays on the host under rule 3.
+
 ## Module (`lib/deskstack/outbound.py`, bootstrap)
 
 ```python
