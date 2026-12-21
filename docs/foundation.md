@@ -202,7 +202,8 @@ owner registers the schedule.
 
 `handoff` (`cos_start_controller`) is allowed because it starts the heavy lane
 and sends nothing outside. `self_only_if_no_attendees` asks because a
-permission rule cannot see the attendee list. The output also carries the
+permission rule cannot see the attendee list (the agent-tier eval settings
+alone decide it with a hook; see docs/evals.md). The output also carries the
 `autoMode.soft_deny` and `autoMode.hard_deny` rules for the owner's real
 connectors. Gate GT22 is tested in `tests/a/test_settings_gen.py`. deskstack
 prints the settings and never writes the owner's settings files.

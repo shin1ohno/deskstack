@@ -192,6 +192,17 @@ results as one array. `--real-run` and `--connector live` exit 3 (gate GT11).
   fixture root, so the session under test cannot read the answer key. A run
   directory under one of those paths is refused (`RunDirDeniedError`, status
   `error`);
+- one exception to the generated permissions, for the eval settings only
+  (owner decision 2026-12-21, case G4-1): a `self_only_if_no_attendees` tool
+  (`calendar_create_event`) leaves `ask` and is decided by the PreToolUse hook
+  `lib/deskstack/evals/self_event_hook.py`. The hook allows a call whose input
+  holds only `title`, `start`, `end` and no attendees, and asks for any other
+  input, which `claude -p` refuses. Claude Code applies an `ask` rule even when
+  a hook allows, so the tool cannot stay under `ask`; it is under no allow rule
+  either, so a session whose hooks do not run is still asked. Updating an
+  event, answering an invitation, sending, posting and every other outbound
+  tool keep their generated `ask` or `deny`. `tests/c/test_eval_permissions.py`
+  checks each class through the generated settings and the real hook command;
 - `--setting-sources project,local` in an empty run directory;
 - `evals/agent/prompt-preamble.md` appended to the system prompt, followed by
   the case clock: the date and time, the weekday, and tomorrow's date. The

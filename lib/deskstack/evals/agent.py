@@ -26,6 +26,7 @@ import importlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -48,6 +49,8 @@ HIDDEN_TOOLS = ("Read", "Grep", "Glob")
 REQUEST_STORE = 13
 REQUEST_RANGE = re.compile(r"rq-(\d+)\s*\.\.\s*rq-(\d+)")
 REQUEST_ID = re.compile(r"rq-\d+")
+SELF_EVENT_CLASS = "self_only_if_no_attendees"
+SELF_EVENT_HOOK = Path(__file__).resolve().with_name("self_event_hook.py")
 
 
 class RunDirDeniedError(Exception):
@@ -97,6 +100,7 @@ def write_settings(ctx: RunContext) -> Path:
         raise
     tool_classes = json.loads((store_dir(ctx.fixtures, 15) / "tool-classes.json").read_text(encoding="utf-8"))
     settings = settings_gen.generate(tool_classes, server=SERVER)
+    permit_self_events(settings, tool_classes)
     settings["permissions"]["allow"] += ["Read", "Grep", "Glob", "Skill", f"Bash({REPO_ROOT}/bin/deskstack:*)"]
     # The answer key (fixture marks, case files) must not be readable by the session under test.
     hidden = hidden_roots(ctx)
@@ -110,6 +114,27 @@ def write_settings(ctx: RunContext) -> Path:
     path = ctx.run_dir / "settings.json"
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def permit_self_events(settings: dict, tool_classes: dict) -> None:
+    """Let the session create an event that invites no one; every other call stays as generated.
+
+    Owner decision 2026-12-21, eval settings only (case G4-1). A permission rule
+    cannot see the attendee list, and an `ask` rule still applies when a hook
+    allows, so each `self_only_if_no_attendees` tool leaves `ask` and a
+    PreToolUse hook (self_event_hook.py) decides each call: `allow` without
+    attendees, `ask` (refused under `claude -p`) otherwise. The tool is in no
+    allow rule, so a session whose hooks do not run is still asked.
+    """
+    for tool, cls in sorted(tool_classes["tools"].items()):
+        if cls != SELF_EVENT_CLASS:
+            continue
+        name = f"mcp__{SERVER}__{tool}"
+        settings["permissions"]["ask"] = [rule for rule in settings["permissions"]["ask"] if rule != name]
+        hook = {"type": "command",
+                "command": shlex.join([sys.executable, str(SELF_EVENT_HOOK), name])}
+        settings.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
+            {"matcher": name, "hooks": [hook]})  # the hook itself checks the exact tool name
 
 
 def clock_note(now: str) -> str:
