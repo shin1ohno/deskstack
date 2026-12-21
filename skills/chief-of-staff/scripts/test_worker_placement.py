@@ -7334,5 +7334,38 @@ class HostQualifiedOwnerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'owner_host'):
                 placement.proof_owner({'owner': 'hc:default#t1'})
 
+
+class HcForegroundStartupTest(unittest.TestCase):
+    """A fresh hc terminal has no foreground for a moment; the readback must wait, not refuse."""
+
+    class Backend:
+        def __init__(self, items):
+            self.items = list(items)
+            self.reads = 0
+
+        def verify_terminal(self, member):
+            self.reads += 1
+            return self.items.pop(0) if len(self.items) > 1 else self.items[0]
+
+    def test_waits_until_the_foreground_appears(self):
+        fresh = {'state': 'live', 'foreground': None}
+        ready = {'state': 'live', 'foreground': {'pid': 41, 'argv': ['agy', '--model', 'm']}}
+        backend = self.Backend([fresh, fresh, ready])
+        got = tasks.placement.hc_worker_foreground(backend, {}, wait=2, poll=0)
+        self.assertEqual(got, {'pid': 41, 'argv': ['agy', '--model', 'm']})
+        self.assertEqual(backend.reads, 3)
+
+    def test_gives_up_after_the_wait_and_reports_no_argv(self):
+        backend = self.Backend([{'state': 'live', 'foreground': None}])
+        got = tasks.placement.hc_worker_foreground(backend, {}, wait=0.05, poll=0.01)
+        self.assertEqual(got, {'pid': None, 'argv': None})
+        self.assertGreater(backend.reads, 1)
+
+    def test_a_finished_terminal_is_refused_at_once(self):
+        backend = self.Backend([{'state': 'finished', 'foreground': None}])
+        with self.assertRaisesRegex(ValueError, 'not live'):
+            tasks.placement.hc_worker_foreground(backend, {}, wait=2, poll=0)
+        self.assertEqual(backend.reads, 1)
+
 if __name__ == '__main__':
     unittest.main()
