@@ -226,9 +226,21 @@ deskstack brief --request '<json>'
 `cos_reader.read(config)` returns a `CosRead` with `mode` `dump_command`,
 `dump_file`, `absent` or `error`. With `cos.board_rb` it runs
 `ruby <board_rb> --dump-json --no-gh` with no stdin and a 30-second timeout.
-With `cos.dump_file` it reads that file. Setting both is an error. Gate GT14:
-the reader has no other way in, and `tests/a/test_cos_readonly.py` fails if it
-opens any file under the CoS state directory or runs any other command.
+With `cos.dump_file` it reads that file. Setting both is an error. The reader
+drops the dump's `secretary` section, because `board.build` reads the item
+records itself through `lib/deskstack/ledger.py`.
+
+Gate GT14 (`contracts/board.md`): deskstack writes only item records to the
+unified ledger, and it reads task records only through the Agent Board's JSON
+export. `tests/a/test_cos_readonly.py` checks the gate in two setups:
+
+- Without `ledger.root`, the test fails if reading the dump and building the
+  board open any file under the CoS state directory, run any command other
+  than the dump command, or change that directory.
+- With the `config.json` key `ledger.root` set to a CoS state directory that
+  uses the files store, an item write adds only `.lock` and `items/` at the
+  root and opens or changes no task record. Building the board then changes
+  nothing under the root and opens no task record.
 
 `board.build(cos, items=None)` places each row in one column:
 
