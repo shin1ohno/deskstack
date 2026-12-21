@@ -265,7 +265,7 @@ class UnifiedLedgerTest(HomeTestCase):
         self.assertEqual(store.read_all("ledger"), [])
 
     def test_a_relative_root_is_refused(self):
-        self.configure("unified")
+        self.configure(os.path.relpath(self.root))  # names the same directory, from the cwd
         with self.assertRaises(ledger.LedgerError):
             ledger.fold()
 
