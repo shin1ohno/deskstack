@@ -6,17 +6,18 @@ Structure checks (always):
 - every tracked file matches exactly one entry.
 
 Branch check (with --branch):
-- `bootstrap/*` may change bootstrap paths, `stream-a/*` A paths, `stream-b/*`
-  B paths, `stream-c/*` C paths. `integration` and `main` only get the
-  structure checks: they receive merges from every stream.
+- `bootstrap/*` may change bootstrap paths, `cos/*` cos paths (the Chief of
+  Staff skill, retro, agents and the ledger modules), `stream-a/*` A paths,
+  `stream-b/*` B paths, `stream-c/*` C paths. `integration` and `main` only
+  get the structure checks: they receive merges from every stream.
 - Only the branch's own commits count: non-merge commits on the first-parent
   chain from the merge base to the head. A merge of another stream's branch
   is not a violation (controller decision 5).
 - With the `contract-change` label a branch may also change contracts/ and tests/.
 
 Base when --base is omitted: stream branches use origin/integration;
-bootstrap branches use origin/main, or the root commit while main does not
-exist yet.
+bootstrap and cos branches start from main and use origin/main, or the root
+commit while main does not exist yet.
 
 Exit 0 when clean, 1 on any violation, 2 on usage error.
 """
@@ -29,7 +30,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-BRANCH_OWNERS = {"bootstrap/": "bootstrap", "stream-a/": "A", "stream-b/": "B", "stream-c/": "C"}
+BRANCH_OWNERS = {"bootstrap/": "bootstrap", "cos/": "cos", "stream-a/": "A", "stream-b/": "B",
+                 "stream-c/": "C"}
+MAIN_BASED_OWNERS = {"bootstrap", "cos"}
 SHARED_BRANCHES = {"integration", "main"}
 CONTRACT_CHANGE_PATHS = ("contracts/", "tests/")
 
@@ -97,7 +100,7 @@ def ref_exists(repo: Path, ref: str) -> bool:
 
 
 def default_base(repo: Path, owner: str, head: str) -> str:
-    if owner != "bootstrap" and ref_exists(repo, "origin/integration"):
+    if owner not in MAIN_BASED_OWNERS and ref_exists(repo, "origin/integration"):
         return "origin/integration"
     if ref_exists(repo, "origin/main"):
         return "origin/main"

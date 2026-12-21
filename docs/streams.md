@@ -1,15 +1,18 @@
 # Streams, branches and ownership
 
 The first version is built by three streams in parallel on top of a shared
-bootstrap. Each stream owns a disjoint set of paths; `contracts/ownership.json`
-is the single source of that map and `tools/check_ownership.py` enforces it.
+bootstrap. A fourth owner, `cos`, holds the Chief of Staff skill and the
+modules that read and write its ledger. Each owner has a disjoint set of
+paths; `contracts/ownership.json` is the single source of that map and
+`tools/check_ownership.py` enforces it.
 
 | Stream | Scope | Branch |
 | --- | --- | --- |
 | bootstrap | Contracts, shared modules (`contracts`, `clock`, `ids`, `store`, `notices`, `outbound`, connector interface), CLI dispatch, privacy and ownership checks, CI, plugin manifests | `bootstrap/contracts` |
-| A | Routing, secretary ledger, decision log, journal, status board, setup, guardrail settings, A's eval drivers and metrics | `stream-a/work` |
+| A | Routing, decision log, journal, status board, setup, guardrail settings, A's eval drivers and metrics | `stream-a/work` |
 | B | Loop L1 (meeting briefs) from trigger to notice, digest flush, `meeting-prep` skill, B's eval drivers | `stream-b/work` |
 | C | Sample Co. fixtures, fake connector, fake MCP server, eval runner, graders, 50 case files, real-run dry plan | `stream-c/work` |
+| cos | Chief of Staff skill (`skills/chief-of-staff/`), retro skill (`skills/retro/`), `agents/`, ledger modules (`lib/deskstack/ledger.py`, `lib/deskstack/cos_reader.py`, `lib/deskstack/commands/ledger.py`), `tests/cos/`, and the cos CI workflow `.github/workflows/cos.yml` | `cos/<topic>` |
 
 ## Branches
 
@@ -21,9 +24,12 @@ is the single source of that map and `tools/check_ownership.py` enforces it.
   ownership violation: the check counts only the branch's own non-merge
   commits on its first-parent chain.
 - The integration check merges all three stream branches into `integration`.
-- Nothing reaches `main` without the owner. Until `main` exists, checks use
-  `origin/integration` as the base for stream branches and the root commit
-  for `bootstrap/*`.
+- `cos/*` branches start from `main`, one branch per change, and reach `main`
+  through a pull request.
+- Nothing reaches `main` without the owner. When a check runs without
+  `--base`, stream branches use `origin/integration` and `bootstrap/*` and
+  `cos/*` use `origin/main`. Until `main` exists, `bootstrap/*` and `cos/*`
+  use the root commit.
 
 ## Ownership check
 
@@ -33,9 +39,10 @@ python3 tools/check_ownership.py --branch <branch> [--base <ref>] [--labels <a,b
 
 - Every tracked file must match exactly one entry; entries of two owners must
   not overlap.
-- `bootstrap/*`, `stream-a/*`, `stream-b/*`, `stream-c/*` may change only the
-  paths of bootstrap, A, B and C respectively. `integration` and `main` get the
-  structure checks only.
+- `bootstrap/*`, `cos/*`, `stream-a/*`, `stream-b/*`, `stream-c/*` may change
+  only the paths of bootstrap, cos, A, B and C respectively. `integration` and
+  `main` get the structure checks only. Any other prefix, such as `feat/`,
+  fails the check.
 - A new file needs an owner entry first. A stream that needs a path the map
   does not give it asks the controller; it does not edit `contracts/`.
 
