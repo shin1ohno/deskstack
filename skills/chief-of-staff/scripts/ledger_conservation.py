@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conservation checks C1-C10 and C12 (first ledger design section 9, adapted by the ledger design section 14).
+"""Conservation checks C1-C10, C12 and C14 (first ledger design section 9, adapted by the ledger design section 14).
 
 The checks compare a frozen copy of the file ledger with the items an import produced and with the files
 an export wrote back. Each check returns pass/fail and the counts behind it; `negative_controls` injects
@@ -19,7 +19,9 @@ importer reads from; --out names them. The work trees below a task directory are
 config names (M9 plan d6f96c738c684dad T5, gate G3b). It only reads. Exit 1: a task is diverged or missing. Exit 2:
 the service gave no complete answer, so there is no verdict. A task that changes after the freeze is diverged.
 
-C11 (restore drill) and C13 (work boundary) run at M4w/M12 and are not part of this module.
+C11 (restore drill) and C13 (work boundary) run at M4w/M12 and are not part of this module. C14 is the item version
+(unified ledger, plan section 4.2): the item records of the frozen copy against the store's, event for event. It runs
+only when the frozen copy or the store holds an item, so a ledger without items reports C1-C10 as before.
 """
 
 import argparse
@@ -36,7 +38,9 @@ import sys
 
 import ledger_model as model
 from ledger_export import PACE_SECONDS, empty_directory, export_ledger, with_service, write_file
-from ledger_import import Importer, TASK_DIR, WORKER_FILES, INBOX_ATTEMPT, RECORDS, body_bytes, evidence_paths
+from ledger_import import Importer, ITEM_LOG, ITEMS_DIR, TASK_DIR, WORKER_FILES, INBOX_ATTEMPT, RECORDS, body_bytes, \
+    evidence_paths
+from ledger_core import item_store_events
 from item_store import SqliteItemStore
 from ledger_store import OWNER_INDEX
 
@@ -91,6 +95,7 @@ def freeze(source, dest):
     importer.lineage(root, tasks)
     importer.records(root)
     importer.journal(root)
+    importer.items(root)
     # A file that the importer reads but cannot parse is in the copy too, and the import of the copy reports it.
     beside = {path.relative_to(source) for folder in {Path(), *(name.parent for name in kept)}
               for path in (source / folder).iterdir() if path.is_file()}
@@ -406,6 +411,49 @@ def c10_round_trip(frozen_root, exported_root, frozen):
     return result("C10 round trip", failures, files=len(left), commands=len(before), command_errors_both_sides=errors)
 
 
+def frozen_item_lines(root):
+    """The lines of <root>/items/events.jsonl, newline kept; [] when the ledger has no item."""
+    path = Path(root) / ITEMS_DIR / ITEM_LOG
+    return path.read_bytes().decode("utf-8").splitlines(keepends=True) if path.is_file() else []
+
+
+def c14_items(frozen_root, store):
+    """C14 item records: the store holds the frozen item log event for event, in the same order and with the same
+    text, one IDX#ITEM entry and one HEAD at the last seq per item, and every item projects as the frozen events do."""
+    lines = frozen_item_lines(frozen_root)
+    frozen = [json.loads(line) for line in lines]
+    failures = []
+    try:
+        held = item_store_events(store)
+    except model.Rejected as error:
+        held = []
+        failures.append({"log": str(error)})
+    docs = [model.event_doc(event) for event in held]
+    if [line[:-1] for line in lines] != docs:
+        failures.append({"log": "item events differ", "frozen": len(lines), "store": len(docs)})
+    want = {item_id: model.project_item(rows) for item_id, rows in _by_item(frozen).items()}
+    try:
+        have = {item_id: model.project_item(rows) for item_id, rows in _by_item(held).items()}
+    except model.Rejected as error:
+        have = {}
+        failures.append({"projection": str(error)})
+    indexed = {row["item"] for row in store.query("IDX#ITEM")}
+    for item_id in sorted(set(want) | set(have) | indexed):
+        head = store.get(*model.item_head_key(item_id))
+        if want.get(item_id) != have.get(item_id):
+            failures.append({"item": item_id, "error": "projection differs"})
+        if item_id not in indexed or head is None or head.get("seq") != len(_by_item(frozen).get(item_id, [])):
+            failures.append({"item": item_id, "error": "index or HEAD differs"})
+    return result("C14 items", failures, items=len(want), events=len(frozen))
+
+
+def _by_item(events):
+    by_item = {}
+    for event in events:
+        by_item.setdefault(event["item_id"], []).append(event)
+    return by_item
+
+
 def projection_digests(store, task_ids):
     return {task_id: hashlib.sha256(model.canonical(store_projection(store, task_id)).encode()).hexdigest()
             for task_id in task_ids}
@@ -452,6 +500,9 @@ def run_all(frozen_root, store, blob_dir, work):
               c7_linear(frozen_root, store),
               c8_journal(frozen_root, store), c9_idempotency(frozen_root, store, blob_dir),
               c10_round_trip(frozen_root, exported, frozen)]
+    if frozen_item_lines(frozen_root) or item_store_events(store):
+        # C14 only where a side holds an item, so a ledger without items reports C1-C10 as before.
+        checks.append(c14_items(frozen_root, store))
     return {"export": export_receipt, "checks": checks}
 
 
@@ -530,6 +581,8 @@ def negative_controls(frozen_root, store_path, blob_dir, work):
     control("C9 partial earlier import", drop("T#%|EV#%"), lambda s: c9_idempotency(frozen_root, s, blob_dir))
     control("C10 lost inbox message", drop("W#%|MSG#%"),
             lambda s: c10_round_trip(frozen_root, export_of(s, "c10"), frozen))
+    if frozen_item_lines(frozen_root):
+        control("C14 lost item event", drop("ITEM#%|EV#%"), lambda s: c14_items(frozen_root, s))
     return outcomes
 
 
