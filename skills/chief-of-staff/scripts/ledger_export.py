@@ -4,7 +4,7 @@
 The exporter enumerates tasks, lineages and journal days through the IDX# partitions and writes
 <task>/task.json (render_task of the replayed events), inbox/ and inbox/read/ messages, checklist-,
 state-, digest-, events- and envelope- files, check evidence from local blobs, .quota-lineage chains,
-linear-*.json and journal/*.md. Files are written 0600 in 0700 directories through a temporary file and
+linear-*.json, journal/*.md and items/events.jsonl. Files are written 0600 in 0700 directories through a temporary file and
 a rename. The destination must be empty or absent: export never merges into a live ledger.
 
 With --from service the source is the ledger service that the client config names, and only the task records are
@@ -25,7 +25,7 @@ import tempfile
 import time
 
 import ledger_model as model
-from ledger_import import RECORDS, body_bytes
+from ledger_import import ITEM_LOG, ITEMS_DIR, RECORDS, body_bytes
 from item_store import SqliteItemStore
 
 WORKER_NAMES = {"CHK": "checklist-{n}.json", "HOOK": "state-{n}.json", "DIG": "digest-{n}.json",
@@ -119,7 +119,28 @@ def export_ledger(store, dest, blob_dir=None):
         lines = store.query(model.journal_pk(day))
         write_file(dest / "journal" / (day + ".md"), "".join(item["text"] for item in lines).encode("utf-8"))
         files += 1
-    return {"tasks": tasks, "files": files}
+    receipt = {"tasks": tasks, "files": files}
+    items = export_items(store, dest)
+    if items:
+        receipt.update(files=files + 1, items=items)
+    return receipt
+
+
+def export_items(store, dest):
+    """items/events.jsonl from the item events in the order IDX#ITEMLOG holds them (the order the files had or the
+    store appended them), one stored doc per line; the number of items written, 0 (and no file) when there are none."""
+    lines, items = [], set()
+    for row in store.query("IDX#ITEMLOG"):
+        stored = store.get(*model.item_event_key(row["item"], row["seq"]))
+        if stored is None:
+            raise SystemExit(f"item log names a missing event: {row['item']} seq {row['seq']}")
+        lines.append(stored["doc"] + "\n")
+        items.add(row["item"])
+    if not lines:
+        return 0
+    write_file(dest / ITEMS_DIR / ITEM_LOG, "".join(lines).encode("utf-8"))
+    os.chmod(dest / ITEMS_DIR, 0o700)
+    return len(items)
 
 
 class ServiceTasks:

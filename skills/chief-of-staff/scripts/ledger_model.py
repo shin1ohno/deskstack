@@ -824,3 +824,317 @@ def owners_of(projection):
     owners.update(entry["handoff"][key] for entry in projection.get("history") or []
                   if isinstance(entry.get("handoff"), dict) for key in ("from", "to") if entry["handoff"].get(key))
     return owners
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Item records (unified ledger, plan section 4.2): the secretary's items as a second kind of record.
+#
+# A task event has no "record" key (or "task"); an item event is {"record": "item", "type": <ITEM_EVENT_TYPES>,
+# "item_id", "seq", "at", "fields"}. ITEM_EVENT_TYPES is kept apart from EVENT_TYPES, so no task command, mirror
+# or service operation accepts an item event or the reverse. The projection is the secretary ledger's fold
+# (deskstack.ledger.fold) of the same events, key order included: item_id, kind, title, the other fields in
+# ITEM_FIELD_ORDER, opened_at, updated_at, closed, then closed_at and seen_folded when they apply.
+#
+# Lifecycle: (absent) --item-open--> open --item-update*--> open --item-close--> closed --item-seen*--> closed.
+# The reducer enforces the lifecycle and the field shapes (contracts/schemas/ledger-item.schema.json); the
+# planner (ledger_core.ItemLedger) also enforces item_violations, the decision gates GT20 and GT26, on new writes.
+
+ITEM_RECORD = "item"
+ITEM_EVENT_TYPES = frozenset({"item-open", "item-update", "item-close", "item-seen"})
+ITEM_ID = re.compile(r"it-[0-9]{8}-[0-9a-f]{4}")
+SELF_PERSON = "p-self"
+ITEM_KINDS = ("commitment", "awaiting_reply", "decision_pending", "tracking", "light_worker", "draft_pending",
+              "reply_needed")
+ITEM_STATES = ("todo", "doing", "waiting", "needs-user", "done", "failed")
+ITEM_CLOSED_STATES = ("done", "failed")
+ITEM_NEXT_ACTIONS = ("choose", "approve", "reply", "read", "none")
+ITEM_CLOSE_REASONS = ("completed", "reply_received", "released", "decided", "expired", "superseded")
+ITEM_SOURCE_KINDS = ("conversation", "loop", "record", "cos_ledger", "decision_log")
+ITEM_CHECKLIST_STATES = ("todo", "doing", "done", "failed")
+ITEM_OPTION_KEYS = ("A", "B", "C", "keep")
+# The schema's property order (store.append writes ledger.jsonl lines in it, so the fold's keys follow it), then
+# task_id, the item's optional link to a Chief of Staff task.
+ITEM_FIELD_ORDER = ("kind", "title", "state", "counterpart", "decider", "due", "since", "next_action", "options",
+                    "source", "links", "seen_at", "checklist", "close_reason", "result_link", "task_id")
+ITEM_MUTABLE = ("title", "state", "counterpart", "decider", "due", "since", "next_action", "options", "source",
+                "links", "seen_at", "checklist", "task_id")
+ITEM_EVENT_FIELDS = {
+    "item-open": frozenset(ITEM_FIELD_ORDER) - {"close_reason", "result_link"},
+    "item-update": frozenset(ITEM_MUTABLE),
+    "item-close": frozenset({"state", "close_reason", "result_link", "seen_at"}),
+    "item-seen": frozenset(),
+}
+ITEM_EVENT_KEYS = ("record", "type", "item_id", "seq", "at", "fields")
+PERSON = re.compile(r"p-[a-z0-9-]{1,40}")
+STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})")
+# What a host whose client config sets "items": "metadata" sends of an item (plan section 4.6, M1): these keys,
+# always all of them, and nothing else. Title, counterpart, decider, options, links, checklist texts, source.ref
+# and result_link stay on the host.
+ITEM_MIRROR_FIELDS = ("record", "item_id", "op", "at", "kind", "state", "next_action", "due", "since", "seen_at",
+                      "close_reason", "task_id", "decider_is_self", "options_count", "checklist_counts",
+                      "source_kind", "links_count")
+
+
+class ItemRejected(Rejected):
+    """An item event breaks a rule of the item lifecycle, its field shapes or a gate (gate: "GT20", "GT26")."""
+
+    def __init__(self, reason, gate=None):
+        super().__init__(reason)
+        self.gate = gate
+
+
+class UnknownItem(ItemRejected):
+    """No item-open event exists for the item id."""
+
+
+class ClosedItem(ItemRejected):
+    """The item was closed; it takes item-seen and nothing else."""
+
+
+def is_item_event(event):
+    return isinstance(event, dict) and event.get("record") == ITEM_RECORD
+
+
+def _text(value, limit):
+    return isinstance(value, str) and len(value) <= limit
+
+
+def _closed_object(value, required, allowed):
+    return isinstance(value, dict) and set(required) <= set(value) and set(value) <= set(allowed)
+
+
+def item_field_problem(name, value):
+    """None, or why value is not a valid item field (the property rules of ledger-item.schema.json)."""
+    if value is None:
+        return f"{name} may not be null"
+    if name == "kind":
+        ok = value in ITEM_KINDS
+    elif name == "title":
+        ok = _text(value, 120)
+    elif name == "state":
+        ok = value in ITEM_STATES
+    elif name in ("counterpart", "decider"):
+        ok = isinstance(value, str) and PERSON.fullmatch(value) is not None
+    elif name in ("due", "since", "seen_at"):
+        ok = isinstance(value, str) and STAMP.fullmatch(value) is not None
+    elif name == "next_action":
+        ok = value in ITEM_NEXT_ACTIONS
+    elif name == "options":
+        ok = isinstance(value, list) and 3 <= len(value) <= 4 and all(
+            _closed_object(option, ("key", "label", "cost"), ("key", "label", "cost", "recommended", "why"))
+            and option["key"] in ITEM_OPTION_KEYS and _text(option["label"], 120) and _text(option["cost"], 200)
+            and isinstance(option.get("recommended", False), bool) and _text(option.get("why", ""), 200)
+            for option in value)
+    elif name == "source":
+        ok = (_closed_object(value, ("kind", "ref"), ("kind", "ref")) and value["kind"] in ITEM_SOURCE_KINDS
+              and _text(value["ref"], 300))
+    elif name == "links":
+        ok = isinstance(value, list) and len(value) <= 5 and all(_text(link, 300) for link in value)
+    elif name == "checklist":
+        ok = isinstance(value, list) and len(value) <= 15 and all(
+            _closed_object(entry, ("text", "state"), ("text", "state")) and _text(entry["text"], 200)
+            and entry["state"] in ITEM_CHECKLIST_STATES for entry in value)
+    elif name == "close_reason":
+        ok = value in ITEM_CLOSE_REASONS
+    elif name == "result_link":
+        ok = _text(value, 300)
+    elif name == "task_id":
+        ok = isinstance(value, str) and TASK_ID.fullmatch(value) is not None
+    else:
+        return f"unknown item field {name}"
+    return None if ok else f"item field {name} has an invalid value"
+
+
+def item_fields(fields):
+    """fields in ITEM_FIELD_ORDER (the fold's key order); unknown names are refused by validate_item_event."""
+    return {name: fields[name] for name in ITEM_FIELD_ORDER if name in fields}
+
+
+def make_item_event(event_type, item_id, seq, *, at, fields=None):
+    event = {"record": ITEM_RECORD, "type": event_type, "item_id": item_id, "seq": seq, "at": at,
+             "fields": item_fields(fields or {})}
+    if set(fields or {}) - set(event["fields"]):
+        raise ItemRejected("unknown item fields: " + ", ".join(sorted(set(fields) - set(ITEM_FIELD_ORDER))))
+    validate_item_event(event)
+    return event
+
+
+def validate_item_event(event):
+    """The shape of one item event: its keys, type, id, seq, time, and the fields its type may carry."""
+    if not isinstance(event, dict) or tuple(event) != ITEM_EVENT_KEYS or event["record"] != ITEM_RECORD:
+        raise ItemRejected("an item event is {record, type, item_id, seq, at, fields} with record \"item\"")
+    if event["type"] not in ITEM_EVENT_TYPES:
+        raise ItemRejected(f"unknown item event type: {event['type']!r}")
+    if not isinstance(event["item_id"], str) or not ITEM_ID.fullmatch(event["item_id"]):
+        raise ItemRejected("invalid item ID")
+    if type(event["seq"]) is not int or event["seq"] < 1:
+        raise ItemRejected("item event seq must be a positive integer")
+    if not isinstance(event["at"], str) or not STAMP.fullmatch(event["at"]):
+        raise ItemRejected("item event at must be an RFC 3339 time with an offset")
+    fields = event["fields"]
+    if not isinstance(fields, dict):
+        raise ItemRejected("item event fields must be an object")
+    allowed = ITEM_EVENT_FIELDS[event["type"]]
+    for name, value in fields.items():
+        if name not in allowed:
+            raise ItemRejected(f"{event['type']} may not carry {name}")
+        problem = item_field_problem(name, value)
+        if problem:
+            raise ItemRejected(problem)
+    if event["type"] == "item-open" and not {"kind", "title"} <= set(fields):
+        raise ItemRejected("item-open needs kind and title")
+    if event["type"] == "item-close":
+        if fields.get("state") not in ITEM_CLOSED_STATES:
+            raise ItemRejected(f"a closed item is done or failed, not {fields.get('state')!r}")
+        if "close_reason" not in fields:
+            raise ItemRejected("item-close needs a close_reason")
+    if len(event_doc(event).encode("utf-8")) > EVENT_PAYLOAD_LIMIT:
+        raise ItemRejected(f"item event exceeds {EVENT_PAYLOAD_LIMIT} bytes")
+    return event
+
+
+def apply_item(projection, event):
+    """Pure reducer of one item: the projection after event ({} is the absent item)."""
+    validate_item_event(event)
+    kind, fields, at = event["type"], event["fields"], event["at"]
+    if kind == "item-open":
+        if projection:
+            raise ItemRejected(f"ledger item {event['item_id']} is already open")
+        result = {"item_id": event["item_id"], **fields}
+        result.update(opened_at=at, updated_at=at, closed=False)
+        return result
+    if not projection:
+        raise UnknownItem(f"no ledger item {event['item_id']}")
+    if projection["item_id"] != event["item_id"]:
+        raise ItemRejected("an item event belongs to another item")
+    result = copy.deepcopy(projection)
+    if kind == "item-seen":
+        if not result["closed"]:
+            raise ItemRejected(f"ledger item {event['item_id']} is not finished yet")
+        result["seen_folded"] = True
+        return result
+    if result["closed"]:
+        raise ClosedItem(f"ledger item {event['item_id']} is closed")
+    for name, value in fields.items():
+        result[name] = copy.deepcopy(value)
+    result["updated_at"] = at
+    if kind == "item-close":
+        result["closed"] = True
+        result["closed_at"] = at
+    return result
+
+
+def project_item(events):
+    """The item's projection from its events (seq 1..n without gaps); {} when there are none."""
+    projection = {}
+    for expected, event in enumerate(sorted(events, key=lambda row: row["seq"]), 1):
+        if event["seq"] != expected:
+            raise ItemRejected(f"item event log has a gap at seq {expected}")
+        projection = apply_item(projection, event)
+    return projection
+
+
+def project_items(events):
+    """item_id -> projection for a log of item events of many items, in the order the items first appear."""
+    by_item = {}
+    for event in events:
+        by_item.setdefault(event["item_id"], []).append(event)
+    return {item_id: project_item(rows) for item_id, rows in by_item.items()}
+
+
+def decision_option_problems(options):
+    """Every rule a decision's options break (deskstack questions.validate, gate GT20); empty means valid."""
+    if not isinstance(options, list):
+        return ["options must be a list"]
+    problems = []
+    keys = [option.get("key") for option in options if isinstance(option, dict)]
+    if len(keys) != len(options):
+        problems.append("every option must be an object")
+    choices = [key for key in keys if key in ITEM_OPTION_KEYS[:3]]
+    if not 2 <= len(choices) <= 3:
+        problems.append(f"needs 2-3 options besides keep, got {len(choices)}")
+    if keys.count("keep") != 1:
+        problems.append(f"needs exactly one keep option, got {keys.count('keep')}")
+    unknown = [key for key in keys if key not in ITEM_OPTION_KEYS]
+    if unknown:
+        problems.append(f"unknown option keys {unknown}")
+    if len(set(keys)) != len(keys):
+        problems.append("option keys repeat")
+    recommended = [option for option in options if isinstance(option, dict) and option.get("recommended") is True]
+    if len(recommended) != 1:
+        problems.append(f"needs exactly one recommended option, got {len(recommended)}")
+    for option in options:
+        if isinstance(option, dict) and not str(option.get("cost", "")).strip():
+            problems.append(f"option {option.get('key')!r} has no cost")
+        if isinstance(option, dict) and not str(option.get("label", "")).strip():
+            problems.append(f"option {option.get('key')!r} has no label")
+    return problems
+
+
+def item_violations(event, before, after):
+    """[(gate, message)] that one new item event breaks (deskstack ledger.open_item and update).
+
+    GT20: a decision's options pass decision_option_problems and it names its decider. GT26: a decision whose
+    decider is someone else is never put to the owner; the caller records it as a reply_needed item instead, and
+    an update never moves the decider of a decision away from the owner. An item-open of a decision_pending item,
+    and an item-update that sets options (any kind) or the decider of a decision_pending item, are checked."""
+    fields = event["fields"]
+    if event["type"] == "item-open":
+        checked = fields.get("kind") == "decision_pending"
+    elif event["type"] == "item-update":
+        checked = "options" in fields or (after.get("kind") == "decision_pending" and "decider" in fields)
+    else:
+        checked = False
+    if not checked:
+        return []
+    problems = decision_option_problems(after.get("options") or [])
+    if problems:
+        return [("GT20", "decision options rejected: " + "; ".join(problems))]
+    if not after.get("decider"):
+        return [("GT20", "a pending decision needs its decider")]
+    if after["decider"] != SELF_PERSON:
+        return [("GT26", "a decision whose decider is someone else is not put to the owner; record it as a "
+                         "reply_needed item waiting on the decider")]
+    return []
+
+
+def item_metadata(event, projection):
+    """The mirror body of one item event (plan section 4.6, M1): exactly ITEM_MIRROR_FIELDS, from the event and the
+    item's projection after it. No text the owner or a counterpart wrote leaves the host."""
+    options, checklist, source, links = (projection.get(name) for name in ("options", "checklist", "source", "links"))
+    counts = {}
+    for entry in checklist or []:
+        counts[entry["state"]] = counts.get(entry["state"], 0) + 1
+    body = {
+        "record": ITEM_RECORD, "item_id": event["item_id"], "op": event["type"], "at": event["at"],
+        "kind": projection.get("kind"), "state": projection.get("state"), "next_action": projection.get("next_action"),
+        "due": projection.get("due"), "since": projection.get("since"), "seen_at": projection.get("seen_at"),
+        "close_reason": projection.get("close_reason"), "task_id": projection.get("task_id"),
+        "decider_is_self": None if projection.get("decider") is None else projection["decider"] == SELF_PERSON,
+        "options_count": len(options) if options is not None else None,
+        "checklist_counts": counts if checklist is not None else None,
+        "source_kind": (source or {}).get("kind"), "links_count": len(links) if links is not None else None,
+    }
+    return {name: body[name] for name in ITEM_MIRROR_FIELDS}
+
+
+def item_head_key(item_id):
+    return ("ITEM#" + item_id, "HEAD")
+
+
+def item_event_key(item_id, seq):
+    return ("ITEM#" + item_id, f"EV#{seq:08d}")
+
+
+def item_log_key(position):
+    """The ledger-wide order of item events (one partition): what <root>/items/events.jsonl holds line by line, so an
+    export writes the file back in the order the events were appended."""
+    return ("IDX#ITEMLOG", f"{position:012d}")
+
+
+# The secretary's defaults for a new item (deskstack ledger.open_item): ItemLedger.open applies them.
+ITEM_DEFAULT_STATE = {
+    "commitment": "todo", "awaiting_reply": "waiting", "decision_pending": "needs-user", "tracking": "waiting",
+    "light_worker": "doing", "draft_pending": "needs-user", "reply_needed": "needs-user",
+}
+ITEM_DEFAULT_NEXT_ACTION = {"decision_pending": "choose", "draft_pending": "approve", "reply_needed": "reply"}

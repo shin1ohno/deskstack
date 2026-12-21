@@ -1326,3 +1326,132 @@ class LocalLedger:
         if more:
             result["more"] = True
         return found, result
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Items (unified ledger, plan section 4.2): the secretary's items as a second record kind beside the tasks.
+#
+# On an ItemStore an item is ITEM#<item_id> with HEAD {"item", "seq"} and one EV#<seq> {"doc"} per event, an
+# IDX#ITEM entry, and one IDX#ITEMLOG entry per event in the order the events were appended (model.item_log_key).
+# item_store_append writes all of them in one transaction under the HEAD seq condition. The files backend keeps the
+# same events as the lines of <root>/items/events.jsonl (ledger_store.FileItemLog); ledger_import and ledger_export
+# carry them between the two, line order included.
+
+def item_store_events(store, item_id=None):
+    """The item events an ItemStore holds: one item's in seq order, or every item's in the order they were appended."""
+    if item_id is not None:
+        return [json.loads(row["doc"]) for row in store.query("ITEM#" + item_id, prefix="EV#")]
+    events = []
+    for row in store.query("IDX#ITEMLOG"):
+        stored = store.get(*model.item_event_key(row["item"], row["seq"]))
+        if stored is None:
+            raise Rejected(f"item log names a missing event {row['item']} seq {row['seq']}")
+        events.append(json.loads(stored["doc"]))
+    return events
+
+
+def item_store_ids(store):
+    return [row["item"] for row in store.query("IDX#ITEM")]
+
+
+def item_store_append(store, event, expected_seq):
+    """Append one validated item event to an ItemStore: Conflict when the item is no longer at expected_seq."""
+    model.validate_item_event(event)
+    item_id, seq = event["item_id"], event["seq"]
+    if seq != expected_seq + 1:
+        raise Rejected("an item event follows the item's current seq")
+    last = store.query("IDX#ITEMLOG", reverse=True, limit=1)
+    position = int(last[0]["sk"]) + 1 if last else 1
+    head, ev, log = model.item_head_key(item_id), model.item_event_key(item_id, seq), model.item_log_key(position)
+    ops = [Put({"pk": ev[0], "sk": ev[1], "doc": model.event_doc(event)}, Absent()),
+           Put({"pk": log[0], "sk": log[1], "item": item_id, "seq": seq}, Absent()),
+           Put({"pk": head[0], "sk": head[1], "item": item_id, "seq": seq},
+               Absent() if expected_seq == 0 else Eq("seq", expected_seq))]
+    if expected_seq == 0:
+        index = model.index_key("ITEM", item_id)
+        ops.append(Put({"pk": index[0], "sk": index[1], "item": item_id}, Absent()))
+    try:
+        store.transact(ops)
+    except Cancelled:
+        current = store.get(*head)
+        raise Conflict(current["seq"] if current else 0, "item_conflict") from None
+
+
+class ItemLedger:
+    """Open, update, close and mark seen the items of one store (ledger_store.FileItemLog or sqlite_store.SqliteStore,
+    which keep item events through item_events and append_item_event).
+
+    Each write reads the item's events under the store's ledger lock, builds the next event, replays it with
+    model.apply_item (lifecycle and field shapes), checks model.item_violations (GT20, GT26) and appends it; then,
+    outside the lock, it hands the event and the item after it to on_saved (the client's metadata mirror, when the
+    host enables one; ledger_store.open_items). Writes raise model.ItemRejected (UnknownItem, ClosedItem, or with a
+    gate) and never write a refused event."""
+
+    def __init__(self, store, *, clock=None, rng=None, on_saved=None):
+        self.store = store
+        self.clock = clock or (lambda: datetime.now().astimezone())
+        self.rng = rng or random.SystemRandom()
+        self.on_saved = on_saved
+
+    def stamp(self):
+        return self.clock().isoformat(timespec="seconds")
+
+    def items(self):
+        """item_id -> projection, every item, closed ones included."""
+        return model.project_items(self.store.item_events())
+
+    def item(self, item_id):
+        return model.project_item(self.store.item_events(item_id)) or None
+
+    def events(self, item_id=None):
+        return self.store.item_events(item_id)
+
+    def _fresh_id(self, at):
+        """A new item id (it-YYYYMMDD-xxxx, the day of at) that no event uses yet: 16 random bits per day."""
+        taken = {event["item_id"] for event in self.store.item_events()}
+        day = at[0:4] + at[5:7] + at[8:10]
+        for _ in range(64):
+            candidate = f"it-{day}-{self.rng.getrandbits(16):04x}"
+            if candidate not in taken:
+                return candidate
+        raise model.ItemRejected("no free item id for today")
+
+    def _write(self, event_type, item_id, fields, at):
+        at = at or self.stamp()
+        fields = {name: value for name, value in fields.items() if value is not None}
+        with self.store.lock():
+            if item_id is None:
+                item_id = self._fresh_id(at)
+            if not isinstance(item_id, str) or not model.ITEM_ID.fullmatch(item_id):
+                raise model.ItemRejected("invalid item ID")
+            events = self.store.item_events(item_id)
+            before = model.project_item(events)
+            event = model.make_item_event(event_type, item_id, len(events) + 1, at=at, fields=fields)
+            after = model.apply_item(before, event)
+            for gate, message in model.item_violations(event, before, after):
+                raise model.ItemRejected(message, gate=gate)
+            self.store.append_item_event(event, len(events))
+        if self.on_saved is not None:
+            self.on_saved(event, after)
+        return after
+
+    def open(self, kind, title, *, item_id=None, at=None, **fields):
+        """item-open with the secretary's defaults: the kind's state and next action, and since = at."""
+        at = at or self.stamp()
+        fields = {"kind": kind, "title": title, **{name: value for name, value in fields.items() if value is not None}}
+        fields.setdefault("state", model.ITEM_DEFAULT_STATE.get(kind))
+        if kind in model.ITEM_DEFAULT_NEXT_ACTION:
+            fields.setdefault("next_action", model.ITEM_DEFAULT_NEXT_ACTION[kind])
+        fields.setdefault("since", at)
+        return self._write("item-open", item_id, fields, at)
+
+    def update(self, item_id, *, at=None, **fields):
+        return self._write("item-update", item_id, fields, at)
+
+    def close(self, item_id, reason, *, state="done", result_link=None, seen_at=None, at=None):
+        return self._write("item-close", item_id, {"state": state, "close_reason": reason, "result_link": result_link,
+                                                   "seen_at": seen_at}, at)
+
+    def seen(self, item_id, *, at=None):
+        """The owner saw a finished item: item-seen, allowed only after item-close."""
+        return self._write("item-seen", item_id, {}, at)

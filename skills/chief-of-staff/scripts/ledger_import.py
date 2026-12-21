@@ -5,13 +5,15 @@ Each task becomes seq 1 `imported` (its task.json fields, history emptied, plus 
 one `imported-entry` event per history entry, so project(events) renders back to the same task.json bytes.
 Inbox, checklist, hook state and events, digest and envelope files become W# items; check evidence files
 inside the task directory become local blobs with a FILE# reference; lineage chains are copied line for
-line into LIN#; linear-*.json become REC#linear; journal days become J# lines.
+line into LIN#; linear-*.json become REC#linear; journal days become J# lines; the item records
+(<root>/items/events.jsonl) become ITEM# events in their line order (local mode only).
 
 Every item key is derived from what it imports ((task, history index), (task, file name), (origin, line)),
 every write is a conditional put-if-absent, and a task's HEAD is written last. A second run therefore adds
 0 items, and a run that stopped anywhere is completed by the next one (C9).
 
 Usage: ledger_import.py --from <state dir> --to sqlite:<path> [--blobs <dir>] [--receipt <file>]
+       ledger_import.py --from secretary:<DESKSTACK_HOME>/ledger.jsonl --to files:<ledger root>|sqlite:<path>
        ledger_import.py --from <state dir> --to remote:<config.json> [--loop] [--manifest <file>]
                         [--max-requests N] [--deadline SECONDS] [--ttl-seconds N] [--receipt <file>]
 The importer reads the source and never writes, locks or deletes anything in it.
@@ -46,6 +48,8 @@ import urllib.request
 import ledger_model as model
 import sigv4
 from item_store import Absent, Cancelled, MAX_OPERATIONS, Put, SqliteItemStore, item_size, validate_item
+
+ITEMS_DIR, ITEM_LOG = "items", "events.jsonl"   # ledger_store.ITEMS_DIR and ITEM_LOG (the Lambda bundle has no ledger_store)
 
 TASK_DIR = re.compile(r"[a-f0-9]{16}")
 WORKER_FILES = {
@@ -450,6 +454,38 @@ class Importer:
         for parent, members in sorted(parents.items()):
             self.put(model.linear_parent_key(parent), {"tasks": sorted(members), "ver": 1}, "linear-parent")
 
+    def items(self, root):
+        """<root>/items/events.jsonl (the item records, plan section 4.2): each line as ITEM#<item>/EV#<seq> holding
+        its text, its place in IDX#ITEMLOG, each item's IDX#ITEM entry and, once those are written, its HEAD. Local
+        mode only: the remote mode sends no item, since an item's text never leaves the host (decision 23); the
+        client's item mirror sends metadata alone (ledger_client.item_mirror_request)."""
+        if self.store is None:
+            return
+        path = root / ITEMS_DIR / ITEM_LOG
+        if not path.is_file():
+            return
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8")
+            if not text.endswith("\n"):
+                raise ValueError("the item log ends in a torn line")
+            lines = text.splitlines(keepends=True)
+            events = [json.loads(line) for line in lines]
+            heads = {item_id: len(rows) for item_id, rows in item_events_by_id(events).items()}
+            model.project_items(events)
+        except (ValueError, KeyError, TypeError, model.Rejected) as error:
+            self.errors.append({"items": str(path.relative_to(root)), "error": str(error)})
+            return
+        for position, (line, event) in enumerate(zip(lines, events), 1):
+            self.put(model.item_event_key(event["item_id"], event["seq"]), {"doc": line[:-1]}, "item-event")
+            self.put(model.item_log_key(position), {"item": event["item_id"], "seq": event["seq"]}, "item-log")
+        for item_id in heads:
+            self.put(model.index_key("ITEM", item_id), {"item": item_id}, "index")
+        self.flush()
+        for item_id, seq in heads.items():
+            self.put(model.item_head_key(item_id), {"item": item_id, "seq": seq}, "item-head")
+        self.flush()
+
     def records(self, root):
         for name, key in RECORDS.items():
             path = root / name
@@ -503,6 +539,7 @@ class Importer:
             self.lineage(root, tasks)
             self.records(root)
             self.journal(root)
+            self.items(root)
         self.flush()
         return self.receipt(len(tasks))
 
@@ -517,6 +554,137 @@ class Importer:
 
 def model_state_kinds():
     return {"CHK", "HOOK", "DIG"}
+
+
+def item_events_by_id(events):
+    by_item = {}
+    for event in events:
+        by_item.setdefault(event["item_id"], []).append(event)
+    return by_item
+
+
+# ---------------------------------------------------------------------------------------------------------
+# The secretary's ledger (DESKSTACK_HOME/ledger.jsonl, plan section 4.5 step 4) into item events.
+
+SECRETARY_KEYS = ("v", "at", "op", "item_id")
+
+
+def _is_seen_mark(event):
+    extra = {key for key in event if key not in SECRETARY_KEYS}
+    return event["op"] == "update" and extra == {"next_action"} and event["next_action"] == "none"
+
+
+def secretary_fold(events):
+    """deskstack ledger.fold, repeated here: the import's reference for what each item must project to."""
+    items = {}
+    for event in events:
+        item_id = event["item_id"]
+        if event["op"] == "open":
+            if item_id in items:
+                continue
+            item = {key: value for key, value in event.items() if key not in ("v", "op", "at")}
+            item.update(opened_at=event["at"], updated_at=event["at"], closed=False)
+            items[item_id] = item
+            continue
+        item = items.get(item_id)
+        if item is not None and item["closed"] and _is_seen_mark(event):
+            item["seen_folded"] = True
+            continue
+        if item is None or item["closed"]:
+            continue
+        for key, value in event.items():
+            if key not in ("v", "op", "at", "item_id", "kind"):
+                item[key] = value
+        item["updated_at"] = event["at"]
+        if event["op"] == "close":
+            item["closed"] = True
+            item["closed_at"] = event["at"]
+    return items
+
+
+def secretary_item_events(lines):
+    """(item events, lines skipped) for the lines of a secretary ledger.jsonl, in file order.
+
+    open -> item-open, update -> item-update, close -> item-close, and the seen mark (an update with only
+    next_action none after a close) -> item-seen. A line the fold ignores (a second open of an item, an event for an
+    unknown item or after a close) is skipped and counted. Raises Rejected for a line that is not a v1 event, and
+    when the projections differ from secretary_fold in any item: nothing is imported then."""
+    source, events, state, skipped = [], [], {}, 0
+    for number, line in enumerate(lines, 1):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            raise model.Rejected(f"secretary ledger line {number} is not JSON") from None
+        if not isinstance(event, dict) or event.get("v") != 1 or event.get("op") not in ("open", "update", "close"):
+            raise model.Rejected(f"secretary ledger line {number} is not a v1 open, update or close event")
+        source.append(event)
+        item_id, held = event.get("item_id"), state.get(event.get("item_id"))
+        fields = {key: value for key, value in event.items() if key not in SECRETARY_KEYS}
+        if event["op"] == "open":
+            if held is not None:
+                skipped += 1
+                continue
+            kind = "item-open"
+        elif held == "closed" and _is_seen_mark(event):
+            kind, fields = "item-seen", {}
+        elif held != "open":
+            skipped += 1
+            continue
+        else:
+            fields.pop("kind", None)
+            kind = "item-close" if event["op"] == "close" else "item-update"
+        seq = sum(1 for row in events if row["item_id"] == item_id) + 1
+        events.append(model.make_item_event(kind, item_id, seq, at=event["at"], fields=fields))
+        state[item_id] = "closed" if kind in ("item-close", "item-seen") else "open"
+    want, have = secretary_fold(source), model.project_items(events)
+    if want != have:
+        differ = sorted(item_id for item_id in set(want) | set(have) if want.get(item_id) != have.get(item_id))
+        raise model.Rejected(f"secretary items project differently from the fold: {len(differ)} item(s)")
+    return events, skipped
+
+
+def import_secretary(path, store):
+    """Append the secretary ledger at path to store (ledger_store.FileItemLog or sqlite_store.SqliteStore), which must
+    hold no item yet. Returns {"items", "events", "skipped"}; the source file is only read."""
+    lines = Path(path).read_text(encoding="utf-8").splitlines(keepends=True)
+    events, skipped = secretary_item_events(lines)
+    with store.lock():
+        if store.item_events():
+            raise model.Rejected("the target ledger already holds items; import the secretary ledger once")
+        held = {}
+        for event in events:
+            store.append_item_event(event, held.get(event["item_id"], 0))
+            held[event["item_id"]] = event["seq"]
+    return {"items": len(held), "events": len(events), "skipped": skipped}
+
+
+class ItemStoreTarget:
+    """An ItemStore as a target of import_secretary: its transactions and HEAD conditions are the only lock."""
+
+    def __init__(self, items):
+        self.items = items
+
+    def lock(self):
+        import contextlib
+        return contextlib.nullcontext()
+
+    def item_events(self, item_id=None):
+        import ledger_core
+        return ledger_core.item_store_events(self.items, item_id)
+
+    def append_item_event(self, event, expected_seq):
+        import ledger_core
+        ledger_core.item_store_append(self.items, event, expected_seq)
+
+
+def open_item_target(spec):
+    """The store a secretary import writes to: files:<ledger root> or sqlite:<path>."""
+    import ledger_store
+    if spec.startswith("files:"):
+        return ledger_store.FileItemLog(ledger_store.FileStore(Path(spec[len("files:"):]).expanduser()))
+    if spec.startswith("sqlite:"):
+        return ItemStoreTarget(SqliteItemStore(spec[len("sqlite:"):]))
+    raise SystemExit("--from secretary:<ledger.jsonl> goes with --to files:<ledger root> or sqlite:<path>")
 
 
 def import_ledger(root, store, blob_dir=None):
@@ -983,6 +1151,16 @@ def main(argv=None):
                      help="stamp ttl = now + N on every item (smoke namespace, design 4.6)")
     args = cli.parse_args(argv)
     ttl = int(time.time()) + args.ttl_seconds if args.ttl_seconds else None
+    if args.source.startswith("secretary:"):
+        if args.to.startswith("remote:"):
+            cli.error("an item's text never leaves the host: --from secretary: imports into files: or sqlite: only")
+        try:
+            receipt = import_secretary(args.source[len("secretary:"):], open_item_target(args.to))
+        except (model.Rejected, ValueError, OSError) as error:
+            print(json.dumps({"error": error.__class__.__name__, "detail": str(error)}), file=sys.stderr)
+            return 1
+        print(json.dumps(receipt))
+        return 0
     if args.to.startswith("remote:"):
         try:
             sink = open_remote(args.to, args)
