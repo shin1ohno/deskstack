@@ -12,6 +12,7 @@ from pathlib import Path
 import agy
 import placement
 import tasks
+from test_quota import owned_native_copy
 
 
 from test_site import use_fixture_site  # noqa: E402  (personal host, legacy session, repository root)
@@ -113,11 +114,10 @@ class AgyDispatchTest(unittest.TestCase):
     def test_live_process_proof_brackets_exact_native_argv(self):
         # A user-owned copy of `sleep` is the native process (CI interpreters are root-owned).
         import shutil
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, directory, True)
         executable = str(directory / 'native-sleep')
-        shutil.copy2(shutil.which('sleep'), executable)
-        os.chmod(executable, 0o700)
+        owned_native_copy(executable)
         child = subprocess.Popen([executable, '60'])
         self.addCleanup(child.wait)
         self.addCleanup(child.terminate)
@@ -164,7 +164,7 @@ class AgyDispatchTest(unittest.TestCase):
         """Build a hermetic user-owned mise layout mirroring aqua agy and npm codex installs."""
         import shutil
         import time
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root, True)
         home = root / 'home'
         installs = home / '.local/share/mise/installs'
@@ -185,13 +185,11 @@ class AgyDispatchTest(unittest.TestCase):
                           codex_bin_dir, codex_entry_dir):
             directory.mkdir(parents=True, exist_ok=True)
             directory.chmod(0o700)
-        sleep_bin = shutil.which('sleep')
         # Keep the `native-sleep` basename: Ubuntu 26.04 ships uutils multicall sleep.
         executable = ver_dir / 'native-sleep'
         other_exe = other_dir / 'native-sleep'
         for dst in (executable, other_exe):
-            shutil.copy2(sleep_bin, dst)
-            dst.chmod(0o700)
+            owned_native_copy(dst)
         ver_agy = ver_dir / 'agy'
         ver_agy.symlink_to('native-sleep')
         other_agy = other_dir / 'agy'
@@ -750,16 +748,17 @@ F7FE2EC_ROWS = """\
 | Daily admin (mail, calendar) | agy | haiku / medium | none |
 | Checkable output (tests, verifier) | either | the row's model at low; re-run failures at high | same |
 """
-# Plan d2ee6e7745c449f4 section 2 expanded agy column (owner decision 2026-11-30).
+# Plan d2ee6e7745c449f4 section 2 expanded agy column (owner decision 2026-11-30), with the
+# hydrogen alternatives on the neon cells (owner decision 2026-12-21).
 OWNER_AGY = {
     'CoS itself': 'none (not used)',
     'Implementation, well specified': 'gemini-4-hydrogen-medium / medium',
-    'Implementation, ambiguous, multi-file or migration': 'plan gemini-4-neon-xhigh / xhigh; build gemini-4-hydrogen-medium / medium; failed-check fix gemini-4-hydrogen-high / high',
-    'Implementation, exacting': 'gemini-4-neon-xhigh / xhigh',
+    'Implementation, ambiguous, multi-file or migration': 'plan gemini-4-neon-xhigh / xhigh, else gemini-4-neon-high / high, else gemini-4-hydrogen-high / high; build gemini-4-hydrogen-medium / medium; failed-check fix gemini-4-hydrogen-high / high',
+    'Implementation, exacting': 'gemini-4-neon-xhigh / xhigh, else gemini-4-neon-high / high, else gemini-4-hydrogen-high / high',
     'Small edits, extraction': 'gemini-4-hydrogen-medium / medium',
-    'Review, security': 'gemini-4-neon-high / high',
-    'Research, many sources': 'readers gemini-4-hydrogen-medium / medium; synthesis gemini-4-neon-high / high',
-    'Documents, PRDs': 'gemini-4-neon-high / high',
+    'Review, security': 'gemini-4-neon-high / high, else gemini-4-hydrogen-high / high',
+    'Research, many sources': 'readers gemini-4-hydrogen-medium / medium; synthesis gemini-4-neon-high / high, else gemini-4-hydrogen-high / high',
+    'Documents, PRDs': 'gemini-4-neon-high / high, else gemini-4-hydrogen-high / high',
     'Operations, infrastructure changes': 'gemini-4-hydrogen-high / high',
     'Daily admin (mail, calendar)': 'gemini-4-hydrogen-medium / medium',
     'Checkable output (tests, verifier)': 'gemini-4-hydrogen-low / low; failed check gemini-4-hydrogen-high / high',
@@ -787,13 +786,36 @@ def step_block(workflow, name):
 class DeploymentContractTest(unittest.TestCase):
     """D01-D03: deployed modules, CI mutation step and dispatch cells come from the actual files."""
 
+    def test_every_sibling_module_a_deployed_script_imports_is_deployed(self):
+        import ast
+        recipe = (COOKBOOK / 'chief-of-staff-skill.rb').read_text()
+        deployed = __import__('re').findall(r'%w\(([^)]*)\)\.each do \|file_name\|', recipe)[0].split()
+        siblings = {path.stem for path in SCRIPTS.glob('*.py')}
+        self.assertIn('procid', siblings)
+        missing, checked = set(), 0
+        for name in deployed:
+            if not name.endswith('.py'):
+                continue
+            checked += 1
+            for node in ast.walk(ast.parse((SKILL / name).read_text(), name)):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name.split('.')[0] for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    modules = [node.module.split('.')[0]]
+                else:
+                    continue
+                missing.update('scripts/%s.py imported by %s' % (module, name) for module in modules
+                               if module in siblings and 'scripts/%s.py' % module not in deployed)
+        self.assertGreater(checked, 20)
+        self.assertEqual(sorted(missing), [])
+
     def test_new_quota_modules_are_deployed_without_policy_resources(self):
         recipe = (COOKBOOK / 'chief-of-staff-skill.rb').read_text()
         lists = [match.split() for match in __import__('re').findall(r'%w\(([^)]*)\)\.each do \|file_name\|', recipe)]
         self.assertEqual(len(lists), 1, 'exactly one deployed remote_file allow-list')
         deployed = lists[0]
         self.assertEqual(len(deployed), len(set(deployed)))
-        self.assertEqual(set(deployed), UPSTREAM_DEPLOY | {'scripts/brief.py', 'scripts/quota.py', 'scripts/agy.py', 'scripts/watch.py', 'scripts/retire-worker.sh', 'scripts/reconcile-scan.py', 'scripts/pr_gate.py', 'scripts/skill_triggers.py', 'scripts/item_store.py', 'scripts/lambda_handler.py', 'scripts/ledger_client.py', 'scripts/ledger_conservation.py', 'scripts/ledger_core.py', 'scripts/ledger_export.py', 'scripts/ledger_import.py', 'scripts/ledger_import_unknown.py', 'scripts/ledger_model.py', 'scripts/ledger_store.py', 'scripts/ledger_store.rb', 'scripts/sigv4.py', 'scripts/aws_creds.py', 'scripts/cosl', 'scripts/sqlite_store.py', 'scripts/remote_store.py', 'scripts/m9_suites.py', 'scripts/m9-suite-exemptions.json', 'scripts/tasks_impl.py', 'scripts/cos_site.py'})
+        self.assertEqual(set(deployed), UPSTREAM_DEPLOY | {'scripts/brief.py', 'scripts/quota.py', 'scripts/agy.py', 'scripts/watch.py', 'scripts/retire-worker.sh', 'scripts/reconcile-scan.py', 'scripts/pr_gate.py', 'scripts/skill_triggers.py', 'scripts/item_store.py', 'scripts/lambda_handler.py', 'scripts/ledger_client.py', 'scripts/ledger_conservation.py', 'scripts/ledger_core.py', 'scripts/ledger_export.py', 'scripts/ledger_import.py', 'scripts/ledger_import_unknown.py', 'scripts/ledger_model.py', 'scripts/ledger_store.py', 'scripts/ledger_store.rb', 'scripts/sigv4.py', 'scripts/aws_creds.py', 'scripts/cosl', 'scripts/sqlite_store.py', 'scripts/remote_store.py', 'scripts/m9_suites.py', 'scripts/m9-suite-exemptions.json', 'scripts/tasks_impl.py', 'scripts/cos_site.py', 'scripts/procid.py'})
         self.assertFalse([name for name in deployed if name.startswith(('evals/', 'scripts/test_'))])
         self.assertEqual(recipe.count('remote_file '), 1)
         self.assertIn('mode "644"', recipe.split('remote_file ', 1)[1].split('end', 1)[0])
@@ -866,7 +888,11 @@ class DeploymentContractTest(unittest.TestCase):
                       'Research, many sources': ['readers', 'synthesis']}.get(row[0], [None])
             for stage in stages:
                 cell = quota.agy_cell(row[0], stage=stage)
-                self.assertIn(cell['model'] + ' / ' + cell['effort'], row[4])
+                # The cell's whole ordered alternatives list is one `;` segment of the table cell.
+                listed = ', else '.join(item['model'] + ' / ' + item['effort']
+                                        for item in cell.get('alternatives', [cell]))
+                segments = row[4].split('; ')
+                self.assertIn((stage + ' ' if stage else '') + listed, segments if stage else segments[:1])
                 fixed = quota.agy_cell(row[0], stage=stage, failed_check=True)
                 self.assertEqual((fixed['model'], fixed['effort']), ('gemini-4-hydrogen-high', 'high'))
                 if row[0] == 'Checkable output (tests, verifier)':

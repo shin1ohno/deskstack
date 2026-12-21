@@ -463,7 +463,7 @@ class DualWriterTest(Ledger):
 class PreloadTableTest(Ledger):
     def test_retry_does_not_need_the_sibling_modules(self):
         self.task.update(state="running", attempts=[DualWriterTest.ATTEMPT], max_attempts=3)
-        for name in ("agy", "placement", "quota", "skill_triggers"):
+        for name in ("agy", "placement", "procid", "quota", "skill_triggers"):
             with self.subTest(broken=name):
                 (self.root / TASK / "task.json").write_text(json.dumps(self.task))
                 module = self.scripts / (name + ".py")
@@ -494,7 +494,7 @@ class PreloadTableTest(Ledger):
 
 
 class LazyModuleTest(Ledger):
-    RARE = ["agy", "placement", "quota", "skill_triggers", "subprocess", "uuid"]
+    RARE = ["agy", "placement", "procid", "quota", "skill_triggers", "subprocess", "uuid"]
 
     def test_everyday_readers_load_none_of_the_rare_modules(self):
         for argv in (["show", TASK], ["inbox", TASK, "--owner", OWNER], ["prs", "--owner", OWNER],

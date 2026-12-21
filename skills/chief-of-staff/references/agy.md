@@ -50,11 +50,15 @@ controller in `agy` is supported under the constraints below.
 
 agy runs as an `auto-v1` worker on local `herdr1` or local `hc`, with one of
 the five model IDs in the model table (dispatch.md) and the matching effort. Its native
-default is not profile-isolated (`profile_isolated: false`). Prepare the
-task-local default plan with `worker-profile prepare --harness agy --route
-<hc|herdr1>`, register the quota selection, then reserve with `tasks.py attempt
-<task> --owner <owner> --kind agy --route <hc|herdr1> --default-plan
-<task-dir>/<plan>.json --model <id> --effort <level>`.
+default is not profile-isolated (`profile_isolated: false`). `quota.py
+agy-model --work-type <row> [--stage <stage>] [--failed-check] --catalog
+<saved catalog>` prints the model and effort the ledger accepts for the
+attempt's saved native catalog. Prepare the task-local default plan with
+`worker-profile prepare --harness agy --route <hc|herdr1> --catalog <saved
+catalog> --model <printed model> --effort <printed effort>`, register the
+quota selection, then reserve with `tasks.py attempt <task> --owner <owner>
+--kind agy --route <hc|herdr1> --default-plan <task-dir>/<plan>.json --model
+<printed model> --effort <printed effort>`.
 
 On `herdr1`, start it through the ledger in this order:
 
