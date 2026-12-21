@@ -228,6 +228,18 @@ class LedgerPlaces(unittest.TestCase):
         self.assertEqual((summary["state_before"], summary["state_after"]), ("half", "moved"))
         moved()
         self.assertEqual(self.listing(), expected)
+        # A host that never had ~/.local/state/deskstack, its client config naming the old place: --rollback from
+        # legacy makes the directory, then the link.
+        code, _, stderr = self.move("--rollback")
+        self.assertEqual(code, 0, stderr)
+        self.new.unlink()
+        self.new.parent.rename(self.new.parent.with_name("deskstack-away"))
+        self.write_config(ledger_root=str(self.old))
+        code, summary, stderr = self.move("--rollback")
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual((summary["state_before"], summary["state_after"]), ("legacy", "aliased"))
+        self.assertEqual(os.readlink(self.new), "../chief-of-staff")
+        self.assertEqual((tree_hashes(self.old), self.old.stat().st_ino), (records, inode))
 
 
 if __name__ == "__main__":

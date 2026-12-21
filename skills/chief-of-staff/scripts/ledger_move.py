@@ -181,15 +181,21 @@ def sync_directory(path):
         os.close(descriptor)
 
 
+def make_parent(path):
+    """path's directory, created 0700 when missing (~/.local/state/deskstack on a host that has none yet)."""
+    if not path.parent.exists():
+        path.parent.mkdir(mode=0o700)
+
+
 def link(place, target):
     """place becomes a relative link to target (both absolute, unresolved)."""
+    make_parent(place)
     os.symlink(os.path.relpath(target, place.parent), place)
     sync_directory(place.parent)
 
 
 def rename(source, destination):
-    if not destination.parent.exists():
-        destination.parent.mkdir(mode=0o700)
+    make_parent(destination)
     os.rename(source, destination)
     sync_directory(source.parent)
     sync_directory(destination.parent)
