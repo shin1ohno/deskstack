@@ -685,12 +685,16 @@ MIRROR_SOURCE = re.compile(r"[a-z][a-z0-9-]{0,63}")   # the tasks.py command nam
 
 def _mirror_events(cmd, task, at, source):
     """The events that create, from the files' snapshot, a task the service does not hold: seq 1 `imported`
-    with every field (history emptied, as ledger_import.task_events), then the history in `imported-entry`
-    chunks that each stay under the event payload cap. refs name the command (mirror or save)."""
-    changes = [{"op": "set", "path": [key], "value": [] if key == "history" else value} for key, value in task.items()]
+    with every field (history emptied) and the appends that complete it, as ledger_import.task_events
+    (model.snapshot_changes), then the history in `imported-entry` chunks that each stay under the event payload
+    cap. refs name the command (mirror or save)."""
+    changes, parts = model.snapshot_changes(task)
     refs = [{cmd.type: "snapshot", "source": source}]
     events = [model.make_event("imported", cmd.task_id, 1, request_id=cmd.request_id, actor=cmd.actor, at=at,
                                changes=changes, refs=refs)]
+    for part in parts:
+        events.append(model.make_event("imported-entry", cmd.task_id, len(events) + 1, request_id=cmd.request_id,
+                                       actor=cmd.actor, at=at, changes=part, refs=refs))
     chunk = []
     for entry in task.get("history") or []:
         if chunk and len(model.event_doc({"history": chunk + [entry]}).encode("utf-8")) > model.EVENT_PAYLOAD_LIMIT - 4096:

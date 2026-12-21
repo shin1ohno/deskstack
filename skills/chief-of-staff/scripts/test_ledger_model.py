@@ -59,6 +59,19 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaises(Rejected):
             event("observe", 2, [{"op": "set", "path": ["attempts"], "value": ["x" * (64 * 1024)]}])
 
+    def test_an_imported_entry_only_appends_to_a_top_level_list(self):
+        task = {"id": TASK, "owner": "o#p", "topic": "t", "attempts": [], "history": []}
+        projection = model.apply({}, event("imported", 1, [{"op": "set", "path": [k], "value": v}
+                                                           for k, v in task.items()]))
+        appended = model.apply(projection, event("imported-entry", 2, [
+            {"op": "append", "path": ["attempts"], "value": {"number": 1, "checks": []}}]))
+        self.assertEqual(appended["attempts"], [{"number": 1, "checks": []}])
+        for change in ({"op": "set", "path": ["topic"], "value": "changed"}, {"op": "remove", "path": ["topic"]},
+                       {"op": "append", "path": ["attempts", 0, "checks"], "value": {}},
+                       {"op": "append", "path": ["history"], "value": {"note": "n"}}):
+            with self.subTest(change=change), self.assertRaises(Rejected):
+                event("imported-entry", 2, [change])
+
     def test_unknown_event_type_is_rejected(self):
         with self.assertRaises(Rejected):
             model.make_event("rename", TASK, 1, request_id="r", actor="a", at="t")

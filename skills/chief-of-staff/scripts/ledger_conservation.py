@@ -148,7 +148,7 @@ def c2_counts(frozen, store):
         projection = store_projection(store, task_id) or {}
         head = next((i for i in items if i["sk"] == "HEAD"), {})
         want = counts_of(task)
-        have = {"history": sum(1 for i in items if i["sk"].startswith("EV#")) - 1,
+        have = {"history": sum(len(json.loads(i["doc"])["history"]) for i in items if i["sk"].startswith("EV#")),
                 "attempts": sum(1 for i in items if i["sk"].startswith("A#")),
                 "checks": sum(1 for i in items if i["sk"].startswith("CK#")),
                 "prs": sum(1 for i in items if i["sk"].startswith("PR#")),

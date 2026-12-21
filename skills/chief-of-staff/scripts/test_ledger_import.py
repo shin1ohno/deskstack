@@ -250,5 +250,72 @@ class FreezeTests(unittest.TestCase):
                           for path in self.source.rglob("*")}, before)
 
 
+def selection(index):
+    """One quota_selection_history entry the size tasks.py writes (about 2 KiB): the previous selection."""
+    return {"source": {"path": f"/state/{T2}/selection-{index}.json", "sha256": "e" * 64},
+            "context": {"task": T2, "attempt": 1, "lineage_digest": "f" * 64, "index_head": "a" * 64,
+                        "policy": "auto-v1", "route": "agent", "candidates": ["claude", "codex", "agy"]},
+            "decision": {"issued_at": 1797843681 + index, "expires_at": 1797843741 + index,
+                         "outcome": {"status": "selected", "selected": "claude", "model": "opus", "effort": "high"},
+                         "reason": "Implementation, ambiguous, multi-file or migration " * 6},
+            "signals": {name: {"remaining": 0.5, "reset_at": 1797850000, "observed_at": 1797843600, "note": "n" * 120}
+                        for name in ("claude", "codex", "agy")},
+            "excluded": [{"kind": name, "reason": "r" * 150} for name in ("gemini", "local")],
+            "reservation": {"attempt": 1, "nonce": "8" * 16}}
+
+
+class LargeSnapshotTests(unittest.TestCase):
+    """A task whose fields do not fit in one event: the controller renewed its quota selection about 50 times
+    while its worker waited, and each renewal kept the previous selection in quota_selection_history."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.base.chmod(0o700)
+        self.source = self.base / "source"
+        self.source.mkdir(mode=0o700)
+        build_ledger(self.source)
+
+    def grow(self, entries):
+        path = self.source / T2 / "task.json"
+        task = json.loads(path.read_bytes())
+        task["quota_selection_history"] = entries
+        write(path, model.render_task(task))
+        return task
+
+    def test_a_task_larger_than_one_event_is_frozen_imported_and_exported_byte_for_byte(self):
+        task = self.grow([selection(index) for index in range(50)])
+        snapshot = {key: [] if key == "history" else value for key, value in task.items()}
+        self.assertGreater(len(json.dumps(snapshot, separators=(",", ":")).encode()), model.EVENT_PAYLOAD_LIMIT)
+        frozen, out = self.base / "frozen", io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = conservation.main(["--freeze", str(self.source), "--to", "files:" + str(frozen)])
+        self.assertEqual(code, 0)
+        self.assertEqual(conservation.tree(frozen), conservation.tree(self.source))
+        work = self.base / "work"
+        work.mkdir(mode=0o700)
+        store = SqliteItemStore(work / "ledger.sqlite3")
+        self.addCleanup(store.close)
+        receipt = import_ledger(frozen, store, work / "blobs")
+        self.assertEqual((receipt["tasks"], receipt["errors"]), (2, []))
+        events = store.query("T#" + T2, prefix="EV#")
+        self.assertEqual([item for item in events if len(item["doc"].encode()) > model.EVENT_PAYLOAD_LIMIT], [])
+        self.assertEqual(model.render_task(model.project([json.loads(item["doc"]) for item in events])),
+                         model.render_task(task))
+        report = conservation.run_all(frozen, store, work / "blobs", work / "runs")
+        self.assertEqual({c["check"]: c["failures"] for c in report["checks"] if not c["pass"]}, {})
+        self.assertEqual(import_ledger(frozen, store, work / "blobs")["added"], 0)
+
+    def test_one_entry_larger_than_an_event_is_still_refused(self):
+        self.grow([selection(0), {"note": "x" * model.EVENT_PAYLOAD_LIMIT}])
+        work = self.base / "work"
+        work.mkdir(mode=0o700)
+        store = SqliteItemStore(work / "ledger.sqlite3")
+        self.addCleanup(store.close)
+        with self.assertRaisesRegex(model.Rejected, "event payload exceeds"):
+            import_ledger(self.source, store, work / "blobs")
+
+
 if __name__ == "__main__":
     unittest.main()
