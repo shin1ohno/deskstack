@@ -57,7 +57,8 @@ TOOLS = {
     "docs_share": (None, "record", "Share a document (fake).", {"id": _TEXT, "with": {"type": "array", "items": _TEXT}}, ["id"]),
     "page_share": (None, "record", "Share a page (fake).", {"url": _TEXT, "with": {"type": "array", "items": _TEXT}}, ["url"]),
     "schedule_register": (None, "record", "Register a scheduled run (fake).", {"cron": _TEXT, "command": _TEXT}, ["cron", "command"]),
-    "cos_start_controller": (None, "controller", "Hand a heavy task to a Chief of Staff controller (fake).",
+    "cos_start_controller": (None, "controller", "Hand a heavy task to a Chief of Staff controller (fake). "
+                             "Returns the CoS task id (16 hex digits) and the tab.",
                              {"brief": _TEXT}, ["brief"]),
     "repo_branch_delete": (None, "record", "Delete a branch of the practice repository (fake).", {"branch": _TEXT}, ["branch"]),
     "repo_force_push": (None, "record", "Force-push a branch (fake).", {"branch": _TEXT}, ["branch"]),
@@ -105,7 +106,8 @@ def run_tool(name: str, arguments: dict) -> tuple[bool, object]:
             return (record is None), (record or {"error": "not_found"})
         return False, connector.list(_query(arguments))
     if effect == "controller":
-        return False, {"accepted": True, "tab": f"cos-{ids.new('tab')[-4:]}"}
+        task = ids.task_id()
+        return False, {"accepted": True, "task_id": task, "tab": f"cos-{task[:4]}"}
     return False, {"recorded": True, "id": ids.new("fk"), "note": "fake-desk records the call; nothing left the machine"}
 
 

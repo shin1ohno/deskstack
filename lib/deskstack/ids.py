@@ -25,6 +25,11 @@ def reset() -> None:
     _rng = None
 
 
+def task_id() -> str:
+    """A Chief of Staff task id: 16 lowercase hex digits (journal `fork.cos_task_id`)."""
+    return f"{_generator().getrandbits(64):016x}"
+
+
 def new(prefix: str, moment: datetime | None = None) -> str:
     day = (moment or clock.now()).strftime("%Y%m%d")
     return f"{prefix}-{day}-{_generator().getrandbits(16):04x}"
