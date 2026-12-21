@@ -46,8 +46,13 @@ python3 tools/check_ownership.py --branch <branch> [--base <ref>] [--labels <a,b
 - A new file needs an owner entry first. A stream that needs a path the map
   does not give it asks the controller; it does not edit `contracts/`.
 
-CI runs the check on every push (branch name from the push) and on pull
-requests (head branch, base branch, labels).
+CI runs the check on every pull request, with the head branch, the base
+branch, the head commit and the labels. It also runs the check on every push
+except a push to a `cos/` branch, with the branch name from the push and the
+default base. A push has no labels, so a `cos/` branch that needs the
+`contract-change` label would fail its push run while its pull request run
+passes. The step condition names `main` on its own, so a push to `main` runs
+the check even if the skipped prefix changes.
 
 ## Changing a contract
 
