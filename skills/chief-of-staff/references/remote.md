@@ -2,7 +2,7 @@
 
 ## Remote worker through a saved Herdr machine
 
-Check host classification in `docs/design/claude-session-search.md` first:
+Check host classification in the session search design (section 4, decision F) first:
 A work host (site.md lists them) is not a personal canary target. Driving a work
 host from a personal controller, including transferring briefs, transcripts and
 artifacts, requires the owner's data-boundary decision through the question

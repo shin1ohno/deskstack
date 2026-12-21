@@ -420,7 +420,7 @@ def build_handoff(cmd, before, snap, ctx):
 
 def issue_identifier(value):
     if not isinstance(value, str) or not ISSUE.fullmatch(value):
-        raise Rejected("Linear identifier must be a team key and positive issue number (SH1-173)")
+        raise Rejected("Linear identifier must be a team key and positive issue number (ABC-173)")
     return value.upper()
 
 

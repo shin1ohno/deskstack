@@ -566,8 +566,8 @@ def main():
     # bin/test-claude-distribution (G23) also reads the vendored pstack cookbook (#1392).
     for cookbook in ['claude-code','codex-cli','herdr','pstack']:
         shutil.copytree(repo/'cookbooks'/cookbook,template/'cookbooks'/cookbook,ignore=shutil.ignore_patterns('__pycache__'))
-    pin=template/'cookbooks/lxc-es-memory/files/ai-memory.pin';pin.parent.mkdir(parents=True)
-    shutil.copy2(repo/'cookbooks/lxc-es-memory/files/ai-memory.pin',pin)
+    pin_dir=repo/'cookbooks/lxc-es-memory/files';(template/pin_dir.relative_to(repo)).mkdir(parents=True)
+    for pin in sorted(pin_dir.glob('*.pin')):shutil.copy2(pin,template/pin.relative_to(repo))
     (template/'bin').mkdir()
     shutil.copy2(repo/'bin/test-claude-distribution',template/'bin/test-claude-distribution')
     def run(name,tests,row=None):
