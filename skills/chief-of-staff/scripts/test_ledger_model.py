@@ -159,7 +159,7 @@ class InvariantTests(unittest.TestCase):
 
     def test_read_only_review_is_judged_as_tasks_py_does(self):
         import tasks_impl
-        topics = ("Code review of X", "re-review", "SH1-12 codex review", "Build the review tool", "", "merge gate 3")
+        topics = ("Code review of X", "re-review", "ABC-12 codex review", "Build the review tool", "", "merge gate 3")
         reasons = ("review again", 'Row: routing row "independent review"', "fix", None)
         judged = set()
         for mode in ("repository_read", "repository_write", None):

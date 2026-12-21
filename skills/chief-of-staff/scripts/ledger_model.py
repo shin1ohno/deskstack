@@ -559,7 +559,7 @@ def acceptance_violation(task, check_id, *, waived=False, verified=(), unchecked
 # test_ledger_model compares the two functions.
 READ_ONLY_REVIEW_TOPIC = re.compile(
     r"^(?:adversarial\s+review|re-?review|rereview|merge[- ]gate|code\s+review|pr\s+review|plan\s+review|"
-    r"design\s+review|review\b|sh1-\d+\s+(?:(?:codex|claude|sonnet|opus|agy)\s+)?"
+    r"design\s+review|review\b|[A-Z]{2,5}-\d+\s+(?:(?:codex|claude|sonnet|opus|agy)\s+)?"
     r"(?:re-?|adversarial\s+|design\s+|plan\s+|code\s+)?review\b)", re.IGNORECASE)
 READ_ONLY_REVIEW_REASON = re.compile(
     r'^(?:row:\s*)?(?:review\b|routing\s+row\s+"independent\s+review")', re.IGNORECASE)
