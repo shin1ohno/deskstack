@@ -38,6 +38,86 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # The /retro skill and the session-retrospective agent it launches came from setup unchanged. `claude plugin
+      # validate` only warns when either file has no front matter, and an agent without its `tools` line gets every
+      # tool instead of its read-only list. This step fails on a missing front matter, name, description or tools
+      # line, and on a missing step or section. It reads only this repository's two files.
+      - name: Retro skill and agent format
+        working-directory: deskstack
+        run: |
+          python3 - skills/retro/SKILL.md agents/session-retrospective.md <<'PY'
+          import sys
+
+          skill_path, agent_path = sys.argv[1:3]
+          AGENT = 'session-retrospective'
+          # (file, the name its front matter must give, front matter keys that need a value, headings it must have)
+          SPECS = (
+              (skill_path, 'retro', ('description',), (
+                  '## Workflow',
+                  '### Step 0: Recall Past Retro Records',
+                  '### Step 1: Launch Retrospective Agent',
+                  '### Step 2: Persist the Full Retrospective to Memory',
+                  '### Step 3: Present Findings',
+                  '### Step 4: User Selection',
+                  '### Step 5: Implement',
+                  '### Step 6: Write Back Adoption Decisions',
+              )),
+              (agent_path, AGENT, ('description', 'tools'), (
+                  '## Expected Input',
+                  '## Deduplication Guard',
+                  '## Output Format',
+                  '## Baseline discipline',
+              )),
+          )
+
+
+          def front_matter(lines):
+              """Top-level keys of the leading '---' block and the index of its closing line, or None."""
+              if not lines or lines[0] != '---' or '---' not in lines[1:]:
+                  return None
+              end = lines.index('---', 1)
+              keys = {}
+              for line in lines[1:end]:
+                  if line[:1].strip() and ':' in line:
+                      key, _, value = line.partition(':')
+                      keys[key.strip()] = value.strip().strip('"\'')
+              return keys, end
+
+
+          def headings(lines):
+              """Heading lines outside fenced code blocks."""
+              found, fenced = set(), False
+              for line in lines:
+                  if line.startswith('```'):
+                      fenced = not fenced
+                  elif not fenced and line.startswith('#'):
+                      found.add(line.rstrip())
+              return found
+
+
+          problems = []
+          for path, name, keys, sections in SPECS:
+              with open(path, encoding='utf-8') as handle:
+                  lines = handle.read().splitlines()
+              parsed = front_matter(lines)
+              if parsed is None:
+                  problems.append(f'{path}: no front matter (a first line "---" and a closing "---")')
+                  continue
+              meta, end = parsed
+              if meta.get('name') != name:
+                  problems.append(f'{path}: front matter name is {meta.get("name")!r}, expected {name!r}')
+              problems += [f'{path}: front matter has no value for {key!r}' for key in keys if not meta.get(key)]
+              body = lines[end + 1:]
+              present = headings(body)
+              problems += [f'{path}: missing heading {section!r}' for section in sections if section not in present]
+              if path == skill_path and not any(AGENT in line for line in body):
+                  problems.append(f'{path}: does not name the {AGENT} agent it launches')
+          for problem in problems:
+              print(problem, file=sys.stderr)
+          if problems:
+              sys.exit(f'retro format: {len(problems)} problem(s)')
+          print(f'retro format: {skill_path} and {agent_path} OK')
+          PY
       - name: Put this skill tree in place of setup's copy
         run: |
           rm -rf "setup/$SKILL_IN_SETUP"
