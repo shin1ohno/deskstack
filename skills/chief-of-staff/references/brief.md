@@ -186,7 +186,7 @@ File ownership: <writable paths, and the connected files to check as well: tests
 Test budget: <number of test workers or terminals, per harness>
 Skills: <exact output of scripts/skill_triggers.py line; references/skills.md>
 Pre-approved extensions: <widenings already allowed and the condition for each, or "none">
-Acceptance criteria: <one criterion per line, each line starting with "- ", observable and individually checkable, including the default negative conditions that apply. Add the line "Each line below is one criterion. In the envelope, copy each one exactly, without the leading dash." Never number or letter a criterion: the envelope's `criterion` must equal the ledger text exactly, so a copied "1. " is rejected>
+Acceptance criteria: <one criterion per line, each line starting with "- ", observable and individually checkable, including the default negative conditions that apply. A CI criterion takes the form in "CI criteria" below. Add the line "Each line below is one criterion. In the envelope, copy each one exactly, without the leading dash." Never number or letter a criterion: the envelope's `criterion` must equal the ledger text exactly, so a copied "1. " is rejected>
 Existing work / previous attempt: <artifact paths, failed criteria and evidence>
 Controller pane: <verified controller pane ID, socket and session from the caller helper>
 Notification mode: inbox-only; no terminal doorbells. Controller identity is supervision metadata, never an input target.
@@ -277,14 +277,22 @@ Worker rules:
 - Decide reversible implementation details inside File ownership that neither
   this brief nor an accepted plan settles yourself, and record each decision
   and its reason in an artifact.
-- For an event you can observe yourself, such as CI or a converge, post
-  `wait --on <event>` once, then poll it yourself. Re-check at least every 10
-  minutes, for at most 60 minutes. When the bound ends, post `wait` with the
-  observed state and end your turn. Never rely on a watch's expiry notice to
-  wake you: an expired watch can end without one. For the controller's merge
-  or apply, post `wait --on controller` and end your turn as above. Post one
-  report for each state change, and do not end turns with repeated identical
-  waiting text.
+- Run at most one full local check round per change. Repeat a check only for
+  a test that fails now and then: run that test alone, and take the count from
+  its measured failure rate.
+- After the push, post `wait --on controller` and end your turn. pr_gate.py
+  and the controller own the CI wait. Never run `gh pr checks --watch`,
+  `gh run rerun` or a poll loop on a run that pr_gate.py or the controller
+  watches. A required job cancelled because no runner took it ("not acquired
+  by Runner") is not a finding.
+- For another event you can observe yourself, such as a converge or a workflow
+  run your criteria tell you to dispatch, post `wait --on <event>` once, then
+  poll it yourself. Re-check at least every 10 minutes, for at most 60
+  minutes. When the bound ends, post `wait` with the observed state and end
+  your turn. Never rely on a watch's expiry notice to wake you: an expired
+  watch can end without one. For the controller's merge or apply, post
+  `wait --on controller` and end your turn as above. Post one report for each
+  state change, and do not end turns with repeated identical waiting text.
 - Read a file that may hold a secret (a token, key, password, credential, or a
   config that may embed one) only by its shape: key names, counts, sizes and
   modes (`jq 'keys'`, `wc -c`, `stat`), never its values. Check for a known
@@ -361,7 +369,10 @@ positive behavior.
   the one tested.
 - User settings such as the permission policy are inherited.
 - At least one failure or race case is tested for any state machine touched.
-- A mutation requirement targets every gate in the diff.
+- A mutation requirement targets each security or failure-path gate the task
+  changes, and states its cap for the change: one mutant per gate it covers,
+  more only with the reason written into the criterion. A shell or config
+  change needs one targeted negative control instead of mutants.
 
 When the task's purpose is to change one of these, such as a default output, the
 criteria state the intended change instead.
@@ -371,6 +382,17 @@ issue, Linear comment) states only facts backed by an accepted check or a ledger
 id. Do not write intent or a future state while a diagnosis or decision task it
 depends on is running: dispatch the edit after that task is accepted, or write
 `pending: task <id>`.
+
+### CI criteria
+
+A CI criterion reads "required checks on the pushed head are green, as judged
+by pr_gate.py". The worker files it `unverified` at push, and the controller
+covers it with the gate's result as a deferred criterion (ledger.md). A
+criterion asks for a dispatched optional workflow, or for repeat dispatches,
+only to chase a measured intermittent failure: it names the failure and writes
+the dispatch count, taken from the failure rate. One criterion asked for "the
+dispatchable CI workflows", and its worker polled and reran CI for 27 minutes
+after its local checks passed while the controller watched the same run.
 
 ### Plugin eval tasks
 
