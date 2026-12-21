@@ -122,6 +122,19 @@ def state_root(state=None):
     return root
 
 
+def ledger_root(strict=False):
+    """The controller's ledger root when $COS_STATE_DIR is unset: the client config's ledger_root, else the default
+    place (ledger_store.configured_root). None when it cannot be told (two ledgers, an unreadable client config),
+    unless strict: then the error."""
+    import ledger_store
+    try:
+        return str(ledger_store.configured_root())
+    except ledger_store.ConfigError:
+        if strict:
+            raise
+        return None
+
+
 def attempt_dir(task_id, attempt, state=None):
     check_attempt(task_id, attempt)
     return state_root(state) / "worker" / f"{task_id}.{attempt}"
@@ -285,9 +298,8 @@ class AttemptOutbox:
         """The attempt nonce: <COS_STATE_DIR>/<task>/task.json (the controller's record) when it names one, else
         <attempt dir>/nonce (a nonce the service accepted, for a worker without the task directory); None when
         unknown."""
-        root = task_root if task_root is not None else os.environ.get("COS_STATE_DIR") or \
-            os.path.expanduser("~/.local/state/chief-of-staff")
-        task = client.read_json(Path(root) / self.task_id / "task.json")
+        root = task_root if task_root is not None else os.environ.get("COS_STATE_DIR") or ledger_root()
+        task = client.read_json(Path(root) / self.task_id / "task.json") if root is not None else None
         try:
             value = task["attempts"][self.attempt - 1]["nonce"]
         except (TypeError, KeyError, IndexError):
@@ -646,8 +658,8 @@ def main(argv=None):
             print(json.dumps(summary, sort_keys=True))
             return 0 if summary.get("left", 0) == 0 else 2
         if args.command == "brief":
-            root = args.task_dir or os.path.join(os.environ.get("COS_STATE_DIR") or
-                                                 os.path.expanduser("~/.local/state/chief-of-staff"), args.task_id)
+            root = args.task_dir or os.path.join(os.environ.get("COS_STATE_DIR") or ledger_root(strict=True),
+                                                 args.task_id)
             path = Path(root) / f"brief-{args.attempt}.md"
             if not path.is_file():
                 raise Refused(f"{path} is not here; a remote worker gets its brief from the controller's dispatch "

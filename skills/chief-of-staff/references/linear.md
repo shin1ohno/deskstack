@@ -31,10 +31,11 @@ python3 "$ledger" project-set --cwd /absolute/repository \
 
 Reuse this mapping in later sessions without asking again. On an explicit owner
 change, repeat `project-set`; it preserves answer history, actor and timestamp.
-The file is `linear-projects.json` under `COS_STATE_DIR` (default
-`~/.local/state/chief-of-staff`). Never ship defaults in the cookbook. In
-particular, the controller records the owner's `<owner>/<repo>` → `<project>`
-choice after deployment, using actual team/project IDs.
+The file is `linear-projects.json` in the ledger root (`COS_STATE_DIR`, else
+the place that procedures.md, "Ledger root and its move", names). Never ship
+defaults in the cookbook. In particular, the controller records the owner's
+`<owner>/<repo>` → `<project>` choice after deployment, using actual
+team/project IDs.
 
 The key uses the local `origin` remote, or the first sorted remote if no origin
 exists. GitHub HTTPS/SSH forms and their scheme-specific default ports normalize to

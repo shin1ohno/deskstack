@@ -52,10 +52,7 @@ def executable_stat(path):
         os.close(fd)
 
 
-def catalog(path, model, effort):
-    """Validate a saved native models projection and its executable identity."""
-    variant(model, effort)
-    raw = read_regular(path, limit=1024 * 1024)
+def _catalog_document(raw):
     try:
         doc = json.loads(raw)
     except (ValueError, UnicodeDecodeError) as error:
@@ -65,18 +62,44 @@ def catalog(path, model, effort):
             or not Path(doc['executable']).is_absolute() or not is_stat_identity(doc['executable_stat'])
             or not isinstance(doc['models'], list)):
         raise ValueError('agy catalog metadata is invalid')
+    return doc
+
+
+def _catalog_lists(doc, model, effort):
     family = 'Hydrogen' if 'hydrogen' in model else 'Neon'
     level = 'XHigh' if effort == 'xhigh' else effort.capitalize()
     # agy 1.5.28 prints "Gemini <family> (<Effort>)"; catalogs saved earlier carry "Gemini 4 ...".
     expected_labels = {'Gemini ' + family + ' (' + level + ')', 'Gemini 4 ' + family + ' (' + level + ')'}
     matches = [row for row in doc['models'] if isinstance(row, dict) and row.get('id') == model]
-    if len(matches) != 1 or matches[0].get('label') not in expected_labels:
+    return len(matches) == 1 and matches[0].get('label') in expected_labels
+
+
+def catalog(path, model, effort):
+    """Validate a saved native models projection and its executable identity."""
+    variant(model, effort)
+    raw = read_regular(path, limit=1024 * 1024)
+    doc = _catalog_document(raw)
+    if not _catalog_lists(doc, model, effort):
         raise ValueError('agy model or label is not in the saved native catalog')
     binary_stat = executable_stat(doc['executable'])
     if binary_stat != doc['executable_stat']:
         raise ValueError('agy catalog executable stat changed')
     return {'catalog_path': str(path), 'catalog_sha256': hashlib.sha256(raw).hexdigest(),
             'native_executable': doc['executable'], 'native_executable_stat': binary_stat}
+
+
+def catalog_variants(path, expected_sha256):
+    """Return the owner variants a pinned saved catalog lists by both id and label.
+
+    The caller confines the path; the bytes must still hash to the digest the plan froze.
+    """
+    raw = read_regular(path, limit=1024 * 1024)
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError('agy catalog changed since preparation')
+    doc = _catalog_document(raw)
+    if executable_stat(doc['executable']) != doc['executable_stat']:
+        raise ValueError('agy catalog executable stat changed')
+    return frozenset(pair for pair in VARIANTS.items() if _catalog_lists(doc, *pair))
 
 
 def verify_frozen_plan(root, task, attempt, owner_epoch):

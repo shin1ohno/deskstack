@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  SETUP_SHA: 2a04bb2d0f3e52d620e975df0d68bb0af6f3b754
+  SETUP_SHA: 3c98e2cdf4910db69acd8d3e8052cb883c27be43
   SKILL_IN_SETUP: cookbooks/claude-code/files/skills/chief-of-staff
 
 jobs:

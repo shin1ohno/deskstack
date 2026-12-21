@@ -3,9 +3,9 @@
 ## Ledger operations
 
 Run the helper from the loaded skill directory; do not assume a checkout path.
-All commands produce JSON. `COS_STATE_DIR` overrides the default
-`~/.local/state/chief-of-staff`, private state that is never committed or
-uploaded. Store enough context to resume, but never copy secrets into briefs,
+All commands produce JSON. `COS_STATE_DIR` overrides the default root that
+procedures.md names, private state that is never committed or uploaded.
+Store enough context to resume, but never copy secrets into briefs,
 and read a file that may hold one only by its shape, as the Worker rules say.
 
 ```text

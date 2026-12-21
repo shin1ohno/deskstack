@@ -24,6 +24,8 @@ import unicodedata
 import uuid
 from datetime import datetime, timezone
 
+import procid
+
 LIMIT = 2 * 1024 * 1024
 DOC_LIMIT = 1024 * 1024
 # How long an unanswered group creation must stay quiet before group-settle.
@@ -409,6 +411,7 @@ def native_executable_stat(path, *, deadline=None):
 
 def inspect_installed_codex(owner_home, *, deadline=None):
     """Derive the native binary from the owner's mise and npm metadata, without executing Codex."""
+    procid.require_linux('unsupported_codex_installation: managed codex')
     home = Path(owner_home)
     installs = (home / '.local/share/mise/installs').resolve(strict=True)
     mise = home / '.local/bin/mise'
@@ -3087,6 +3090,7 @@ def record_controller_authority(root,task,member,backend):
 
 def attest_unused_shell(process_info):
     """Bind an unused local shell to one live PID and Linux start identity."""
+    procid.require_linux('the herdr1 managed start proof')
     if not isinstance(process_info, dict):
         raise ValueError('shell process info is unavailable')
     pid, foreground = process_info.get('shell_pid'), process_info.get('foreground_processes')
@@ -3261,14 +3265,18 @@ def attest_live_process(executable, expected_stat, expected_argv, foreground, *,
                 or resolved_path != str(executable)
                 or expected_path not in allowed_expected):
             raise ValueError('native foreground executable differs from the frozen recipe')
-    proof = quota.verify_codex_rpc_process(first['pid'], executable, expected_stat)
-    stat_data = (Path('/proc') / str(first['pid']) / 'stat').read_text().rsplit(') ', 1)
-    if len(stat_data) != 2 or len(stat_data[1].split()) <= 19:
-        raise ValueError('native process group identity is unavailable')
-    fields = stat_data[1].split()
-    if fields[19] != proof['start_identity'] or not fields[2].isdigit() or not fields[3].isdigit():
-        raise ValueError('native process group or start identity changed')
-    proof.update(process_group=int(fields[2]), session=int(fields[3]))
+    proof = quota.verify_native_process(first['pid'], executable, expected_stat)
+    if procid.darwin():
+        group, session = procid.process_group_identity(first['pid'], proof['start_identity'])
+        proof.update(process_group=group, session=session)
+    else:
+        stat_data = (Path('/proc') / str(first['pid']) / 'stat').read_text().rsplit(') ', 1)
+        if len(stat_data) != 2 or len(stat_data[1].split()) <= 19:
+            raise ValueError('native process group identity is unavailable')
+        fields = stat_data[1].split()
+        if fields[19] != proof['start_identity'] or not fields[2].isdigit() or not fields[3].isdigit():
+            raise ValueError('native process group or start identity changed')
+        proof.update(process_group=int(fields[2]), session=int(fields[3]))
     if foreground() != first:
         raise ValueError('native foreground changed during process verification')
     return {**proof, 'argv_sha256': hashlib.sha256(compact(first['argv']).encode()).hexdigest()}
@@ -4147,6 +4155,9 @@ def open_allocation(root, task, args, save_task):
         if (any(t.get('labels', {}).get('herdr.tab') == member['tab_id'] for t in current['terminals'].values())
                 or any(t['id'] == member['tab_id'] for s in current['document']['spaces'] for t in s['tabs'])):
             raise ValueError('reserved tab ID collides with a foreign object')
+    if task.get('quota_policy') == 'auto-v1' and isinstance(backend, Herdr):
+        # Refused before the member is recorded or created: its shell proof reads Linux /proc.
+        procid.require_linux('the herdr1 managed start proof')
     member['state'] = 'creating'
     group['state'] = 'ready'
     group['members'].append(member)
@@ -4175,13 +4186,14 @@ def open_allocation(root, task, args, save_task):
         if task.get('quota_policy') == 'auto-v1' and isinstance(backend, Hc) and not helper:
             recheck_dispatch(root, task, attempt, args)
             hc_token = secrets.token_hex(32)
-            ticks = int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf('SC_CLK_TCK'))
+            ticks = procid.boot_clock()
             hc_intent_record(root, task, attempt, member, hc_token, ticks, datetime.now(timezone.utc).isoformat())
             tasks.advance_selection(root, task, pending_allocation=member['allocation_id'], pending_start=hc_token)
             args._pending_start = hc_token
             save_task(root, task)
             save_registry(root, registry)
-    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+    except Exception:
+        # Any failure here precedes `hc run`, so the member is released rather than left 'creating'.
         release()
         raise
     try:
@@ -4699,6 +4711,7 @@ def verify_started_attempt(root, task, attempt):
     from types import SimpleNamespace
     if ((attempt.get('placement') or {}).get('target') or {}).get('route') == 'hc':
         return verify_hc_started_attempt(root, task, attempt)
+    procid.require_linux('the herdr1 managed start proof')
     document = read_started_receipt(root, task, attempt)
     member, start = attempt['placement'], attempt['native_start']
     target, binding = member['target'], member['launch_binding']
@@ -4738,9 +4751,11 @@ def verify_agy_started(root, task, attempt):
 
 
 def process_group_is_empty(group, session, allowed_pids=()):
-    """Scan the worker's Linux group/session, with a positive control."""
+    """Scan the worker's group/session, with a positive control (Linux /proc, macOS procid)."""
     if type(group) is not int or group <= 0 or type(session) is not int or session <= 0:
         raise ValueError('native process group identity is invalid')
+    if procid.darwin():
+        return procid.group_is_empty(group, session, allowed_pids)
     seen_self = False
     occupied = []
     for name in os.listdir('/proc'):
@@ -4766,11 +4781,14 @@ def process_group_is_empty(group, session, allowed_pids=()):
 
 
 def attributed_process_scan(task_directory, nonce, worker_pid, worker_start):
-    """Inventory readable Linux processes and attribute only observable matches."""
+    """Inventory readable processes and attribute only observable matches (Linux /proc, macOS procid)."""
     directory = str(task_directory)
     if (not Path(directory).is_absolute() or not isinstance(nonce, str) or not nonce
             or type(worker_pid) is not int or worker_pid <= 0 or not str(worker_start).isdigit()):
         raise ValueError('attribution scan identity is invalid')
+    if procid.darwin():
+        processes, counts = procid.attribution_inventory(worker_pid)
+        return attribute_processes(directory, nonce, worker_pid, worker_start, processes, counts)
     counts = {'seen': 0, 'stat_readable': 0, 'cmdline_readable': 0, 'unreadable': 0, 'vanished': 0}
     processes = {}
     for name in os.listdir('/proc'):
@@ -4800,6 +4818,11 @@ def attributed_process_scan(task_directory, nonce, worker_pid, worker_start):
             counts['unreadable'] += 1
             command = b''
         processes[int(name)] = {'parent': parent, 'start': start, 'state': fields[0], 'cmdline': command}
+    return attribute_processes(directory, nonce, worker_pid, worker_start, processes, counts)
+
+
+def attribute_processes(directory, nonce, worker_pid, worker_start, processes, counts):
+    """Attribute live processes naming the task directory or nonce, or descending from the worker."""
     if os.getpid() not in processes:
         raise ValueError('attribution scan failed its positive control')
     worker = processes.get(worker_pid)
@@ -4843,6 +4866,7 @@ def verify_stopped_attempt(root, task, attempt):
     from types import SimpleNamespace
     if ((attempt.get('placement') or {}).get('target') or {}).get('route') == 'hc':
         return verify_hc_stopped_attempt(root, task, attempt)
+    procid.require_linux('the herdr1 managed start proof')
     document = read_started_receipt(root, task, attempt)
     member, process = attempt['placement'], document.get('process') or {}
     target = member['target']
@@ -4878,6 +4902,24 @@ def verify_stopped_attempt(root, task, attempt):
             'attribution_scan': scan}
 
 
+def hc_worker_is_live(process):
+    """Whether the receipt's worker process still runs; a zombie or a reaped process does not."""
+    if procid.darwin():
+        try:
+            return procid.is_live(process['pid'], process['start_identity'])
+        except ValueError as error:
+            raise ValueError('hc worker process state is unavailable') from error
+    try:
+        fields = (Path('/proc') / str(process['pid']) / 'stat').read_text().rsplit(') ', 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError):
+        fields = None
+    except (OSError, IndexError) as error:
+        raise ValueError('hc worker process state is unavailable') from error
+    if fields is not None and len(fields) <= 19:
+        raise ValueError('hc worker process state is malformed')
+    return bool(fields and fields[19] == str(process['start_identity']) and fields[0] not in {'Z', 'X'})
+
+
 def verify_hc_stopped_attempt(root, task, attempt):
     """Verify the receipt-bound hc terminal ended and scan its process lineage."""
     from types import SimpleNamespace
@@ -4909,15 +4951,7 @@ def verify_hc_stopped_attempt(root, task, attempt):
             address != member['pane'] for _, address in leaves(tab['root']))
             for space in inventory['spaces'].values() for tab in space['tabs']):
         raise ValueError('stopped hc terminal tab now holds another terminal')
-    try:
-        fields = (Path('/proc') / str(process['pid']) / 'stat').read_text().rsplit(') ', 1)[1].split()
-    except (FileNotFoundError, ProcessLookupError):
-        fields = None
-    except (OSError, IndexError) as error:
-        raise ValueError('hc worker process state is unavailable') from error
-    if fields is not None and len(fields) <= 19:
-        raise ValueError('hc worker process state is malformed')
-    if fields and fields[19] == str(process['start_identity']) and fields[0] not in {'Z', 'X'}:
+    if hc_worker_is_live(process):
         raise ValueError('hc worker process is still live')
     if not process_group_is_empty(process['process_group'], process['session']):
         raise ValueError('hc worker process group still has live or unreaped processes')
@@ -5463,6 +5497,7 @@ def start_worker(root, task, args, save_task):
     from types import SimpleNamespace
     if task.get('quota_policy') != 'auto-v1':
         raise ValueError('legacy managed native-start verification is unavailable')
+    procid.require_linux('the herdr1 managed start proof')
     attempt = task['attempts'][-1]
     member = attempt.get('placement') or {}
     target = member.get('target') or {}

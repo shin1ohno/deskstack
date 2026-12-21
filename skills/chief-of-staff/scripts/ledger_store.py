@@ -20,9 +20,18 @@ Every script reaches the ledger through the store that `open(root)` returns. M2 
 file or one that is not a JSON object is refused with ConfigError (a ValueError), so a host never
 silently falls back to files once a later step has moved it elsewhere.
 
+Where the root is (plan 4.4, decision 17): $COS_STATE_DIR, else the client config's "ledger_root", else
+~/.local/state/deskstack/ledger when it is there, else ~/.local/state/chief-of-staff when it is there, else
+~/.local/state/deskstack/ledger (where a new ledger starts). A host keeps the old place until the setup step moves
+it: first the new path becomes a link to the old directory, then ledger_move.py --apply renames the directory and
+leaves the old path as a link to the new one. The two places holding two different directories is an error
+(ConfigError), and while the host's client config names a "ledger_root" no store creates a missing root
+(RootMissing), so a process that still holds a path from before the move cannot start an empty ledger beside the
+real one.
+
 Step M4w adds `SqliteStore` (sqlite_store.py) for a work-boundary host (design 4.3-4.5). The client config
 that the cos-ledger-client cookbook renders, ~/.config/cos-ledger/config.json ($COS_LEDGER_CONFIG in tests),
-selects it for the ledger root it names ("ledger_root", default ~/.local/state/chief-of-staff):
+selects it for the ledger root it names ("ledger_root", default the root located as above):
 
     {"schema": 1, "boundary": "work", "backend": "sqlite", "path": "~/.local/state/cos-ledger/ledger.sqlite3"}
 
@@ -61,7 +70,12 @@ import stat
 import sys
 import zlib
 
-DEFAULT_ROOT = "~/.local/state/chief-of-staff"
+LEDGER_ROOT = "~/.local/state/deskstack/ledger"   # the ledger's place from plan step D4 on (decision 17)
+LEGACY_ROOT = "~/.local/state/chief-of-staff"     # its place before; stays as a link to LEDGER_ROOT after the move
+# DEFAULT_ROOT keeps its old value for the callers that compare a root against it (tasks_impl.dual_mirror,
+# remote_store): every host that has run a ledger keeps LEGACY_ROOT, as the directory itself or as a link, so the
+# path resolves to the real ledger there in every step of the move. A command's root comes from default_root().
+DEFAULT_ROOT = LEGACY_ROOT
 CONFIG_NAME = "config.json"
 BACKENDS = ("files", "sqlite")
 OWNER_INDEX = ".owner-index"
@@ -84,9 +98,42 @@ class ConfigError(ValueError):
     """config.json selects a backend this build cannot open, or cannot be read as a JSON object."""
 
 
+class RootMissing(ConfigError):
+    """The ledger root does not exist and may not be created: the host's client config names a "ledger_root"."""
+
+
+def located_root():
+    """The ledger root no setting names: LEDGER_ROOT when it is there, else LEGACY_ROOT when it is there, else
+    LEDGER_ROOT; resolved. ConfigError when the two places are two different directories, or when one of them is
+    something other than a directory or a link to one (a link that leads nowhere included)."""
+    found = []
+    for place in (Path(LEDGER_ROOT).expanduser(), Path(LEGACY_ROOT).expanduser()):
+        if not os.path.lexists(place):
+            continue
+        if not place.is_dir():
+            raise ConfigError("ledger root %s is neither a directory nor a link to one" % place)
+        found.append(place.resolve())
+    if len(set(found)) > 1:
+        raise ConfigError("two ledger roots: %s and %s are different directories; keep one and make the other a "
+                          "link to it (ledger_move.py --check shows the state)" % (LEDGER_ROOT, LEGACY_ROOT))
+    return found[0] if found else Path(LEDGER_ROOT).expanduser().resolve()
+
+
 def default_root():
-    """The ledger root: $COS_STATE_DIR, else ~/.local/state/chief-of-staff, resolved."""
-    return Path(os.environ.get("COS_STATE_DIR", DEFAULT_ROOT)).expanduser().resolve()
+    """The ledger root, resolved: $COS_STATE_DIR, else configured_root(). A host whose two default places are two
+    ledgers runs nothing, whatever it names (located_root's ConfigError)."""
+    state = os.environ.get("COS_STATE_DIR")
+    if state is None:
+        return configured_root()
+    located_root()
+    return Path(state).expanduser().resolve()
+
+
+def configured_root(client_config=None):
+    """The ledger root apart from $COS_STATE_DIR: the client config's "ledger_root", else located_root(); resolved."""
+    located = located_root()
+    named = (read_client_config(client_config) or {}).get("ledger_root")
+    return Path(named or located).expanduser().resolve()
 
 
 def aws_fields(config):
@@ -116,6 +163,9 @@ def check_boundary(config, path):
     if boundary not in BOUNDARIES:
         raise ConfigError("ledger config %s: boundary %s is neither \"personal\" nor \"work\""
                           % (path, json.dumps(boundary, ensure_ascii=False)))
+    if config.get("ledger_root") and not isinstance(config["ledger_root"], str):
+        raise ConfigError("ledger config %s: \"ledger_root\" is a path string, not %s"
+                          % (path, json.dumps(config["ledger_root"], ensure_ascii=False)))
     if boundary == WORK_BOUNDARY:
         if backend not in LOCAL_BACKENDS:
             raise ConfigError("ledger config %s: boundary \"work\" runs only a local backend (\"files\" or "
@@ -200,7 +250,15 @@ def read_client_config(path=None):
 
 
 def ledger_root_of(config):
-    return Path(config.get("ledger_root") or DEFAULT_ROOT).expanduser().resolve()
+    """The ledger root a client config names: its "ledger_root", else located_root(); resolved."""
+    return Path(config.get("ledger_root") or located_root()).expanduser().resolve()
+
+
+def names_ledger_root():
+    """Whether the host's client config ($COS_LEDGER_CONFIG, else ~/.config/cos-ledger/config.json) names a
+    "ledger_root": then no store creates a missing root (FileStore._make_root_allowed). A client_config that a
+    caller passes to open() selects a backend; it does not lift this rule, which guards the host's ledger."""
+    return bool((read_client_config() or {}).get("ledger_root"))
 
 
 def open(root=None, *, client_config=None):  # noqa: A001 - the seam's documented entry point (design 4.4)
@@ -579,12 +637,22 @@ class FileStore:
     def __init__(self, root):
         self.root = Path(root)
 
+    def _make_root_allowed(self):
+        """Before a write that would create a missing root: allowed only while the host's client config names no
+        "ledger_root" (plan 4.4). RootMissing otherwise, so a path held from before a move never starts a ledger."""
+        if self.root.is_dir() or not names_ledger_root():
+            return
+        raise RootMissing("ledger root %s does not exist, and no ledger root is created while the client config "
+                          "names a ledger_root; make it with mkdir -m 700 if it is meant to be a new ledger"
+                          % self.root)
+
     # --- locks -----------------------------------------------------------------
 
     @contextlib.contextmanager
     def lock(self):
         """Exclusive ledger lock for a command; creates the root (0700 parents) and .lock (0600)."""
         import fcntl
+        self._make_root_allowed()
         plain_directory(self.root, create=True)
         fd = os.open(self.root / '.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as lock:
@@ -608,6 +676,7 @@ class FileStore:
     def try_prune_lock(self):
         """prune.py's lock file object, held until it is closed or the process exits; None when busy."""
         import fcntl
+        self._make_root_allowed()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         lock = (self.root / ".prune.lock").open("a")
         try:
@@ -857,6 +926,7 @@ class FileStore:
 
     def write_watcher(self, name, data):
         """Atomic private write (watchers/ is created 0700)."""
+        self._make_root_allowed()
         path = self.watcher_path(name)
         atomic_json(path, data, "." + path.name + ".", encoding="utf-8", make_parent=True)
 
@@ -868,6 +938,7 @@ class FileStore:
 
     def append_watcher(self, name, line):
         """Append one line (bytes) to watchers/<name>, created 0600 with its directory 0700."""
+        self._make_root_allowed()
         directory = self.root / "watchers"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         descriptor = os.open(directory / name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW |

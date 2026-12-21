@@ -259,6 +259,27 @@ A namespace without a consuming UI stays unverified; do not switch cores or use
 the controller tab as a fallback. A first prompt may still sit behind the native
 trust dialog; inspect it and preserve the existing first-prompt/observe gates.
 
+### On macOS
+
+Only the hc route, on arm64 only: Intel and Rosetta refuse every process read.
+`scripts/procid.py` reads processes; its docstring lists the measured facts.
+The documents are unchanged and carry no platform field.
+
+- Start order: the intent records `mach_absolute_time()` ticks; a process's
+  start is `ri_proc_start_abstime` of `proc_pid_rusage`, set at fork (`exec`
+  keeps it). Records are not bound to a boot (owner decision), and a start order
+  is compared only after the target check.
+- Executable: the vnode and stat of the first mapped region, whose path must
+  equal `proc_pidpath`, plus the image UUID when the arm64 slice has a nonzero
+  `LC_UUID` (agy's is all zero). A deleted or replaced binary is refused.
+- Settlement: one `KERN_PROC_ALL` snapshot; a same-user process it cannot read
+  refuses it. A zombie's session is unreadable, so it occupies the worker's
+  group directly and the worker's session only through its parent.
+- Sandbox: inside the Claude Code sandbox libproc reads only processes the
+  command started. Run worker-open, recover-start, reconcile-start and
+  settlement outside it.
+- Refused until live-verified: the herdr1 route and managed codex.
+
 ## Helper authority
 
 Controllers keep the original allocation path. A current local worker may use

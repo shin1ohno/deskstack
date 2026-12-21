@@ -307,7 +307,7 @@ gate('G05-session-fingerprint','inventory_fingerprint',"group is not None and gr
 gate('G32-unlabeled-controller','authorize_helper_caller',"(attempt.get('placement') or {}).get('workspace_id') is not None",'test_delegated_legacy_requires_controller_attestation','True')
 gate('G13-member-anywhere','containers',"any(item.get('terminal_id',item.get('address'))==member['terminal_id'] and item.get('state')!='finished' for item in native_members)",'test_preview_refuses_moved_or_unsettled_members')
 gate('G13-hc-foreground-pid','Hc.anchor_ok',"item.get('foreground', {}).get('pid') != item.get('pid')",'test_preview_hidden_hc_and_foreground_are_refused')
-gate('D3-root-alias','default_root',"Path(os.environ.get('COS_STATE_DIR', DEFAULT_ROOT)).expanduser().resolve()",'test_symlinked_cos_state_dir_remains_compatible',"Path(os.environ.get('COS_STATE_DIR', DEFAULT_ROOT)).expanduser().absolute()",'ledger_store.py')
+gate('D3-root-alias','default_root',"Path(state).expanduser().resolve()",'test_symlinked_cos_state_dir_remains_compatible',"Path(state).expanduser().absolute()",'ledger_store.py')
 
 gate('G05-unacknowledged','discard_empty_intent',"not group.get('creation_rejected')",'test_empty_timeout_remains_ambiguous')
 gate('G05-pre-dispatch','discard_empty_intent',"group.get('pre_dispatch_refused')",'test_pre_dispatch_refusal_does_not_poison_target')
