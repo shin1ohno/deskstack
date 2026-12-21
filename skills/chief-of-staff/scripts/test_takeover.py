@@ -27,10 +27,11 @@ if os.environ.get("FAKE_CALLER_FAIL"):
 print(os.environ["FAKE_CALLER"])
 """
 # What a copy of takeover.py beside a fake tasks.py needs: the ledger seam (M2) and, since M11, placement.py for
-# the host-qualified owner ids (takeover.placement()). Copies run without PYTHONPATH (CI sets one to the scripts
-# directory), so a module missing here fails the test instead of being found in the source tree.
+# the host-qualified owner ids (takeover.placement()) with procid.py, which placement.py imports. Copies run
+# without PYTHONPATH (CI sets one to the scripts directory), so a module missing here fails the test instead of
+# being found in the source tree.
 # remote_store.py and its imports are there for a ledger whose service is authoritative (M9).
-SKILL_COPY = ("takeover.py", "ledger_store.py", "placement.py", "remote_store.py", "ledger_client.py",
+SKILL_COPY = ("takeover.py", "ledger_store.py", "placement.py", "procid.py", "remote_store.py", "ledger_client.py",
               "ledger_model.py", "ledger_core.py", "item_store.py", "lambda_handler.py", "sigv4.py", "aws_creds.py")
 INJECTOR = """import os, pathlib, sys, time
 if sys.argv[1] == "handoff":

@@ -18,6 +18,7 @@ import time
 import uuid
 
 import agy
+import procid
 
 
 def unknown(reason):
@@ -128,21 +129,27 @@ def candidate_order(preferred, *, review_author=None):
 
 
 def agy_cell(work_type, *, stage=None, failed_check=False):
-    """Return the owner-selected agy cell without changing another harness."""
+    """Return the owner-selected agy cell without changing another harness.
+
+    A tuple of models is an ordered list of alternatives: the cell names the first one
+    until resolve_agy_cell binds it to the first one a saved catalog lists.
+    """
+    xhigh = ('gemini-4-neon-xhigh', 'gemini-4-neon-high', 'gemini-4-hydrogen-high')
+    high = ('gemini-4-neon-high', 'gemini-4-hydrogen-high')
     cells = {
         'Implementation, well specified': 'gemini-4-hydrogen-medium',
-        'Implementation, exacting': 'gemini-4-neon-xhigh',
+        'Implementation, exacting': xhigh,
         'Small edits, extraction': 'gemini-4-hydrogen-medium',
-        'Review, security': 'gemini-4-neon-high',
-        'Documents, PRDs': 'gemini-4-neon-high',
+        'Review, security': high,
+        'Documents, PRDs': high,
         'Operations, infrastructure changes': 'gemini-4-hydrogen-high',
         'Daily admin (mail, calendar)': 'gemini-4-hydrogen-medium',
         'Checkable output (tests, verifier)': 'gemini-4-hydrogen-low',
     }
     stages = {
-        'Implementation, ambiguous, multi-file or migration': {'plan': 'gemini-4-neon-xhigh', 'build': 'gemini-4-hydrogen-medium',
+        'Implementation, ambiguous, multi-file or migration': {'plan': xhigh, 'build': 'gemini-4-hydrogen-medium',
                                                                 'failed-check fix': 'gemini-4-hydrogen-high'},
-        'Research, many sources': {'readers': 'gemini-4-hydrogen-medium', 'synthesis': 'gemini-4-neon-high'},
+        'Research, many sources': {'readers': 'gemini-4-hydrogen-medium', 'synthesis': high},
     }
     if work_type in stages:
         if stage not in stages[work_type]:
@@ -156,7 +163,25 @@ def agy_cell(work_type, *, stage=None, failed_check=False):
         raise ValueError('failed-check flag must be boolean')
     if failed_check:
         model = 'gemini-4-hydrogen-high'
-    return {'model': model, 'effort': agy.VARIANTS[model], 'profile_isolated': False}
+    if not isinstance(model, tuple):
+        return {'model': model, 'effort': agy.VARIANTS[model], 'profile_isolated': False}
+    alternatives = [{'model': item, 'effort': agy.VARIANTS[item]} for item in model]
+    return {'model': alternatives[0]['model'], 'effort': alternatives[0]['effort'], 'profile_isolated': False,
+            'alternatives': alternatives}
+
+
+def resolve_agy_cell(cell, available):
+    """Bind an agy cell to its first row alternative in `available`, a set of (model, effort) pairs.
+
+    Row order decides; the catalog's own order never does. A cell without alternatives is its
+    own only alternative.
+    """
+    choices = cell.get('alternatives', [{'model': cell['model'], 'effort': cell['effort']}])
+    for index, choice in enumerate(choices):
+        if (choice['model'], choice['effort']) in available:
+            return {**cell, 'model': choice['model'], 'effort': choice['effort'], 'alternative_index': index}
+    raise ValueError('agy catalog lists none of the row alternatives: '
+                     + ', '.join(choice['model'] + '/' + choice['effort'] for choice in choices))
 
 
 def work_row(work_type, *, stage=None, review_author=None, failed_check=False, long_work=False, base_models=None):
@@ -2187,13 +2212,45 @@ def executable_stat(path, *, deadline=None):
 
 
 def verify_codex_rpc_process(pid, executable, expected_stat, *, deadline=None):
-    """Bind a live Linux status process to the actual native inode, stat and start identity."""
+    """The codex status RPC's process proof; refused on macOS until codex is live-verified there."""
+    procid.require_linux('the codex status RPC process proof')
+    return verify_native_process(pid, executable, expected_stat, deadline=deadline)
+
+
+def verify_darwin_process(pid, executable, expected_stat, deadline):
+    """macOS: bind a live process's running image (path, vnode, Mach-O UUID) and its start."""
+    image = procid.running_image(pid)
+    if image['path'] != str(Path(executable).resolve(strict=True)):
+        raise ValueError('RPC process executable differs from the prepared binary')
+    expected = os.stat(executable, follow_symlinks=False)
+    if (image['device'], image['inode']) != (expected.st_dev, expected.st_ino):
+        raise ValueError('RPC process executable inode changed')
+    live = {key: image[key] for key in ('device', 'inode', 'size', 'mtime_ns')}
+    if live != expected_stat or executable_stat(executable, deadline=deadline) != expected_stat:
+        raise ValueError('RPC process executable stat changed')
+    fd = _open_native_stream(executable)
+    try:
+        uuids = procid.image_uuids(fd)
+    finally:
+        os.close(fd)
+    # An image without LC_UUID (the agy binary has an all-zero one) is bound by path, vnode and stat only.
+    if uuids - {bytes(16)} and image['uuid'] not in uuids:
+        raise ValueError('RPC process image UUID differs from the prepared binary')
+    if not procid.is_live(pid, image['start']):
+        raise ValueError('RPC process identity changed')
+    return {'pid': pid, 'start_identity': image['start'], 'executable_stat': expected_stat}
+
+
+def verify_native_process(pid, executable, expected_stat, *, deadline=None):
+    """Bind a live native process to the actual native inode, stat and start identity (Linux /proc, macOS procid)."""
     if deadline is not None and time.monotonic() >= deadline:
         raise ValueError('RPC process proof deadline exceeded')
     if type(pid) is not int or pid <= 0:
         raise ValueError('invalid RPC process ID')
     if not agy.is_stat_identity(expected_stat):
         raise ValueError('RPC process executable stat is invalid')
+    if procid.darwin():
+        return verify_darwin_process(pid, executable, expected_stat, deadline)
     proc = Path('/proc') / str(pid)
     stat_data = (proc / 'stat').read_text()
     tail = stat_data.rsplit(') ', 1)
@@ -2231,9 +2288,25 @@ def main(argv=None):
     selection = commands.add_parser('select', help='compute a non-authoritative selection proposal')
     selection.add_argument('--input', type=Path, required=True)
     selection.add_argument('--now', type=int, required=True)
+    resolution = commands.add_parser('agy-model', help='show the agy cell alternative the ledger accepts for a saved catalog')
+    resolution.add_argument('--work-type', required=True)
+    resolution.add_argument('--stage')
+    resolution.add_argument('--failed-check', action='store_true')
+    resolution.add_argument('--catalog', type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == 'inventory':
         result = {'agy': [{'model': model, 'effort': effort} for model, effort in agy.VARIANTS.items()]}
+    elif args.command == 'agy-model':
+        try:
+            digest = hashlib.sha256(agy.read_regular(args.catalog, limit=1024 * 1024)).hexdigest()
+            cell = agy_cell(args.work_type, stage=args.stage, failed_check=args.failed_check)
+            resolved = resolve_agy_cell(cell, agy.catalog_variants(args.catalog, digest))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        result = {'authority': 'proposal_only', 'model': resolved['model'], 'effort': resolved['effort'],
+                  'alternative_index': resolved['alternative_index'],
+                  'alternatives': cell.get('alternatives', [{'model': cell['model'], 'effort': cell['effort']}]),
+                  'catalog_sha256': digest}
     else:
         try:
             data = json.loads(agy.read_regular(args.input, limit=1024 * 1024))

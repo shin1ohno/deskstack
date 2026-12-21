@@ -674,6 +674,10 @@ module Board
       decision = selection["decision"].is_a?(Hash) ? selection["decision"] : {}
       outcome = decision["outcome"].is_a?(Hash) ? decision["outcome"] : {}
       facts << { label: "Quota selection", value: "#{str(row['default'], 40) || '?'} → #{str(outcome['selected'], 40) || 'none'} (#{str(outcome['launch_basis'], 60) || str(outcome['status'], 60) || '?'})" }
+      agy_cell = row["cells"].is_a?(Hash) && row["cells"]["agy"].is_a?(Hash) ? row["cells"]["agy"] : {}
+      if agy_cell["alternative_index"].is_a?(Integer)
+        facts << { label: "Quota agy model", value: "#{str(agy_cell['model'], 80) || '?'} / #{str(agy_cell['effort'], 20) || '?'}, alternative_index #{agy_cell['alternative_index']}" }
+      end
       skipped = outcome['skipped'].is_a?(Array) ? outcome['skipped'].filter_map { |item| str(item, 40) } : []
       facts << { label: "Quota skips", value: skipped.join(', ') } unless skipped.empty?
       source = selection['source'].is_a?(Hash) ? selection['source'] : {}

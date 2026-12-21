@@ -17,7 +17,7 @@ import time
 from urllib.parse import urlsplit
 
 
-SIBLINGS = ("agy", "quota", "placement", "skill_triggers")
+SIBLINGS = ("procid", "agy", "quota", "placement", "skill_triggers")
 
 
 def load_module(name):
@@ -2804,6 +2804,19 @@ def selection_inputs(root, task, document, at, *, allow_reserved=False, pending_
         cell = proposal['row']['cells'][name]
         if name == 'codex' and cell is None:
             cell = proposal['row']['codex_quota_fallback']
+        candidate = ({'route': plan.get('route'), 'profile': plan.get('profile'), 'model': plan.get('model'),
+                      'effort': plan.get('effort'), 'default_launch_plan': plan}
+                     if name == 'agy' and isinstance(plan, dict) else None)
+        alternatives = candidate is not None and isinstance(cell, dict) and 'alternatives' in cell
+        if alternatives:
+            # Confine the plan's catalog to this task before reading it, then bind the row to the
+            # first alternative that catalog lists; the context hashes that resolved cell.
+            agy.verify_frozen_plan(root, task, candidate, placement.owner_epoch(task))
+            cell = quota.resolve_agy_cell(cell, agy.catalog_variants(plan['catalog_path'], plan['catalog_sha256']))
+            proposal['row'] = dict(proposal['row'], cells=dict(proposal['row']['cells'], agy=cell))
+            if (plan['model'], plan['effort']) != (cell['model'], cell['effort']):
+                raise ValueError(f"agy plan model {plan['model']}/{plan['effort']} is not the first row alternative"
+                                 f" in its saved catalog (expected {cell['model']}/{cell['effort']})")
         if (not isinstance(plan, dict) or not isinstance(cell, dict)
                 or plan.get('model') != cell['model'] or plan.get('effort') != cell['effort']
                 or plan.get('profile') != proposal['profile'] or plan.get('route') != proposal['route']):
@@ -2813,9 +2826,8 @@ def selection_inputs(root, task, document, at, *, allow_reserved=False, pending_
         elif name == 'claude':
             valid = placement.verify_claude_plan(root, task, plan)
         else:
-            candidate = {'route': plan.get('route'), 'profile': plan.get('profile'),
-                         'model': plan.get('model'), 'effort': plan.get('effort'), 'default_launch_plan': plan}
-            agy.verify_frozen_plan(root, task, candidate, placement.owner_epoch(task))
+            if not alternatives:
+                agy.verify_frozen_plan(root, task, candidate, placement.owner_epoch(task))
             valid = True
         if valid is not True:
             raise ValueError('selection candidate profile, trust or identity verification failed')

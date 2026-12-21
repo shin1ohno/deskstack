@@ -143,12 +143,12 @@ availability: validate the installed catalog on every host (`claude --help`,
 | --- | --- | --- | --- | --- |
 | CoS itself | Claude | opus / high | none | none (not used) |
 | Implementation, well specified | agy | sonnet / medium | gpt-6.1-sol / high | gemini-4-hydrogen-medium / medium |
-| Implementation, ambiguous, multi-file or migration | agy | opus / high (xhigh over 30 min) | plan stage gpt-6.1-sol / xhigh, then build stage gpt-6.1-terra / medium; a fix after a failed check or review gpt-6.1-terra / high | plan gemini-4-neon-xhigh / xhigh; build gemini-4-hydrogen-medium / medium; failed-check fix gemini-4-hydrogen-high / high |
-| Implementation, exacting | agy | opus / high (xhigh over 30 min) | gpt-6.1-sol / max | gemini-4-neon-xhigh / xhigh |
+| Implementation, ambiguous, multi-file or migration | agy | opus / high (xhigh over 30 min) | plan stage gpt-6.1-sol / xhigh, then build stage gpt-6.1-terra / medium; a fix after a failed check or review gpt-6.1-terra / high | plan gemini-4-neon-xhigh / xhigh, else gemini-4-neon-high / high, else gemini-4-hydrogen-high / high; build gemini-4-hydrogen-medium / medium; failed-check fix gemini-4-hydrogen-high / high |
+| Implementation, exacting | agy | opus / high (xhigh over 30 min) | gpt-6.1-sol / max | gemini-4-neon-xhigh / xhigh, else gemini-4-neon-high / high, else gemini-4-hydrogen-high / high |
 | Small edits, extraction | either | haiku / medium | gpt-6-luna / low, raise up to high | gemini-4-hydrogen-medium / medium |
-| Review, security | the harness the author did not use | opus / high | gpt-6.1-sol / high | gemini-4-neon-high / high |
-| Research, many sources | agy | readers haiku / medium; synthesis opus / high | none | readers gemini-4-hydrogen-medium / medium; synthesis gemini-4-neon-high / high |
-| Documents, PRDs | agy | opus / high | none | gemini-4-neon-high / high |
+| Review, security | the harness the author did not use | opus / high | gpt-6.1-sol / high | gemini-4-neon-high / high, else gemini-4-hydrogen-high / high |
+| Research, many sources | agy | readers haiku / medium; synthesis opus / high | none | readers gemini-4-hydrogen-medium / medium; synthesis gemini-4-neon-high / high, else gemini-4-hydrogen-high / high |
+| Documents, PRDs | agy | opus / high | none | gemini-4-neon-high / high, else gemini-4-hydrogen-high / high |
 | Operations, infrastructure changes | either | opus / high | gpt-6.1-sol / high | gemini-4-hydrogen-high / high |
 | Daily admin (mail, calendar) | agy | haiku / medium | none | gemini-4-hydrogen-medium / medium |
 | Checkable output (tests, verifier) | either | the row's model at low; re-run failures at high | same | gemini-4-hydrogen-low / low; failed check gemini-4-hydrogen-high / high |
@@ -156,25 +156,25 @@ availability: validate the installed catalog on every host (`claude --help`,
 For a worker fix after a failed check or review, agy uses
 `gemini-4-hydrogen-high` / `high` regardless of the ordinary row. agy is not
 used for CoS itself. Its supported models are exactly the five IDs in this
-table; its default profile is not isolated.
+table; its default profile is not isolated. In a cell reading `X, else Y`, the ledger
+accepts only the first model the saved catalog lists (`quota.py agy-model`).
 
 Daily-admin work that needs the claude.ai mail or calendar connectors stays on
 `legacy` dispatch. `auto-v1` counts a required tool only as `mcp:<server>`
 declared in each candidate's own setup-managed config (the prepared Codex
 home's `config.toml`, `~/.claude.json` for Claude, or
 `~/.gemini/config/mcp_config.json` for agy). The selection records
-that the declaration was read, not that the server connects or is
-authenticated; connector names and a CLI on `PATH` never count.
+only that the declaration was read, not that the server connects; connector
+names and a CLI on `PATH` never count.
 
-Classify an implementation task top-down; the first row that fits wins, so the
-same task gets the same row every time:
+Classify an implementation task top-down; the first row that fits wins:
 
 1. **Exacting** if a defect that the task's own tests would not catch could
    (a) cross a trust boundary (authentication, authorization, secrets, sandbox
    or permission checks, handling of untrusted input), (b) corrupt state through
    concurrency (races, ordering, locks, atomicity, cancellation), or (c) make a
    gate, hook or script kill processes or delete or overwrite data that cannot be
-   restored. One yes is enough; exacting beats ambiguous.
+   restored. One yes is enough.
 2. **Ambiguous, multi-file or migration** if it is not exacting and any of these
    holds: the brief leaves a design decision open, the change touches more than
    one module or more than about three files, or it moves data, schema or
@@ -182,16 +182,16 @@ same task gets the same row every time:
 3. **Well specified** otherwise: the brief names the files and the checks that
    prove it, and no design decision is left.
 
-Record which test decided the row in the attempt's reason. When two readings are
-plausible, take the earlier row.
+Record the deciding test in the attempt's reason; of two plausible readings,
+take the earlier row.
 
-`gpt-6-astra` is the default for no row. Use it only on the owner's request, like
-fable below; name that request in the `--reason`.
+`gpt-6-astra` is the default for no row; use it only on the owner's request,
+named in the `--reason`.
 
 The Claude column names the 5.5 models by alias. Use fable only after a
 capability-sensitive task failed on opus / high, or on the owner's request; its
-usage-credit consent prompt can stall an unattended pane for up to 5 minutes,
-and the controller never answers that prompt.
+usage-credit consent prompt can stall an unattended pane for up to 5 minutes
+and the controller never answers it.
 
 ### Skills in briefs
 
@@ -220,12 +220,11 @@ description names the plan task's identifier.
   the plan against the owner's criteria (every criterion mapped, every gate
   tested, no step outside the approved scope) and records the check in the plan
   task's `check` record and the plan child's closing comment. Open questions go
-  to the owner through the question tool. A plan that fails the check goes back
-  to a plan-stage worker as a correction; the build does not start.
-- **Independent plan/design review (conditional).** Run an independent
-  plan/design review only for exacting, security-boundary, migration, or
-  multi-PR plans, at most once; routine single-PR plans skip it and rely on the
-  controller check alone.
+  to the owner through the question tool. A plan that fails goes back to a
+  plan-stage worker; the build does not start.
+- **Independent plan review (conditional).** Only for exacting,
+  security-boundary, migration, or multi-PR plans, at most once; routine
+  single-PR plans rely on the controller check alone.
 - **Build stage** (default agy `gemini-4-hydrogen-medium` / medium; Codex `gpt-6.1-terra` / medium). The brief carries the original
   acceptance criteria and the absolute path of the accepted plan. When a step is
   wrong or incomplete, the build worker stops and sends a `question:`
@@ -248,9 +247,6 @@ description names the plan task's identifier.
   gemini-4-neon-xhigh / xhigh` and `Implementation, ambiguous, multi-file or migration /
   agy; build stage gemini-4-hydrogen-medium / medium from plan <path>`. A fix at high or an
   escalation to exacting adds its trigger to the same quoted row.
-
-Compare cost per solved task when tuning. A bundled model catalog establishes
-support, not successful execution.
 
 Pass both values on every route. The flags below are today's launch; with a
 ready launch plan the plan argv carries them instead (see profiles.md, "Worker profiles and

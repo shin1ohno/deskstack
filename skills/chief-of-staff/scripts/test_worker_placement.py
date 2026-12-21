@@ -1,4 +1,4 @@
-from test_quota import legacy_new_args, skills_gate_off
+from test_quota import legacy_new_args, owned_native_copy, skills_gate_off
 """Observe allocation commands, native identities and the receiving topology."""
 import contextlib
 import copy
@@ -18,6 +18,7 @@ import uuid
 from unittest.mock import patch
 
 import tasks
+import procid
 
 REAL_HELPER_RESOLVER=tasks.placement._helper_resolver
 REAL_NATIVE=tasks.placement.native
@@ -32,18 +33,54 @@ def _owned_native():
 
     Native identity checks require an executable owned by the execution user; a
     CI interpreter is root-owned, so the interpreter itself cannot stand in.
+    The directory is resolved so a symlinked temp root (/var -> /private/var) does
+    not trip the O_NOFOLLOW path walks.
     """
     import atexit
     import shutil as _shutil
-    directory = Path(tempfile.mkdtemp(prefix='native-'))
+    directory = Path(tempfile.mkdtemp(prefix='native-')).resolve()
     target = directory / 'native-sleep'
-    _shutil.copy2(_shutil.which('sleep'), target)
-    target.chmod(0o700)
+    owned_native_copy(target)
     atexit.register(_shutil.rmtree, directory, True)
     return target.resolve()
 
 
 NATIVE = _owned_native()
+
+
+# What a read of a reaped process raises: ESRCH from /proc on Linux, procid.Gone on macOS.
+REAPED = 'Gone' if procid.darwin() else 'ProcessLookupError'
+# procid's per-process macOS reads that stand for /proc/<pid>/<leaf>.
+DARWIN_READERS = {'stat': ('_rusage', '_getsid', '_bsdinfo'), 'cmdline': ('_procargs',)}
+
+
+@contextlib.contextmanager
+def darwin_read_race(process, leaf, error=None):
+    """macOS proc_read_race: reap `process` (or raise `error`) at procid's first read of it."""
+    raced = []
+
+    def racing(original):
+        def read(pid, *args):
+            if pid != process.pid or raced:
+                return original(pid, *args)
+            if error is not None:
+                raced.append(type(error).__name__)
+                raise (procid.Denied('injected') if isinstance(error, PermissionError)
+                       else ValueError('injected: ' + str(error)))
+            process.kill()
+            process.wait()
+            try:
+                value = original(pid, *args)
+            except ValueError as caught:
+                raced.append(type(caught).__name__)
+                raise
+            raced.append('no-error')
+            return value
+        return read
+    with contextlib.ExitStack() as stack:
+        for name in DARWIN_READERS[leaf]:
+            stack.enter_context(patch.object(procid, name, racing(getattr(procid, name))))
+        yield raced
 
 
 @contextlib.contextmanager
@@ -52,8 +89,12 @@ def proc_read_race(process, leaf, error=None):
 
     The yielded list records what the first patched read saw: the kernel's own
     error type after a real reap (ESRCH -> ProcessLookupError), 'no-error', or
-    the injected error's type.
+    the injected error's type. On macOS the race is at procid's read instead.
     """
+    if procid.darwin():
+        with darwin_read_race(process, leaf, error) as raced:
+            yield raced
+        return
     target = Path('/proc') / str(process.pid) / leaf
     raced = []
     def racing(original, mode):
@@ -405,7 +446,7 @@ class PlacementTest(unittest.TestCase):
         import placement
         directory = self.root / 'synthetic-attribution-target'
         nonce = 'attest-' + os.urandom(12).hex()
-        parent_start = Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]
+        parent_start = procid.start_identity(os.getpid())
         def child(argument):
             process = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', argument],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -442,7 +483,7 @@ class PlacementTest(unittest.TestCase):
                 empty = placement.process_group_is_empty(child.pid, child.pid)
             except ValueError as error:
                 self.fail('an entry reaped between open and read was not skipped: ' + str(error))
-        self.assertEqual(raced, ['ProcessLookupError'])
+        self.assertEqual(raced, [REAPED])
         self.assertTrue(empty)
 
     def test_process_inventory_still_fails_closed_on_other_read_errors(self):
@@ -455,9 +496,68 @@ class PlacementTest(unittest.TestCase):
             self.assertEqual(raced, [type(error).__name__])
         self.assertIsNone(child.poll())
 
+    def darwin_snapshot_of(self, *pids):
+        """Limit procid's KERN_PROC_ALL snapshot to pids and this process's ancestors (its positive control)."""
+        snapshot = procid._snapshot
+
+        def read():
+            full = snapshot()
+            keep, pid = {os.getpid(), *pids}, full[os.getpid()].ppid
+            while pid > 1 and pid in full and pid not in keep:
+                keep.add(pid)
+                pid = full[pid].ppid
+            return {pid: entry for pid, entry in full.items() if pid in keep}
+        return patch.object(procid, '_snapshot', read)
+
+    def darwin_scan(self, worker, start):
+        import placement
+        return placement.attributed_process_scan('/no-such-fixture-directory', 'nonce-not-present', worker, start)
+
+    def darwin_attribution_scan_counts_a_reaped_process_as_vanished(self):
+        # macOS takes state and parent from the snapshot; its per-process reads are argv and the worker's start.
+        own = procid.start_identity(os.getpid())
+        child = self.inert_child()
+        with self.darwin_snapshot_of(child.pid):
+            before = self.darwin_scan(os.getpid(), own)
+            self.assertIn(child.pid, before['attributed_live_pids'])
+            with proc_read_race(child, 'cmdline') as raced:
+                result = self.darwin_scan(os.getpid(), own)
+        # KERN_PROCARGS2 of a reaped process gives EINVAL; the rusage recheck then finds it gone.
+        self.assertEqual(raced, ['ValueError'])
+        self.assertEqual(result['attributed_live_pids'], [])
+        self.assertEqual(result['counts'], dict(before['counts'], cmdline_readable=before['counts']['cmdline_readable'] - 1,
+                                                vanished=before['counts']['vanished'] + 1))
+        child = self.inert_child()
+        start = procid.start_identity(child.pid)
+        with self.darwin_snapshot_of(child.pid):
+            before = self.darwin_scan(child.pid, start)
+            with proc_read_race(child, 'stat') as raced:
+                result = self.darwin_scan(child.pid, start)
+        self.assertEqual(raced, ['Gone'])
+        self.assertEqual(result['counts'], dict(before['counts'], vanished=before['counts']['vanished'] + 1))
+
+    def darwin_attribution_scan_refuses_other_read_errors(self):
+        # A same-uid process macOS cannot read makes the inventory incomplete, where Linux counts it unreadable.
+        own = procid.start_identity(os.getpid())
+        child = self.inert_child()
+        start = procid.start_identity(child.pid)
+        with self.darwin_snapshot_of(child.pid):
+            with proc_read_race(child, 'cmdline', PermissionError(13, 'injected')) as raced:
+                with self.assertRaisesRegex(ValueError, 'process inventory incomplete'):
+                    self.darwin_scan(os.getpid(), own)
+            self.assertEqual(raced, ['PermissionError'])
+            with proc_read_race(child, 'stat', OSError(5, 'injected')) as raced:
+                with self.assertRaisesRegex(ValueError, 'injected'):
+                    self.darwin_scan(child.pid, start)
+            self.assertEqual(raced, ['OSError'])
+        self.assertIsNone(child.poll())
+
     def test_attribution_scan_counts_a_process_reaped_between_open_and_read_as_vanished(self):
         import placement
-        parent_start = Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]
+        if procid.darwin():
+            self.darwin_attribution_scan_counts_a_reaped_process_as_vanished()
+            return
+        parent_start = procid.start_identity(os.getpid())
         listdir = os.listdir
         def scan(child):
             only = [str(os.getpid()), str(child.pid)]
@@ -480,7 +580,10 @@ class PlacementTest(unittest.TestCase):
 
     def test_attribution_scan_keeps_other_read_errors_unreadable(self):
         import placement
-        parent_start = Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]
+        if procid.darwin():
+            self.darwin_attribution_scan_refuses_other_read_errors()
+            return
+        parent_start = procid.start_identity(os.getpid())
         listdir = os.listdir
         child = self.inert_child()
         only = [str(os.getpid()), str(child.pid)]
@@ -1038,7 +1141,7 @@ class PlacementTest(unittest.TestCase):
                         placement.verify_stopped_attempt(self.root, bound, bound['attempts'][-1])
                     except ValueError as error:
                         self.fail('a worker reaped between open and read was not treated as gone: ' + str(error))
-                self.assertEqual(raced, ['ProcessLookupError'])
+                self.assertEqual(raced, [REAPED])
             worker_process[0].terminate()
             worker_process[0].wait()
             tasks.run(tasks.parser().parse_args(['update', task, '--owner', self.owner, '--state', 'needs-user',
@@ -1956,6 +2059,77 @@ class PlacementTest(unittest.TestCase):
                     *attempt['launch_options']]
         patch.object(placement, 'native', self.hc_worker_native(world, dict(expected=expected, skew=[0]))).start()
         self.assertEqual(tasks.run(tasks.parser().parse_args(argv), self.root)['placement']['state'], 'ready')
+
+    def assert_released_before_intent(self, task):
+        import placement
+        group = next(iter(placement.read_registry(self.root)['groups'].values()))
+        self.assertEqual(group['members'], [])
+        saved = tasks.read_task(self.root, task)
+        attempt = saved['attempts'][-1]
+        self.assertEqual((attempt['placement']['state'], attempt['placement']['generation']), ('reserved', None))
+        self.assertTrue(placement.unstarted_reserved_placement(self.root, saved, attempt))
+
+    def test_hc_open_releases_the_member_on_an_attribute_error_before_the_start_intent(self):
+        # What a missing native symbol or clock constant raises (CLOCK_BOOTTIME on macOS).
+        world, task, argv = self.hc_open_interrupted_before_intent(
+            AttributeError("module 'time' has no attribute 'CLOCK_BOOTTIME'"))
+        self.assert_released_before_intent(task)
+
+    def test_hc_open_releases_the_member_on_a_struct_error_before_the_start_intent(self):
+        import struct
+        world, task, argv = self.hc_open_interrupted_before_intent(struct.error('unpack requires a buffer of 648 bytes'))
+        self.assert_released_before_intent(task)
+
+    def test_hc_open_releases_the_member_when_the_intent_clock_fails(self):
+        import placement
+        world = self.world('hc')
+        task = self.auto_claude_task(route='hc')
+        launch = tasks.run(tasks.parser().parse_args(['launch-command', task, '--owner', self.owner,
+                                                     '--prompt', 'fixture prompt']), self.root)
+        launch_file = self.root / task / 'launch.json'
+        launch_file.write_text(json.dumps(launch))
+        argv = ['worker-open', task, '--owner', self.owner, '--hc-session', 'fixture', '--launch-file', str(launch_file)]
+        # A procid failure leaves the clock as ValueError whatever ctypes or struct raised.
+        clock = (patch.object(procid, '_call', side_effect=AttributeError('dlsym(RTLD_DEFAULT, mach_absolute_time)'))
+                 if procid.darwin() else patch.object(procid.time, 'clock_gettime', side_effect=AttributeError('clock')))
+        with clock, self.assertRaisesRegex(ValueError, 'process identity read failed: AttributeError'):
+            tasks.run(tasks.parser().parse_args(argv), self.root)
+        self.assertFalse(self.worker_runs(world, task))
+        self.assert_released_before_intent(task)
+
+    def test_hc_start_under_another_hc_core_is_refused_before_its_start_order_is_read(self):
+        """A start the ledger bound to another hc core (another host: Linux CLOCK_BOOTTIME ticks, say)
+        fails the target check; its start order, whose tick unit belongs to that host, is never compared."""
+        import placement
+        context = self.hc_lease_expiry_open(expire=False)
+        task, world = context['task'], context['world']
+        saved = tasks.read_task(self.root, task)
+        attempt = saved['attempts'][-1]
+        self.assertTrue(placement.verify_started_attempt(self.root, saved, attempt))
+        world.core = 'linux-host-core'
+        with patch.object(placement, 'attest_live_process',
+                          side_effect=AssertionError('start order read before the target check')):
+            with self.assertRaisesRegex(ValueError, 'target'):
+                placement.verify_started_attempt(self.root, saved, attempt)
+
+    def test_every_hc_start_order_comparison_follows_a_target_check(self):
+        import ast
+        import inspect
+        import placement
+        tree = ast.parse(inspect.getsource(placement))
+        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        checked = 0
+        for name in ('verify_pending_hc_start', 'inspect_hc_unknown_start', 'recover_hc_start', 'verify_hc_started_attempt'):
+            nodes = list(ast.walk(functions[name]))
+            orders = [node.lineno for node in nodes if isinstance(node, ast.Compare)
+                      and any(isinstance(op, ast.LtE) for op in node.ops) and 'start_identity' in ast.unparse(node)]
+            targets = [node.lineno for node in nodes if (isinstance(node, ast.Compare) and 'backend.target' in ast.unparse(node))
+                       or (isinstance(node, ast.Call) and ast.unparse(node.func) == 'validate_binding')]
+            with self.subTest(function=name):
+                self.assertTrue(orders)
+                self.assertTrue(targets and min(targets) < min(orders))
+                checked += 1
+        self.assertEqual(checked, 4)
 
     def member_settle_args(self, task, evidence):
         import placement
@@ -2964,7 +3138,7 @@ class PlacementTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         skills_gate_off(self)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.home = self.root / 'home'
         self.home.mkdir(mode=0o700)
         self.managed = self.home / 'Projects'
