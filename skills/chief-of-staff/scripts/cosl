@@ -1,0 +1,708 @@
+#!/usr/bin/env python3
+"""cosl: worker facts through the cos-ledger work function (ledger design sections 9.4, 11.1, 12; step M8).
+
+Inert unless the worker's environment sets COS_LEDGER_MODE=work. COS_LEDGER_MODE=files (or unset) is the default
+and the rollback: inbox.py and the worker hooks then write only the task-directory files, as before M8. In work
+mode the files are still written first; each worker fact is then also queued and sent to the work function:
+
+  inbox.py post        -> post         MSG  (key: the inbox message file name; body: the message JSON)
+  inbox.py tasks       -> put_state    CHK  (body: the checklist JSON; seq: time_ns)
+  cos-worker-state.rb  -> put_state    HOOK (body: state-<n>.json) and hook_event (one events-<n>.jsonl line)
+  cos-worker-stop-notify.rb -> put_state DIG (digest-<n>.json) and publish_envelope (envelope-<n>.json)
+  agy-cos-hook.rb      -> through cos-worker-state.rb, as above
+
+The attempt outbox is <state>/worker/<task>.<n>/outbox/ (state: COS_LEDGER_STATE, default ~/.local/state/cos-ledger),
+one 0600 JSON file per request named <time_ns:020>-<pid:07>-<label>-<hex>.json, sent in name order under
+flock(outbox/.lock). It is separate from the controller's outbox because it is sent with other credentials:
+the attempt's own role session w.<task16>.<n> (aws_creds.AttemptCredentials over the file COS_LEDGER_CREDS
+names, default <state>/creds/<task>.<n>.json). The work function takes (task, attempt) from that session name,
+never from the body, so an entry naming another attempt is refused (403) and parked here.
+
+Queued requests are idempotent: MSG keys and envelope bodies are create-only, hook events have their own keys,
+and worker state is last-writer-wins by seq. A put_state entry superseded by a newer one of the same kind in the
+same outbox is dropped unsent. Entries the hooks queue carry no nonce; drain() adds the attempt's nonce from the
+task directory's task.json, else from <attempt dir>/nonce, and leaves the entry queued when neither is known.
+inbox.py and cosl put the brief's nonce into the entry they queue, and <attempt dir>/nonce records it only after
+the work function accepted a fact carrying it, so one post with a mistyped nonce is parked alone and never becomes
+the nonce of later hook facts.
+
+One drain at a time holds flock(outbox/.lock). A drain that finds it held leaves outbox/.rerun and tries once
+more; the holder clears the flag before it lists the outbox and, after releasing the lock, drains again while the
+flag is set, so an entry queued during a drain is never left waiting for the next hook event.
+
+Every level of <state>/worker/<task>.<n>/outbox (and parked/) must be a real directory of this user: a symlink is
+refused, never followed, as the Ruby hooks do, and the state directory must be absolute. Entries are opened with
+O_NOFOLLOW; an entry that is not a regular file or not a valid request is parked with its reason only, never its
+content.
+
+Failures queue, never fail the worker (design 12): the network, a throttled or failing function, missing or
+expired attempt credentials, a host offline. A 60 s breaker per attempt (<attempt dir>/breaker.json) stops
+repeated tries; `cosl drain` resets it. A request the service refuses for good (409, 422, 403 from the
+handler) is parked under outbox/parked/ with the reason. The hooks spawn `cosl drain` detached and never wait.
+
+Commands (the remote-worker CLI, D0:468): creds, brief, post, tasks, publish, observe, drain.
+Controller wiring: tasks.py worker-open --ledger-mode work issues the attempt's credential file through
+issue_credentials(), tasks.py's save deletes it through remove_credentials() once the attempt has ended (receive,
+accept, retry, cancel), and watch.py renews it through renew_credentials() while the attempt is live.
+Needs Python 3.10 or later (sigv4's PEP 604 annotations); an older interpreter exits 3 with one line before
+anything is imported. Standard library only; never prints a credential.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import sys
+import time
+import urllib.error
+import urllib.request
+import weakref
+
+MIN_PYTHON = (3, 10)
+if sys.version_info < MIN_PYTHON:   # sigv4.Credentials has `str | None` fields: older Pythons fail at import
+    _TOO_OLD = "cosl: refused: Python %d.%d or later is required; %s is %s" % (
+        *MIN_PYTHON, sys.executable, sys.version.split()[0])
+    if __name__ == "__main__":
+        sys.stderr.write(_TOO_OLD + "\n")
+        sys.exit(3)
+    raise ImportError(_TOO_OLD)
+
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))   # python3 -I does not add the script's dir
+
+import ledger_client as client  # noqa: E402
+import ledger_model as model  # noqa: E402
+
+MODE_ENV = "COS_LEDGER_MODE"
+CREDS_ENV = "COS_LEDGER_CREDS"
+MODES = ("files", "work")
+OUTBOX_CAP = 256 * 1024          # bytes queued per attempt (design 11.1: the events cap becomes an outbox cap)
+STATE_LABELS = {"chk": "CHK", "hook": "HOOK", "dig": "DIG"}
+LABELS = {"msg", "env", "he", *STATE_LABELS}
+NAME = re.compile(r"[0-9]{20}-[0-9]{7}-(msg|env|he|chk|hook|dig)-[0-9a-f]{8,32}\.json")
+OPS = {"msg": "post", "env": "publish_envelope", "he": "hook_event", "chk": "put_state", "hook": "put_state",
+       "dig": "put_state"}
+NEEDS_NONCE = {"post", "put_state", "publish_envelope"}
+NONCE = re.compile(r"[0-9a-f]{16}")
+TASK_ID = re.compile(r"[0-9a-f]{16}")
+WORK_ROLE = re.compile(r"arn:aws:iam::[0-9]{12}:role/cos-ledger-worker")
+INLINE_BUDGET = 2.0              # inbox.py and cosl post wait at most this long for the inline drain
+ENTRY_LIMIT = OUTBOX_CAP          # one entry is never larger than the whole outbox
+MAX_ROUNDS = 50                   # drain passes per call (a rerun flag re-raised forever cannot pin a drain)
+RENEW_MARGIN = 15 * 60            # watch.py renews a credential file this close to expiry (45 min into 1 h)
+
+
+class Refused(Exception):
+    pass
+
+
+def mode(environ=None):
+    """'work' only when COS_LEDGER_MODE is exactly work; anything else is the files default."""
+    value = (os.environ if environ is None else environ).get(MODE_ENV, "files")
+    return "work" if value == "work" else "files"
+
+
+def check_attempt(task_id, attempt):
+    if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
+        raise Refused("task ID must be 16 hex characters")
+    if type(attempt) is not int or not 1 <= attempt <= 999:
+        raise Refused("attempt must be an integer from 1 to 999")
+    return task_id, attempt
+
+
+def state_root(state=None):
+    """The ledger client state directory; refused unless absolute (a relative COS_LEDGER_STATE would put attempt
+    state under the worker's cwd, inside the checkout it works in)."""
+    root = Path(state if state is not None else client.state_dir())
+    if not root.is_absolute():
+        raise Refused("the ledger state directory must be an absolute path")
+    return root
+
+
+def attempt_dir(task_id, attempt, state=None):
+    check_attempt(task_id, attempt)
+    return state_root(state) / "worker" / f"{task_id}.{attempt}"
+
+
+def real_dir(path):
+    """Create path 0700 if missing; refuse it unless it is a real directory (not a symlink) of this user."""
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(path, 0o700)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise Refused(f"{path} is not a real directory of this user")
+    return Path(path)
+
+
+def creds_path(task_id, attempt, state=None, environ=None):
+    environ = os.environ if environ is None else environ
+    named = environ.get(CREDS_ENV)
+    if named:
+        return Path(named)
+    import aws_creds
+    return aws_creds.attempt_creds_path(state if state is not None else client.state_dir(), task_id, attempt)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# The attempt outbox
+
+class AttemptOutbox:
+    def __init__(self, task_id, attempt, state=None):
+        self.task_id, self.attempt = check_attempt(task_id, attempt)
+        self.root = attempt_dir(task_id, attempt, state)
+        self.dir = self.root / "outbox"
+        self.parked_dir = self.dir / "parked"
+        self.rerun_flag = self.dir / ".rerun"
+
+    def secure(self, *, parked=False):
+        """Create or check every level from the state directory down to the outbox (and parked/): each must be a
+        real directory of this user, as the Ruby hooks require. Raises Refused before anything is written."""
+        state = self.root.parent.parent
+        for path in (state, state / "worker", self.root, self.dir, *((self.parked_dir,) if parked else ())):
+            real_dir(path)
+        return self.dir
+
+    def names(self):
+        try:
+            return sorted(name for name in os.listdir(self.dir) if NAME.fullmatch(name))
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+
+    def parked(self):
+        try:
+            return sorted(name for name in os.listdir(self.parked_dir) if name.endswith(".json"))
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+
+    def _size(self, name):
+        try:
+            return (self.dir / name).lstat().st_size
+        except OSError:
+            return 0
+
+    def size(self):
+        return sum(self._size(name) for name in self.names())
+
+    def put(self, label, op, arguments):
+        """Queue one request; returns the file name, or None when the outbox is at OUTBOX_CAP (the files hold
+        the fact; the service misses it, and the status says so). A put_state entry replaces the queued ones of
+        its kind."""
+        if label not in LABELS or OPS[label] != op:
+            raise Refused(f"no outbox label {label} for {op}")
+        entry = {"v": 1, "function": "work", "op": op, "request_id": "m8-" + secrets.token_hex(12),
+                 "task_id": self.task_id, "attempt": self.attempt,
+                 "arguments": {"task_id": self.task_id, "attempt": self.attempt, **arguments}}
+        data = json.dumps(entry, ensure_ascii=False, sort_keys=True)
+        self.secure()
+        replaced = [name for name in self.names() if label in STATE_LABELS and NAME.fullmatch(name).group(1) == label]
+        kept = self.size() - sum(self._size(name) for name in replaced)
+        if kept + len(data.encode("utf-8")) > OUTBOX_CAP:
+            return None
+        for name in replaced:
+            self.remove(name)
+        name = f"{time.time_ns():020d}-{os.getpid():07d}-{label}-{secrets.token_hex(4)}.json"
+        client.write_private(self.dir / name, entry, sort_keys=True)
+        return name
+
+    def read(self, name):
+        """The entry, or None when it is gone, is not a regular file (a symlink is never followed), is larger
+        than ENTRY_LIMIT or is not JSON."""
+        try:
+            descriptor = os.open(self.dir / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            return None
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > ENTRY_LIMIT:
+                return None
+            with os.fdopen(descriptor, "rb") as stream:
+                descriptor = None
+                raw = stream.read()
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return None
+
+    def exists(self, name):
+        return os.path.lexists(self.dir / name)
+
+    def remove(self, name):
+        # A directory under an entry name stays (unlink: EISDIR on Linux, EPERM on macOS); it is parked again.
+        with contextlib.suppress(FileNotFoundError, IsADirectoryError, PermissionError):
+            (self.dir / name).unlink()
+
+    def park(self, name, entry, reason):
+        """Move a refused entry to parked/ with its reason. entry None (unreadable) parks the reason only: the
+        name may be a link to a file whose content must not be copied."""
+        self.secure(parked=True)
+        client.write_private(self.parked_dir / name, {**(entry or {}), "parked": reason})
+        self.remove(name)
+
+    @contextlib.contextmanager
+    def lock(self, blocking=False):
+        """flock on <outbox>/.lock (O_NOFOLLOW) after secure(); yields False when another drain holds it."""
+        import fcntl
+        self.secure()
+        descriptor = os.open(self.dir / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            except BlockingIOError:
+                yield False
+                return
+            yield True
+        finally:
+            os.close(descriptor)
+
+    def request_rerun(self):
+        """Ask the drain holding the lock to drain again after it releases it."""
+        with contextlib.suppress(FileExistsError):   # O_CREAT | O_EXCL never follows a link at the name
+            os.close(os.open(self.rerun_flag, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600))
+
+    def take_rerun(self):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.rerun_flag)
+
+    def rerun_requested(self):
+        return os.path.lexists(self.rerun_flag)
+
+    def write_nonce(self, nonce):
+        """Record a nonce the work function accepted, for entries queued without one (the hooks do not know it)."""
+        if not NONCE.fullmatch(nonce or ""):
+            raise Refused("nonce must be the 16 hex characters from the brief")
+        self.secure()
+        path = self.root / "nonce"
+        if client.read_json(path) != {"nonce": nonce}:
+            client.write_private(path, {"nonce": nonce})
+
+    def nonce(self, task_root=None):
+        """The attempt nonce: <COS_STATE_DIR>/<task>/task.json (the controller's record) when it names one, else
+        <attempt dir>/nonce (a nonce the service accepted, for a worker without the task directory); None when
+        unknown."""
+        root = task_root if task_root is not None else os.environ.get("COS_STATE_DIR") or \
+            os.path.expanduser("~/.local/state/chief-of-staff")
+        task = client.read_json(Path(root) / self.task_id / "task.json")
+        try:
+            value = task["attempts"][self.attempt - 1]["nonce"]
+        except (TypeError, KeyError, IndexError):
+            value = None
+        if isinstance(value, str) and NONCE.fullmatch(value):
+            return value
+        known = client.read_json(self.root / "nonce")
+        if isinstance(known, dict) and NONCE.fullmatch(str(known.get("nonce") or "")):
+            return known["nonce"]
+        return None
+
+
+# ---------------------------------------------------------------------------------------------------------
+# The work function
+
+def work_config(config, host=None):
+    """The client config, checked for the work function before any credential is read (design 4.4, 9.7)."""
+    if config.get("transport") == "inproc":
+        if not os.environ.get(client.CONFIG_ENV):
+            raise model.Unavailable("unconfigured", "the inproc transport is for tests (COS_LEDGER_CONFIG) only")
+        return config
+    client.remote_config(config, host)
+    region = config["region"]
+    url = (config.get("urls") or {}).get("work")
+    host_pattern = client.FUNCTION_URL_HOST.replace("{region}", re.escape(region))
+    import urllib.parse
+    parts = urllib.parse.urlsplit(url if isinstance(url, str) else "")
+    if (parts.scheme != "https" or parts.username or parts.password or parts.query or parts.fragment
+            or parts.path not in ("", "/") or not re.fullmatch(host_pattern, parts.hostname or "")):
+        raise model.Unavailable("unconfigured", "work URL is not an https Lambda function URL in the region")
+    if not WORK_ROLE.fullmatch(str((config.get("roles") or {}).get("worker") or "")):
+        raise model.Unavailable("unconfigured", "worker role is not cos-ledger-worker")
+    return config
+
+
+def open_work(config, credentials, *, opener=urllib.request.urlopen, host=None):
+    """RemoteLedger on the work function, signed with the attempt's credentials (aws_creds.AttemptCredentials)."""
+    work_config(config, host)
+    if config.get("transport") == "inproc":
+        return open_inproc_work(config, credentials)
+    return client.RemoteLedger(config, credentials, opener=opener)
+
+
+def open_inproc_work(config, credentials):
+    """remote-inproc for the work function (design 4.6), test-only like ledger_client.open_inproc. The request
+    is SigV4-signed with the attempt credential file's keys and verified here; the caller ARN handed to
+    lambda_handler is cos-ledger-worker/<the file's session name>, as IAM would derive it from the session."""
+    import io
+    import lambda_handler
+    import sigv4
+    from item_store import SqliteItemStore
+    store = SqliteItemStore(config["inproc_store"])
+    functions = {url: name for name, url in config["urls"].items()}
+    fail = Path(config["inproc_fail"]) if config.get("inproc_fail") else None
+
+    def opener(request, timeout=None):
+        if fail is not None and fail.exists():
+            word = (fail.read_text().split() or ["503"])[0]
+            if word == "refused":
+                raise urllib.error.URLError("connection refused (inproc_fail)")
+            raise urllib.error.HTTPError(request.full_url, int(word), "inproc_fail", {},
+                                         io.BytesIO(b'{"error": "unavailable", "kind": "network"}'))
+        record = client.read_json(credentials.path) or {}
+        keys = sigv4.Credentials(record.get("access_key"), record.get("secret_key"), record.get("session_token"))
+        headers = {name.lower(): value for name, value in request.header_items()}
+        moment = client.datetime_from_amz(headers["x-amz-date"])
+        resigned = sigv4.sign("POST", request.full_url, {"Content-Type": headers["content-type"]}, request.data,
+                              region=config["region"], service="lambda", credentials=keys, now=moment)
+        if resigned["Authorization"] != headers.get("authorization"):
+            raise urllib.error.HTTPError(request.full_url, 403, "signature", {}, io.BytesIO(b'{"Message": "Forbidden"}'))
+        caller = f"arn:aws:sts::{client.INPROC_ACCOUNT}:assumed-role/cos-ledger-worker/{record.get('session')}"
+        event = {"version": "2.0", "rawPath": "/", "body": request.data.decode("utf-8"), "isBase64Encoded": False,
+                 "requestContext": {"http": {"method": request.get_method()},
+                                    "authorizer": {"iam": {"userArn": caller, "accountId": client.INPROC_ACCOUNT}}}}
+        answer = lambda_handler.handle(event, role=functions[request.full_url], store=store,
+                                       log=lambda _line: None, account=client.INPROC_ACCOUNT)
+        if answer["statusCode"] != 200:
+            raise urllib.error.HTTPError(request.full_url, answer["statusCode"], "error", {},
+                                         io.BytesIO(answer["body"].encode("utf-8")))
+        return client._Reply(answer["body"].encode("utf-8"))
+
+    remote = client.RemoteLedger(config, credentials, opener=opener)
+    remote.store = store
+    weakref.finalize(remote, store.close)   # as in ledger_client.open_inproc
+    return remote
+
+
+def drain(box, remote, breaker, *, deadline=None, blocking=False, clock=time.monotonic, task_root=None):
+    """Send the attempt's queued requests in order. Returns a summary; never raises for a service failure.
+
+    stopped: None (empty), budget, busy (another drain holds the lock and was asked to rerun), breaker, or
+    unavailable:<kind>. A drain that finds the lock held raises the rerun flag and tries once more; the holder
+    drains again after releasing the lock while the flag is set (at most MAX_ROUNDS passes)."""
+    summary = {"sent": 0, "existing": 0, "parked": 0, "superseded": 0, "waiting_nonce": 0, "stopped": None}
+    state = {"nonce": None, "retried": False, "confirmed": False, "waited": 0}
+    for _ in range(MAX_ROUNDS):
+        with box.lock(blocking) as held:
+            if not held:
+                if state["retried"]:
+                    summary.update(stopped="busy", left=len(box.names()))
+                    return summary
+                box.request_rerun()   # the holder sees it after it releases the lock
+                state["retried"] = True
+                continue
+            box.take_rerun()           # before listing: every entry queued before the flag is in this listing
+            state.update(confirmed=False, waited=0)
+            _drain_pass(box, remote, breaker, summary, state, deadline, clock, task_root)
+            summary["waiting_nonce"] = state["waited"]
+            again = state["confirmed"] and state["waited"] > 0   # a nonce accepted after entries waited for one
+        if summary["stopped"] is not None or not (again or box.rerun_requested()):
+            break
+    summary["left"] = len(box.names())
+    return summary
+
+
+def _drain_pass(box, remote, breaker, summary, state, deadline, clock, task_root):
+    """One pass over the outbox listing, under the lock."""
+    names = box.names()
+    newest = {}
+    for name in names:
+        newest[NAME.fullmatch(name).group(1)] = name
+    for name in names:
+        label = NAME.fullmatch(name).group(1)
+        if deadline is not None and clock() >= deadline:
+            summary["stopped"] = "budget"
+            return
+        if not breaker.allows():
+            summary["stopped"] = "breaker"
+            return
+        entry = box.read(name)
+        if entry is None and not box.exists(name):
+            continue   # replaced by a newer state entry since the listing
+        if (not isinstance(entry, dict) or entry.get("function") != "work" or entry.get("op") != OPS[label]
+                or not isinstance(entry.get("arguments"), dict)):
+            box.park(name, None, "unreadable outbox entry")
+            summary["parked"] += 1
+            continue
+        if label in STATE_LABELS and newest[label] != name:
+            box.remove(name)
+            summary["superseded"] += 1
+            continue
+        arguments = dict(entry["arguments"])
+        carried = arguments.get("nonce")   # inbox.py and cosl put the brief's nonce in; the hooks never do
+        if entry["op"] in NEEDS_NONCE or entry["op"] == "hook_event":
+            if "nonce" not in arguments:
+                state["nonce"] = state["nonce"] or box.nonce(task_root)
+                if state["nonce"] is not None:
+                    arguments["nonce"] = state["nonce"]
+                elif entry["op"] in NEEDS_NONCE:
+                    state["waited"] += 1
+                    continue
+        try:
+            result = remote.call("work", entry["op"], deadline=deadline, **arguments)
+        except model.Unavailable as error:
+            breaker.trip(error.kind)
+            summary["stopped"] = "unavailable:" + error.kind
+            counter = "internal" if isinstance(error, client.InternalError) else \
+                "busy" if error.kind == "busy" else None
+            if counter:
+                entry[counter] = entry.get(counter, 0) + 1
+                if entry[counter] >= client.BUSY_PARK:
+                    box.park(name, entry, f"Unavailable: {counter} {entry[counter]} times")
+                    summary["parked"] += 1
+                else:
+                    client.write_private(box.dir / name, entry)
+            return
+        except (model.LedgerError, client.Forbidden) as error:
+            box.park(name, entry, f"{type(error).__name__}: {error}")
+            summary["parked"] += 1
+            continue
+        box.remove(name)
+        breaker.reset()
+        summary["sent"] += 1
+        summary["existing"] += bool(isinstance(result, dict) and result.get("existing"))
+        # The service accepted the fact: a nonce it carried may serve hook facts from now on (write_nonce
+        # refuses None, so a hook fact records nothing). A nonce known now lets waiting entries go in a new pass.
+        with contextlib.suppress(OSError, Refused):
+            box.write_nonce(carried)
+        state["nonce"] = box.nonce(task_root)
+        state["confirmed"] = state["nonce"] is not None
+
+
+def write_status(box, breaker, summary, credentials=None, now=time.time):
+    """<attempt dir>/status.json: queued, parked, breaker, last ok and error, credential expiry (no key)."""
+    path = box.root / "status.json"
+    previous = client.read_json(path, {}) or {}
+    status = {"task_id": box.task_id, "attempt": box.attempt, "updated_at": now(), "outbox": len(box.names()),
+              "outbox_bytes": box.size(), "parked": len(box.parked()),
+              "breaker_open_until": breaker.open_until() or None,
+              "creds_expires": credentials.expires() if credentials is not None else None,
+              "last_ok": previous.get("last_ok"), "last_error": previous.get("last_error"),
+              "last_summary": summary}
+    if summary.get("sent"):
+        status["last_ok"] = now()
+    if summary.get("stopped") and summary["stopped"] not in {"budget", "busy"}:
+        status["last_error"] = {"at": now(), "kind": summary["stopped"]}
+    client.write_private(path, status)
+    return status
+
+
+def drain_attempt(task_id, attempt, *, seconds=60.0, blocking=True, reset=False, state=None, config=None,
+                  remote_factory=None, clock=time.monotonic):
+    """Drain one attempt's outbox with its own credentials. Never raises for a service or config problem."""
+    import aws_creds
+    box = AttemptOutbox(task_id, attempt, state)
+    try:
+        box.secure()
+    except (Refused, OSError) as error:   # a symlinked or foreign level: write nothing, not even the status
+        return {"sent": 0, "stopped": "refused:" + " ".join(str(error).split()), "left": len(box.names())}
+    breaker = client.Breaker(box.root / "breaker.json")
+    credentials = aws_creds.AttemptCredentials(creds_path(task_id, attempt, state), task_id, attempt)
+    if reset:
+        breaker.reset()
+    if not box.names():
+        summary = {"sent": 0, "stopped": None, "left": 0}
+    else:
+        started = clock()
+        try:
+            config = client.read_config() if config is None else config
+            remote = remote_factory(config, credentials) if remote_factory else open_work(config, credentials)
+        except (client.ConfigError, model.Unavailable) as error:
+            kind = getattr(error, "kind", "unconfigured")
+            summary = {"sent": 0, "stopped": "unavailable:" + kind, "left": len(box.names())}
+        else:
+            try:
+                summary = drain(box, remote, breaker, deadline=started + seconds, blocking=blocking, clock=clock)
+            except Refused as error:   # a level turned unsafe while draining (parked/ a symlink)
+                summary = {"sent": 0, "stopped": "refused:" + " ".join(str(error).split()), "left": len(box.names())}
+    with contextlib.suppress(OSError):
+        write_status(box, breaker, summary, credentials)
+    return summary
+
+
+def queue_and_drain(task_id, attempt, label, op, arguments, *, nonce=None, budget=INLINE_BUDGET, state=None,
+                    environ=None):
+    """inbox.py's and cosl's path in work mode: queue (with the caller's nonce in the entry), drain within budget.
+    The nonce is recorded for hook facts only once the work function accepts a fact carrying it. Never raises."""
+    try:
+        box = AttemptOutbox(task_id, attempt, state)
+        if nonce is not None:
+            if not NONCE.fullmatch(nonce):
+                raise Refused("nonce must be the 16 hex characters from the brief")
+            arguments = {**arguments, "nonce": nonce}
+        queued = box.put(label, op, arguments)
+        summary = drain_attempt(task_id, attempt, seconds=budget, blocking=False, state=state)
+        return {"queued": queued is not None, **summary}
+    except Exception as error:   # noqa: BLE001 - the files are written; the service copy must not fail the worker
+        return {"queued": False, "stopped": "error:" + type(error).__name__}
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Attempt credentials for the controller (tasks.py worker-open, receive, retry; watch.py)
+
+def issue_credentials(task_id, attempt, *, config=None, state=None, issue=None, timeout=None):
+    """Assume cos-ledger-worker as w.<task>.<n> and write the attempt's 0600 credential file (design 9.4 steps 2
+    and 3). The config is checked for the work function first, so a work boundary or a host without the worker
+    role is refused before any AWS call. Returns (path, expires). Raises Refused, ConfigError, Unavailable or
+    aws_creds.CredentialError; nothing secret is returned."""
+    import aws_creds
+    config = client.read_config() if config is None else config
+    work_config(config)
+    issue = issue or aws_creds.issue_attempt_credentials
+    return issue(config, task_id, attempt, state=state_root(state), timeout=timeout)
+
+
+def remove_credentials(task_id, attempt, *, state=None):
+    """Delete the attempt's credential file (design 9.4 step 7). True when a file was removed."""
+    import aws_creds
+    return aws_creds.remove_attempt_credentials(state_root(state), task_id, attempt)
+
+
+def renew_credentials(task_id, attempt, *, state=None, config=None, issue=None, now=time.time,
+                      margin=RENEW_MARGIN, timeout=None):
+    """watch.py's renewal (design 9.4 step 5): reissue the file when it expires within margin. Only an attempt
+    that has a credential file (opted into work mode at worker-open) is renewed; a removed file stays removed.
+    Returns "absent", "fresh" or the new expiry."""
+    import aws_creds
+    path = aws_creds.attempt_creds_path(state_root(state), task_id, attempt)
+    if not os.path.lexists(path):
+        return "absent"
+    expires = aws_creds.AttemptCredentials(path, task_id, attempt).expires()
+    if expires is not None and expires - margin > now():
+        return "fresh"
+    _, renewed = issue_credentials(task_id, attempt, config=config, state=state, issue=issue, timeout=timeout)
+    return renewed
+
+
+# ---------------------------------------------------------------------------------------------------------
+# CLI
+
+def _inbox():
+    import importlib.util
+    path = Path(os.path.realpath(__file__)).with_name("inbox.py")
+    spec = importlib.util.spec_from_file_location("cos_inbox_for_cosl", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _identity(cli):
+    cli.add_argument("--task-id", required=True)
+    cli.add_argument("--attempt", required=True, type=int)
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="cosl", description=__doc__.splitlines()[0])
+    sub = cli.add_subparsers(dest="command", required=True)
+    creds = sub.add_parser("creds", help="assume w.<task>.<n> from this host's base credential; write the 0600 file")
+    _identity(creds)
+    creds.add_argument("--remove", action="store_true", help="delete the attempt's credential file (receive, retry)")
+    brief = sub.add_parser("brief", help="print the attempt's brief (the task directory's brief-<n>.md)")
+    _identity(brief)
+    brief.add_argument("--task-dir", help="task directory holding brief-<n>.md (default COS_STATE_DIR/<task>)")
+    post = sub.add_parser("post", help="queue and send one inbox message (no task directory needed)")
+    _identity(post)
+    post.add_argument("--nonce", required=True)
+    post.add_argument("--kind", required=True)
+    post.add_argument("--text", required=True)
+    post.add_argument("--on")
+    post.add_argument("--step")
+    tasks = sub.add_parser("tasks", help="queue and send the task checklist")
+    _identity(tasks)
+    tasks.add_argument("--nonce", required=True)
+    tasks.add_argument("--items", required=True, help="JSON list, or - for stdin")
+    publish = sub.add_parser("publish", help="queue and send the envelope (create-only)")
+    _identity(publish)
+    publish.add_argument("--nonce", required=True)
+    publish.add_argument("--envelope", required=True, help="the envelope JSON file")
+    observe = sub.add_parser("observe", help="print the attempt's outbox, parked entries, breaker and expiry")
+    _identity(observe)
+    drain_cli = sub.add_parser("drain", help="send the attempt's queued facts (resets its breaker)")
+    _identity(drain_cli)
+    drain_cli.add_argument("--seconds", type=float, default=60.0)
+    drain_cli.add_argument("--quiet", action="store_true", help="the hooks' detached run: respect the breaker")
+    return cli
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        check_attempt(args.task_id, args.attempt)
+        if args.command == "observe":
+            import aws_creds
+            box = AttemptOutbox(args.task_id, args.attempt)
+            breaker = client.Breaker(box.root / "breaker.json")
+            credentials = aws_creds.AttemptCredentials(creds_path(args.task_id, args.attempt), args.task_id,
+                                                       args.attempt)
+            print(json.dumps({"mode": mode(), "outbox": box.names(), "parked": {
+                name: (client.read_json(box.parked_dir / name) or {}).get("parked") for name in box.parked()},
+                "breaker_open_until": breaker.open_until() or None, "creds_expires": credentials.expires(),
+                "status": client.read_json(box.root / "status.json")}, ensure_ascii=False, sort_keys=True))
+            return 0
+        if args.command == "drain":
+            summary = drain_attempt(args.task_id, args.attempt, seconds=args.seconds, reset=not args.quiet,
+                                    blocking=not args.quiet)
+            print(json.dumps(summary, sort_keys=True))
+            return 0 if summary.get("left", 0) == 0 else 2
+        if args.command == "brief":
+            root = args.task_dir or os.path.join(os.environ.get("COS_STATE_DIR") or
+                                                 os.path.expanduser("~/.local/state/chief-of-staff"), args.task_id)
+            path = Path(root) / f"brief-{args.attempt}.md"
+            if not path.is_file():
+                raise Refused(f"{path} is not here; a remote worker gets its brief from the controller's dispatch "
+                              "until briefs become blobs (M10): the worker role has no read function")
+            sys.stdout.write(path.read_text(encoding="utf-8"))
+            return 0
+        if args.command == "creds" and args.remove:
+            print(json.dumps({"removed": remove_credentials(args.task_id, args.attempt)}))
+            return 0
+        if args.command == "creds":
+            path, expires = issue_credentials(args.task_id, args.attempt)
+            print(json.dumps({"creds": str(path), "expires": expires,
+                              "export": f"COS_LEDGER_CREDS={path} COS_LEDGER_MODE=work"}))
+            return 0
+        if mode() != "work":
+            raise Refused("COS_LEDGER_MODE is not work; in files mode use inbox.py, which writes the task directory")
+        inbox = _inbox()
+        if args.command == "post":
+            namespace = argparse.Namespace(task_id=args.task_id, attempt=str(args.attempt), nonce=args.nonce,
+                                           kind=args.kind, text=args.text, on=args.on, step=args.step)
+            if args.kind not in inbox.KINDS:
+                raise Refused("kind must be one of " + ", ".join(inbox.KINDS))
+            body = inbox.message(namespace)
+            key = f"{args.attempt}-{time.time_ns()}-{secrets.token_hex(8)}"
+            result = queue_and_drain(args.task_id, args.attempt, "msg", "post",
+                                     {"kind": "MSG", "key": key, "body": json.dumps(body, ensure_ascii=False,
+                                                                                    sort_keys=True)},
+                                     nonce=args.nonce)
+        elif args.command == "tasks":
+            raw = sys.stdin.read(inbox.CHECKLIST_INPUT_LIMIT + 1) if args.items == "-" else args.items
+            inbox.identity(argparse.Namespace(task_id=args.task_id, attempt=str(args.attempt), nonce=args.nonce))
+            items = inbox.checklist_items(raw)
+            body = {"task_id": args.task_id, "attempt": args.attempt, "nonce": args.nonce,
+                    "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "items": items}
+            result = queue_and_drain(args.task_id, args.attempt, "chk", "put_state",
+                                     {"kind": "CHK", "seq": time.time_ns(),
+                                      "body": json.dumps(body, ensure_ascii=False, sort_keys=True)},
+                                     nonce=args.nonce)
+        else:
+            text = Path(args.envelope).read_text(encoding="utf-8")
+            if len(text.encode("utf-8")) > model.ENVELOPE_LIMIT:
+                raise Refused(f"envelope exceeds {model.ENVELOPE_LIMIT} bytes")
+            json.loads(text)
+            result = queue_and_drain(args.task_id, args.attempt, "env", "publish_envelope", {"body": text},
+                                     nonce=args.nonce)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result.get("queued") else 1
+    except Exception as error:   # noqa: BLE001 - one line, the class and message; never a credential
+        refused = getattr(sys.modules.get("cos_inbox_for_cosl"), "Refused", Refused)
+        if not isinstance(error, (Refused, refused, ValueError, OSError, model.LedgerError, client.ConfigError)) \
+                and type(error).__name__ != "CredentialError":
+            raise
+        print("cosl: refused: " + " ".join(str(error).split()), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
