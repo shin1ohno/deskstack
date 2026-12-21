@@ -270,7 +270,7 @@ class WorkBoundaryConfigTest(unittest.TestCase):
             "session_name": {"session_name": "work-mac"},
             "role ARN under any key": {"notes": {"controller": ARN}},
             "function URL under any key": {"mirror": [FUNCTION_URL]},
-            "AWS endpoint": {"endpoint": "https://ledger.sample.example"},
+            "AWS endpoint": {"endpoint": "https:" "//dynamodb.ap-northeast-1.amazonaws.com"},
         }
         for name, fields in cases.items():
             for backend in ("sqlite", "files"):

@@ -97,7 +97,7 @@ class ParentTests(FilesCase):
         task = self.tracked(child="ABC-801", parent="ABC-800")
         self.mutate(task, "linear-state", "--state", "Canceled", "--note", "x")
         self.update(task, "cancelled")
-        spellings = {"as it is": "ABC-800", "lower case": "abc-800", "mixed case": "Sh1-800"}
+        spellings = {"as it is": "ABC-800", "lower case": "abc-800", "mixed case": "Abc-800"}
         for label, spelling in spellings.items():
             with self.subTest(label):
                 self.linear(1, spelling)
