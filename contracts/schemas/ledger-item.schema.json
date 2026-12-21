@@ -1,14 +1,18 @@
 {
   "$id": "deskstack/ledger-item.schema.json",
-  "title": "Secretary ledger event (DESKSTACK_HOME/ledger.jsonl, append-only; current state = fold by item_id)",
+  "title": "Secretary ledger row (DESKSTACK_HOME/ledger.jsonl, append-only; current state = fold by item_id)",
+  "description": "Version 1 rows (v 1, op open|update|close, no record or seq; the seen mark is an update with only next_action none after a close) stay readable. lib/deskstack/ledger.py writes version 2 rows: one unified-ledger item event (skills/chief-of-staff/scripts/ledger_model.py) written flat, with record item, op open|update|close|seen for the event types item-open|item-update|item-close|item-seen, seq the item's event number, and the event's fields at the top level.",
   "type": "object",
   "required": ["v", "at", "op", "item_id"],
   "additionalProperties": false,
+  "x-discriminator": {"property": "record", "mapping": {"item": "#/$defs/v2"}},
   "properties": {
-    "v": {"const": 1},
+    "v": {"enum": [1, 2]},
+    "record": {"const": "item", "description": "Version 2 only."},
     "at": {"type": "string", "format": "date-time"},
-    "op": {"enum": ["open", "update", "close"]},
+    "op": {"enum": ["open", "update", "close", "seen"], "description": "seen is version 2 only."},
     "item_id": {"type": "string", "pattern": "^it-[0-9]{8}-[0-9a-f]{4}$"},
+    "seq": {"type": "integer", "minimum": 1, "description": "Version 2 only: the item's event number, 1 for its open."},
     "kind": {"enum": ["commitment", "awaiting_reply", "decision_pending", "tracking", "light_worker", "draft_pending", "reply_needed"],
       "description": "Required when op is open; immutable afterwards."},
     "title": {"type": "string", "maxLength": 120, "description": "Subject and classification only. Never a message body or a person's private circumstances (G3)."},
@@ -28,9 +32,11 @@
       "text": {"type": "string", "maxLength": 200},
       "state": {"enum": ["todo", "doing", "done", "failed"]}}}},
     "close_reason": {"enum": ["completed", "reply_received", "released", "decided", "expired", "superseded"]},
-    "result_link": {"type": "string", "maxLength": 300}
+    "result_link": {"type": "string", "maxLength": 300},
+    "task_id": {"type": "string", "pattern": "^[a-f0-9]{16}$", "description": "The Chief of Staff task an item handed its work to (plan section 4.2)."}
   },
   "$defs": {
+    "v2": {"required": ["record", "seq"], "properties": {"v": {"const": 2}}},
     "option": {"type": "object", "required": ["key", "label", "cost"], "additionalProperties": false, "properties": {
       "key": {"enum": ["A", "B", "C", "keep"]},
       "label": {"type": "string", "maxLength": 120},
