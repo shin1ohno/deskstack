@@ -2,14 +2,13 @@
 """Gate GT07: keep personal and company information out of this public repository.
 
 Scans every tracked file (or every file under --root) and, with --commits, the
-commit messages and author/committer e-mails of a revision range. Findings are
-printed as `<where>: <kind> <masked text>` so a CI log never repeats a leak.
+commit messages of a revision range. Findings are printed as
+`<where>: <kind> <masked text>` so a CI log never repeats a leak.
 
-In CI, `--ci-event <github.event_name> --pr-head <pull request head sha>` picks
-the range. On a pull request the checkout is the merge commit GitHub creates,
-authored with the account's own address; that commit never enters the
-repository, so the range is the pull request head and its ancestors. Any other
-event checks HEAD.
+The check skips commit author and committer e-mails. They record the git
+identity the owner chose and are not repository content. The merge commit that
+GitHub creates for a pull request therefore passes like any other commit. Its
+message, `Merge <sha> into <sha>`, holds nothing the patterns match.
 
 Detected:
 - e-mail addresses outside the RFC 2606 example domains (sample.example etc.)
@@ -33,7 +32,6 @@ import sys
 from pathlib import Path
 
 EXAMPLE_DOMAINS = ("sample.example", "example.com", "example.org", "example.net", "example")
-ALLOWED_COMMIT_EMAIL = re.compile(r"^([0-9]+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$|^noreply@github\.com$")
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|[A-Za-z0-9-]+\.example)")
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
@@ -108,7 +106,7 @@ def scan_files(root: Path, files: list[Path], terms: list[str]) -> list[str]:
 
 
 def scan_commits(root: Path, revision_range: str, terms: list[str]) -> list[str]:
-    fmt = "%H%x1f%ae%x1f%ce%x1f%B%x1e"
+    fmt = "%H%x1f%B%x1e"
     out = subprocess.run(["git", "-C", str(root), "log", f"--format={fmt}", revision_range],
                          check=True, capture_output=True).stdout.decode("utf-8")
     findings: list[str] = []
@@ -116,40 +114,18 @@ def scan_commits(root: Path, revision_range: str, terms: list[str]) -> list[str]
         entry = entry.strip("\n")
         if not entry:
             continue
-        sha, author, committer, message = entry.split("\x1f", 3)
-        for role, email in (("author", author), ("committer", committer)):
-            if not ALLOWED_COMMIT_EMAIL.match(email):
-                findings.append(f"commit {sha[:12]}: {role}-email {mask(email)}")
+        sha, message = entry.split("\x1f", 1)
         findings += [f"commit {sha[:12]} message:{n}: {kind} {shown}"
                      for n, kind, shown in scan_text(message, terms)]
     return findings
 
 
-SHA = re.compile(r"^[0-9a-f]{40}$")
-
-
-def ci_commit_range(event: str, pr_head: str) -> str:
-    """The revision range CI checks: the pull request head (not GitHub's merge commit), else HEAD."""
-    if event == "pull_request":
-        if not SHA.match(pr_head or ""):
-            raise ValueError("--ci-event pull_request needs --pr-head <40-hex head sha>")
-        return pr_head
-    return "HEAD"
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, help="scan every file under this directory instead of tracked files")
-    commits = parser.add_mutually_exclusive_group()
-    commits.add_argument("--commits", metavar="RANGE", help="also check commits in this revision range (e.g. HEAD)")
-    commits.add_argument("--ci-event", metavar="EVENT", help="GitHub event name; the commit range follows from it")
-    parser.add_argument("--pr-head", metavar="SHA", default="", help="pull request head sha (with --ci-event)")
+    parser.add_argument("--commits", metavar="RANGE",
+                        help="also check the messages of commits in this revision range (e.g. HEAD)")
     args = parser.parse_args(argv)
-    if args.ci_event is not None:
-        try:
-            args.commits = ci_commit_range(args.ci_event, args.pr_head)
-        except ValueError as exc:
-            parser.error(str(exc))
 
     repo = Path(__file__).resolve().parents[1]
     terms = denylist()

@@ -24,13 +24,11 @@ jobs:
         run: python3 -m unittest discover -s tests -t . -v
       - name: contracts check
         run: bin/deskstack contracts check
-      - name: privacy check (files and commits)
-        # On a pull request, check the head commit and its ancestors, not the
-        # merge commit GitHub creates (its author is the account's own address).
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 tools/check_privacy.py --ci-event "$EVENT_NAME" --pr-head "$PR_HEAD_SHA"
+      - name: privacy check (files and commit messages)
+        # The same command on push and pull_request. On a pull request HEAD is
+        # the merge commit GitHub creates; its message holds only two shas, and
+        # commit e-mails are not checked, so it passes like any other commit.
+        run: python3 tools/check_privacy.py --commits HEAD
       - name: ownership check
         env:
           EVENT_NAME: ${{ github.event_name }}

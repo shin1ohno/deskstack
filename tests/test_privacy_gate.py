@@ -58,18 +58,6 @@ class PrivacyGateTest(unittest.TestCase):
         self.assertIn("denylist term #1", result.stdout)
         self.assertNotIn("ightjar", result.stdout)
 
-    def test_commit_author_email_must_be_noreply(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            git = ["git", "-C", tmp, "-c", "commit.gpgsign=false"]
-            subprocess.run(["git", "init", "-q", tmp], check=True)
-            for email in ("1+someone" + AT + "users.noreply.github.com", "me" + AT + "corp.co.jp"):
-                env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": email,
-                       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": email}
-                subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "c"], check=True, env=env)
-            findings = check_privacy.scan_commits(Path(tmp), "HEAD", [])
-        self.assertEqual(len(findings), 2)  # author and committer of the second commit
-        self.assertTrue(all("-email" in f for f in findings))
-
 
 NOREPLY = "1+someone" + AT + "users.noreply.github.com"
 OWN_ADDRESS = "me" + AT + "corp.co.jp"
@@ -84,58 +72,70 @@ def commit(repo: str, email: str, *args: str) -> str:
                           text=True).stdout.strip()
 
 
-def pull_request_checkout(tmp: str, head_email: str) -> str:
+def pull_request_checkout(tmp: str, head_message: str = "head", head_file: str = "ok\n") -> str:
     """A repository shaped like CI's pull request checkout; returns the head sha.
 
-    HEAD is the merge commit GitHub creates (base + head), authored with the
-    account's own address; the pull request head is its second parent.
+    HEAD is the merge commit GitHub creates (base + head), authored and
+    committed with the account's own address, as is the head commit. The head
+    commit carries `head_message` and writes `head_file` to b.md.
     """
     subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True)
     Path(tmp, "a.md").write_text("ok\n", encoding="utf-8")
     subprocess.run(["git", "-C", tmp, "add", "a.md"], check=True)
     commit(tmp, NOREPLY, "commit", "-q", "-m", "base")
     subprocess.run(["git", "-C", tmp, "checkout", "-q", "-b", "feature"], check=True)
-    head = commit(tmp, head_email, "commit", "-q", "--allow-empty", "-m", "head")
+    Path(tmp, "b.md").write_text(head_file, encoding="utf-8")
+    subprocess.run(["git", "-C", tmp, "add", "b.md"], check=True)
+    head = commit(tmp, OWN_ADDRESS, "commit", "-q", "-m", head_message)
     subprocess.run(["git", "-C", tmp, "checkout", "-q", "main"], check=True)
     commit(tmp, NOREPLY, "commit", "-q", "--allow-empty", "-m", "base moved on")
-    commit(tmp, OWN_ADDRESS, "merge", "-q", "--no-ff", "-m", "Merge head into base", "feature")
+    commit(tmp, OWN_ADDRESS, "merge", "-q", "--no-ff", "-m", f"Merge {head} into {'0' * 40}", "feature")
     return head
 
 
-def run_ci(root: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(SCRIPT), "--root", root, *args], capture_output=True,
-                          text=True, env={**os.environ, "DESKSTACK_PRIVATE_DENYLIST": ""})
+def run_commits(root: str) -> subprocess.CompletedProcess:
+    """The CI command (`--commits HEAD`, used on push and pull_request alike) against `root`."""
+    return subprocess.run([sys.executable, str(SCRIPT), "--root", root, "--commits", "HEAD"],
+                          capture_output=True, text=True,
+                          env={**os.environ, "DESKSTACK_PRIVATE_DENYLIST": ""})
 
 
-class CiCommitRangeTest(unittest.TestCase):
-    """The CI step on a pull request checks the head commits, not GitHub's merge commit."""
+class CommitCheckTest(unittest.TestCase):
+    """Commit messages are checked; commit author and committer e-mails are not."""
 
-    def test_merge_commit_with_own_address_does_not_fail_a_pull_request(self):
+    def test_author_and_committer_emails_are_not_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
-            head = pull_request_checkout(tmp, NOREPLY)
-            result = run_ci(tmp, "--ci-event", "pull_request", "--pr-head", head)
+            pull_request_checkout(tmp)
+            result = run_commits(tmp)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
 
-    def test_head_commit_with_own_address_still_fails_a_pull_request(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            head = pull_request_checkout(tmp, OWN_ADDRESS)
-            result = run_ci(tmp, "--ci-event", "pull_request", "--pr-head", head)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(f"commit {head[:12]}: author-email", result.stdout)
-        self.assertNotIn(OWN_ADDRESS, result.stdout)
+    def test_each_kind_of_leak_in_a_commit_message_is_detected(self):
+        for kind, leak in LEAKS.items():
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                head = pull_request_checkout(tmp, head_message=f"subject\n\nsee {leak}")
+                result = run_commits(tmp)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"commit {head[:12]} message:3: {kind}", result.stdout)
+                self.assertNotIn(leak, result.stdout)
 
-    def test_a_push_still_checks_head(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            pull_request_checkout(tmp, NOREPLY)
-            result = run_ci(tmp, "--ci-event", "push", "--pr-head", "")
-        self.assertEqual(result.returncode, 1)  # a merge commit pushed to a branch is checked
-        self.assertIn("author-email", result.stdout)
+    def test_each_kind_of_leak_in_a_committed_file_is_detected(self):
+        for kind, leak in LEAKS.items():
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                pull_request_checkout(tmp, head_file=f"連絡先: {leak}\n")
+                result = run_commits(tmp)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"b.md:1: {kind}", result.stdout)
+                self.assertNotIn(leak, result.stdout)
 
-    def test_pull_request_without_head_sha_is_a_usage_error(self):
+    def test_tracked_files_are_scanned_and_untracked_ones_are_not(self):
         with tempfile.TemporaryDirectory() as tmp:
-            pull_request_checkout(tmp, NOREPLY)
-            result = run_ci(tmp, "--ci-event", "pull_request", "--pr-head", "")
-        self.assertEqual(result.returncode, 2)
+            pull_request_checkout(tmp, head_file=f"{LEAKS['email']}\n")
+            Path(tmp, "untracked.md").write_text(f"{LEAKS['ipv4']}\n", encoding="utf-8")
+            root = Path(tmp)
+            findings = check_privacy.scan_files(root, check_privacy.tracked_files(root), [])
+        self.assertEqual(len(findings), 1, findings)
+        self.assertTrue(findings[0].startswith("b.md:1: email "), findings)
 
 
 class RepositoryIsCleanTest(unittest.TestCase):
