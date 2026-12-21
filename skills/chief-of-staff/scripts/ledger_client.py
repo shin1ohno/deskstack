@@ -1263,7 +1263,9 @@ def service_identity(config):
 
 
 def ledger_root(config):
-    return Path(config.get("ledger_root") or "~/.local/state/chief-of-staff").expanduser().resolve()
+    """The ledger root config names (ledger_store.ledger_root_of: its "ledger_root", else the default place)."""
+    import ledger_store
+    return ledger_store.ledger_root_of(config)
 
 
 def task_ids(root):

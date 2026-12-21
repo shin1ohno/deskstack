@@ -44,7 +44,6 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_REFERENCE = HERE.parent / "references" / "skills.md"
 DEFAULT_PSTACK_ROOT = "~/.agents/pstack"
 DEFAULT_SITE_REFERENCE = "~/.config/deskstack/skills-site.md"
-DEFAULT_STATE = "~/.local/state/chief-of-staff"
 CLASSES = ("playbook", "situational", "owner", "never")
 TIMINGS = ("playbook", "start", "step", "auto")
 AUTO_EVENTS = ("before-done",)
@@ -685,6 +684,14 @@ def gate_waivers(task_dir, since=None):
             for w in (attempt.get("skills_gate") or {}).get("waivers") or []]
 
 
+def ledger_root():
+    """The ledger root tasks.py uses ($COS_STATE_DIR, the client config's ledger_root, then the default place)."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import ledger_store
+    return str(ledger_store.default_root())
+
+
 def stats(state_dir, ov, since=None):
     """Per skill and event: named, used, skipped by reason, unnamed-fired; missing situations; and what
     stayed outside the routing: briefs without a Skills: line or a report, and gate waivers."""
@@ -785,7 +792,7 @@ def main(argv=None):
         cmds["line"].add_argument(opt)
     cmds["check"].add_argument("--brief", required=True)
     cmds["stats"].add_argument("--since")
-    cmds["stats"].add_argument("--state-dir", default=DEFAULT_STATE)
+    cmds["stats"].add_argument("--state-dir", help="the ledger root (default: tasks.py's, ledger_store.default_root)")
     for each in cmds.values():
         each.add_argument("--pstack-root", default=DEFAULT_PSTACK_ROOT)
         each.add_argument("--home", default="~")
@@ -842,7 +849,8 @@ def main(argv=None):
         if args.since:
             from datetime import datetime
             since = datetime.strptime(args.since, "%Y-%m-%d").timestamp()
-        print(json.dumps(stats(os.path.expanduser(args.state_dir), ov, since), indent=1, sort_keys=True))
+        state_dir = os.path.expanduser(args.state_dir or ledger_root())
+        print(json.dumps(stats(state_dir, ov, since), indent=1, sort_keys=True))
         return 0
     except Refusal as exc:
         print("skill_triggers: %s" % exc, file=sys.stderr)

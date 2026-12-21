@@ -792,8 +792,7 @@ module Board
     config = JSON.parse(File.read(path, 1 << 20))
     return nil unless config.is_a?(Hash)
 
-    named = File.realpath(File.expand_path(config["ledger_root"] || LedgerStore::DEFAULT_ROOT))
-    named == File.realpath(root) ? config : nil
+    File.realpath(LedgerStore.ledger_root_of(config)) == File.realpath(root) ? config : nil
   rescue StandardError
     nil
   end
@@ -1910,7 +1909,8 @@ module Board
       o.on("--port N", Integer, "TCP port (default #{DEFAULT_PORT}; 0 picks a free one)") { |v| options[:port] = v }
       o.on("--bind ADDR", "Loopback address to listen on (default 127.0.0.1; also any 127.x.x.x or ::1)") { |v| options[:bind] = v }
       o.on("--[no-]gh", "Look up pull request state with gh (default on)") { |v| options[:gh] = v }
-      o.on("--state-dir DIR", "Ledger root (default $COS_STATE_DIR, then ~/.local/state/chief-of-staff)") { |v| options[:state_dir] = v }
+      o.on("--state-dir DIR", "Ledger root (default $COS_STATE_DIR, then the client config's ledger_root, then " \
+                             "~/.local/state/deskstack/ledger or ~/.local/state/chief-of-staff, whichever is there)") { |v| options[:state_dir] = v }
       o.on("--snapshot OUT", "Write one self-contained HTML page to OUT and exit") { |v| options[:snapshot] = v }
       o.on("--dump-json", "Print the board JSON and exit") { options[:dump] = true }
     end
@@ -1929,7 +1929,12 @@ module Board
       warn "board.rb: --port must be 0 to 65535"
       exit 2
     end
-    root = LedgerStore.default_root(options[:state_dir])
+    begin
+      root = LedgerStore.default_root(options[:state_dir])
+    rescue LedgerStore::ConfigError => e
+      warn "board.rb: #{e.message}"
+      exit 2
+    end
     unless File.directory?(root)
       warn "board.rb: state directory #{root} does not exist"
       exit 2
