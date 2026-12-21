@@ -23,6 +23,7 @@ OPEN = "All(())"   # a condition that always holds, in the closed condition lang
 CAS = [("ledger_core.py", 'conds = [Eq("seq", head["seq"]), Eq("owner", cmd.actor)]', 'conds = [Eq("owner", cmd.actor)]'),
        ("ledger_core.py", '"doc": model.event_doc(event)}, Absent()))', f'"doc": model.event_doc(event)}}, {OPEN}))')]
 CONF = "test_ledger_conformance.{fixture}.test_"
+ITEMS = "test_ledger_items."
 
 MUTATIONS = [
     ("per-task CAS: HEAD seq and EV# create-only", CAS, [CONF + "two_racing_submitters_exactly_one_wins_and_loser_rereads"]),
@@ -226,6 +227,69 @@ MUTATIONS = [
       "test_ledger_conformance.DynamoLocalConformance.test_a_limited_query_counts_only_the_rows_it_returns"]),
     ("SigV4 canonical request", [("sigv4.py", 'canonical_headers = "".join(f"{name.lower()}:', 'canonical_headers = "".join(f"{name}:')],
      ["test_item_store.SigV4Tests.test_aws_published_example"]),
+    # Item records (unified ledger, plan sections 4.2 and 4.6): the lifecycle, the gates, the append-only log and the
+    # client's item mirror. Each guard is removed alone; the mirror's overlay check is weakened two ways, so the work
+    # host and the host without an overlay each have a mutant of their own.
+    ("items: a closed item takes only item-seen", [
+        ("ledger_model.py", '    if result["closed"]:\n        raise ClosedItem(', '    if False:\n        raise ClosedItem(')],
+     [ITEMS + "LifecycleTests.test_refused_writes_leave_the_log_unchanged"]),
+    ("items: item-seen only after item-close", [
+        ("ledger_model.py", '        if not result["closed"]:\n            raise ItemRejected(', '        if False:\n            raise ItemRejected(')],
+     [ITEMS + "LifecycleTests.test_seen_is_only_for_a_closed_item"]),
+    ("items: GT20 decision options and decider", [
+        ("ledger_model.py", "    problems = decision_option_problems(after.get(\"options\") or [])\n    if problems:",
+         "    problems = decision_option_problems(after.get(\"options\") or [])\n    if False:"),
+        ("ledger_model.py", '    if not after.get("decider"):\n        return [("GT20"', '    if False:\n        return [("GT20"')],
+     [ITEMS + "GateTests.test_gt20_a_decision_needs_valid_options_and_a_decider"]),
+    ("items: GT26 the decider is the owner", [("ledger_model.py", "    if after[\"decider\"] != SELF_PERSON:", "    if False:")],
+     [ITEMS + "GateTests.test_gt26_a_decision_is_never_put_to_the_owner_for_someone_else"]),
+    ("items: the planner applies the gates", [
+        ("ledger_core.py", "for gate, message in model.item_violations(event, before, after):", "for gate, message in []:")],
+     [ITEMS + "GateTests.test_gt20_a_decision_needs_valid_options_and_a_decider",
+      ITEMS + "GateTests.test_gt26_a_decision_is_never_put_to_the_owner_for_someone_else"]),
+    ("items: the files log keeps each item's seq", [
+        ("ledger_store.py", '        if len(held) != expected_seq or event["seq"] != expected_seq + 1:', "        if False:")],
+     [ITEMS + "StaleWriterTests.test_a_stale_writer_cannot_append_past_the_item"]),
+    ("items: EV# create-only and HEAD seq on an ItemStore", [
+        ("ledger_core.py", '"doc": model.event_doc(event)}, Absent()),\n           Put({"pk": log[0]',
+         f'"doc": model.event_doc(event)}}, {OPEN}),\n           Put({{"pk": log[0]'),
+        ("ledger_core.py", 'Absent() if expected_seq == 0 else Eq("seq", expected_seq))', f"Absent() if expected_seq == 0 else {OPEN})"),
+        ("ledger_core.py", 'Put({"pk": log[0], "sk": log[1], "item": item_id, "seq": seq}, Absent())',
+         f'Put({{"pk": log[0], "sk": log[1], "item": item_id, "seq": seq}}, {OPEN})')],
+     [ITEMS + "StaleWriterTests.test_a_stale_writer_cannot_append_past_the_item"]),
+    ("items: a torn last line is refused", [
+        ("ledger_store.py", '        if data and not data.endswith(b"\\n"):', "        if False:")],
+     [ITEMS + "FilesLogTests.test_a_torn_last_line_is_refused_not_read_past"]),
+    ("items: the remote import sends no item", [
+        ("ledger_import.py", "        if self.store is None:\n            return\n        path = root / ITEMS_DIR",
+         "        path = root / ITEMS_DIR")],
+     [ITEMS + "RoundTripTests.test_the_remote_import_never_sends_an_item"]),
+    ("item mirror: nothing without the items key", [
+        ("ledger_client.py", '    if config.get("items") not in ledger_store.ITEM_MIRROR_MODES:\n        return',
+         "    if False:\n        return")],
+     [ITEMS + "ItemMirrorTests.test_no_items_key_sends_nothing"]),
+    ("item mirror: a body field added to the metadata", [
+        ("ledger_model.py", 'ITEM_MIRROR_FIELDS = ("record", "item_id",', 'ITEM_MIRROR_FIELDS = ("title", "record", "item_id",'),
+        ("ledger_model.py", '        "record": ITEM_RECORD, "item_id": event["item_id"],',
+         '        "title": projection.get("title"), "record": ITEM_RECORD, "item_id": event["item_id"],')],
+     [ITEMS + "ItemMirrorTests.test_metadata_sends_exactly_the_metadata_keys_and_no_item_text"]),
+    ("item mirror: a work config carries no items", [
+        ("ledger_store.py", '        if boundary != "personal":\n            raise ConfigError("ledger config %s: \\"items\\" is for',
+         '        if False:\n            raise ConfigError("ledger config %s: \\"items\\" is for'),
+        ("ledger_store.py", '        if backend != "dual":\n            raise ConfigError("ledger config %s: \\"items\\" needs',
+         '        if False:\n            raise ConfigError("ledger config %s: \\"items\\" needs')],
+     [ITEMS + "ItemMirrorTests.test_a_work_config_refuses_items"]),
+    ("item mirror: sends only under a personal dual config", [
+        ("ledger_client.py", '    if config.get("backend") != "dual" or config.get("boundary") != "personal":', "    if False:")],
+     [ITEMS + "ItemMirrorTests.test_a_work_config_refuses_items"]),
+    ("item mirror: a host the overlay lists", [
+        ("ledger_client.py", "    if site.boundary_of_this_host(host if host is not None else hostname()) != site.PERSONAL:\n        return \"a work host never mirrors",
+         "    if site.overlay_problem() is not None:\n        return \"a work host never mirrors")],
+     [ITEMS + "ItemMirrorTests.test_a_host_the_overlay_lists_never_mirrors_even_when_configured"]),
+    ("item mirror: a host without the overlay", [
+        ("ledger_client.py", "    if site.boundary_of_this_host(host if host is not None else hostname()) != site.PERSONAL:\n        return \"a work host never mirrors",
+         "    if site.listed_work_host(host if host is not None else hostname()):\n        return \"a work host never mirrors")],
+     [ITEMS + "ItemMirrorTests.test_a_host_without_the_overlay_never_mirrors_even_when_configured"]),
 ]
 
 
