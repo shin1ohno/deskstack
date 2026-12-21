@@ -159,7 +159,8 @@ class InvariantTests(unittest.TestCase):
 
     def test_read_only_review_is_judged_as_tasks_py_does(self):
         import tasks_impl
-        topics = ("Code review of X", "re-review", "ABC-12 codex review", "Build the review tool", "", "merge gate 3")
+        topics = ("Code review of X", "re-review", "ABC-12 codex review", "AB1-12 codex review",
+                  "Build the review tool", "", "merge gate 3")
         reasons = ("review again", 'Row: routing row "independent review"', "fix", None)
         judged = set()
         for mode in ("repository_read", "repository_write", None):
@@ -172,6 +173,11 @@ class InvariantTests(unittest.TestCase):
                             self.assertEqual(model.is_read_only_review_task(task), expected)
                             judged.add(expected)
         self.assertEqual(judged, {True, False})
+        for topic in ("ABC-12 codex review", "AB1-12 codex review"):
+            task = {"workspace_mode": "repository_read", "task_kind": None, "topic": topic,
+                    "attempts": [{"reason": "fix"}]}
+            with self.subTest(topic=topic):
+                self.assertTrue(model.is_read_only_review_task(task))
 
     def test_attempts_predicate(self):
         one = {"attempts": [{"number": 1}]}

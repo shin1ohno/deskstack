@@ -1404,7 +1404,7 @@ def check_file(path, task, root):
 
 
 READ_ONLY_REVIEW_TOPIC_RE = re.compile(
-    r"^(?:adversarial\s+review|re-?review|rereview|merge[- ]gate|code\s+review|pr\s+review|plan\s+review|design\s+review|review\b|[A-Z]{2,5}-\d+\s+(?:(?:codex|claude|sonnet|opus|agy)\s+)?(?:re-?|adversarial\s+|design\s+|plan\s+|code\s+)?review\b)",
+    r"^(?:adversarial\s+review|re-?review|rereview|merge[- ]gate|code\s+review|pr\s+review|plan\s+review|design\s+review|review\b|[A-Z][A-Z0-9]{1,4}-\d+\s+(?:(?:codex|claude|sonnet|opus|agy)\s+)?(?:re-?|adversarial\s+|design\s+|plan\s+|code\s+)?review\b)",
     re.IGNORECASE,
 )
 READ_ONLY_REVIEW_REASON_RE = re.compile(
