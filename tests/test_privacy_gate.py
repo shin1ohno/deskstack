@@ -93,7 +93,8 @@ class AllowListTest(unittest.TestCase):
     def test_an_allowed_name_before_an_at_sign_is_not_the_host(self):
         for text in ["https://" + "github.com" + AT + "buildbox/",
                      "http://" + "localhost:8000" + AT + "buildbox/",
-                     "https://" + "github.com:x" + AT + "buildbox/"]:
+                     "https://" + "github.com:x" + AT + "buildbox/",
+                     "https://" + "github.com%40buildbox/"]:
             with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
                 Path(tmp, "note.md").write_text(f"see {text}\n", encoding="utf-8")
                 result = run(Path(tmp))

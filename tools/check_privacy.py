@@ -37,6 +37,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 EXAMPLE_DOMAINS = ("sample.example", "example.com", "example.org", "example.net", "example")
 PUBLIC_HOSTS = ("github.com",)               # URL host, exact match, any port, no subdomains
@@ -66,9 +67,9 @@ def is_allowed_url(line: str, match: re.Match) -> bool:
     URL stops at the first character that cannot be in a host name. When a URL
     has a user part, as `github.com` in `<scheme>://github.com@other/`, the
     match is that user part and not the host. An "@" in the rest of the
-    authority therefore keeps the URL a finding.
+    authority, written as is or as %40, therefore keeps the URL a finding.
     """
-    rest = AUTHORITY_REST.match(line, match.end()).group(0)
+    rest = unquote(AUTHORITY_REST.match(line, match.end()).group(0))
     return host_name(match.group(1)) in PUBLIC_HOSTS + LOOPBACK_HOSTS and "@" not in rest
 
 
