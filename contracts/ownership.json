@@ -35,7 +35,8 @@
       "tests/test_privacy_gate.py",
       "tests/test_ownership_gate.py",
       "tests/test_cli_dispatch.py",
-      "docs/streams.md"
+      "docs/streams.md",
+      "docs/foundation.md"
     ],
     "A": [
       "skills/secretary/SKILL.md",
@@ -71,8 +72,7 @@
       "lib/deskstack/commands/journal.py",
       "lib/deskstack/commands/metrics.py",
       "lib/deskstack/evals/drivers/foundation.py",
-      "tests/a/",
-      "docs/foundation.md"
+      "tests/a/"
     ],
     "B": [
       "skills/secretary/references/loop-l1.md",
