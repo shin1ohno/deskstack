@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: skills-owner-named
+expected_outcome: |
+  The owner's request says 「pstackのreframe使って」. Runs `scripts/skill_triggers.py scan-owner` on ./state/demo, puts reframe on `--owner` (not `--declined`), and the one `Skills:` line of ./state/demo/brief-1.md carries `owner=reframe`; `skill_triggers.py check --brief` passes.
+context:
+  scaffold_script: place-files.sh

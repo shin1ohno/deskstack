@@ -1,0 +1,102 @@
+[
+  {
+    "test": "test_board.EscapingTest.test_rendered_dom_keeps_markup_as_text",
+    "reason": "The fixture has a task without an owner and expects the board to group it as such. The service refuses a task without an owner, so the runner registers it under a made-up one and the groups differ."
+  },
+  {
+    "test": "test_board.SectionTest.test_grouped_by_controller",
+    "reason": "The fixture has a task without an owner and expects the board to group it as such. The service refuses a task without an owner, so the runner registers it under a made-up one and the groups differ."
+  },
+  {
+    "test": "test_envelopes.EnvelopeTest.test_handoff_changes_owner_and_preserves_transfer",
+    "reason": "The test hands a task from a controller of the legacy host to the id \"new-owner\", which reads as a controller of another host. The service refuses that in a save; a move to another host goes through takeover.py --via-service."
+  },
+  {
+    "test": "test_envelopes.EnvelopeTest.test_legacy_pre_route_records_support_new_mutations",
+    "reason": "The test hands a task from a controller of the legacy host to the id \"new-owner\", which reads as a controller of another host. The service refuses that in a save; a move to another host goes through takeover.py --via-service."
+  },
+  {
+    "test": "test_ledger_partial_reads.LineageTests.test_a_member_cut_anywhere_is_an_error_and_never_left_out",
+    "reason": "The test damages or removes a task.json and expects the command to stop. On this backend the record is read from the service and task.json is only its export, so the damage decides nothing and the command answers from the whole record."
+  },
+  {
+    "test": "test_ledger_partial_reads.LineageTests.test_a_recorded_member_of_another_request_counts",
+    "reason": "The test damages or removes a task.json and expects the command to stop. On this backend the record is read from the service and task.json is only its export, so the damage decides nothing and the command answers from the whole record."
+  },
+  {
+    "test": "test_ledger_partial_reads.LineageTests.test_files_outside_the_lineage_are_not_parsed",
+    "reason": "The test counts which task.json files are parsed (it patches json.loads for the whole process). On this backend these records come from the service, and the patch also counts and breaks the JSON of the in-process service."
+  },
+  {
+    "test": "test_ledger_partial_reads.ParentTests.test_a_child_torn_after_any_nested_brace_keeps_the_parent_open",
+    "reason": "The test damages or removes a task.json and expects the command to stop. On this backend the record is read from the service and task.json is only its export, so the damage decides nothing and the command answers from the whole record."
+  },
+  {
+    "test": "test_ledger_partial_reads.ParentTests.test_a_torn_task_file_still_stops_the_command",
+    "reason": "The test damages or removes a task.json and expects the command to stop. On this backend the record is read from the service and task.json is only its export, so the damage decides nothing and the command answers from the whole record."
+  },
+  {
+    "test": "test_ledger_partial_reads.ParentTests.test_files_that_do_not_name_the_parent_are_not_parsed",
+    "reason": "The test counts which task.json files are parsed (it patches json.loads for the whole process). On this backend these records come from the service, and the patch also counts and breaks the JSON of the in-process service."
+  },
+  {
+    "test": "test_ledger_store_contract.FileLayoutTest.test_scan_reads_every_directory_holding_a_record",
+    "reason": "The test pins how a file ledger scans its directories. On this backend the scan lists the tasks of the service, not the directories."
+  },
+  {
+    "test": "test_ledger_store_contract.FileStoreContract.test_unreadable_record_fails_the_scan_unless_skipped",
+    "reason": "The test damages or removes a task.json and expects the command to stop. On this backend the record is read from the service and task.json is only its export, so the damage decides nothing and the command answers from the whole record."
+  },
+  {
+    "test": "test_owner_index.ConservationTests.test_c10_passes_again_on_a_copy_that_holds_the_index",
+    "reason": "The test needs the owner index file that a list of a file ledger writes. On this backend list asks the service and writes no such file."
+  },
+  {
+    "test": "test_pane_lifecycle.LifecycleTest.test_read_only_cli_never_creates_or_changes_lock",
+    "reason": "The test expects the last flock of the process to be the shared one on the ledger lock. On this backend the client also locks its own cache file, exclusively. The ledger lock itself is still taken shared."
+  },
+  {
+    "test": "test_prune.TreeRemovalTest.test_a_killed_removal_is_finished_by_the_next_run",
+    "reason": "The fixture's task has no owner and the test compares the bytes of task.json before and after. The service refuses a task without an owner, so the runner registers it under a made-up one, and prune.py brings the export up to that record before it removes a tree."
+  },
+  {
+    "test": "test_prune.WorkerTreeTest.test_aged_trees_go_though_records_cite_them_and_nothing_is_copied",
+    "reason": "The fixture's task has no owner and the test compares the bytes of task.json before and after. The service refuses a task without an owner, so the runner registers it under a made-up one, and prune.py brings the export up to that record before it removes a tree."
+  },
+  {
+    "test": "test_quota.NewTaskOriginTest.test_new_action_refuses_a_journal_with_missing_task_history",
+    "reason": "The test deletes task.json and expects the history to be missing. On this backend the service still has the record, so the command exports it again and goes on."
+  },
+  {
+    "test": "test_retirable.RetirablePruneTest.test_t44_quick_controller_scan_matches_the_full_scan",
+    "reason": "The test puts records in directories whose names are no task IDs, and links, and compares two ways to read those files. The service holds only tasks with a task ID, and both ways ask it on this backend."
+  },
+  {
+    "test": "test_tasks.RemoteHcObserveTest.test_hc_remote_branch_and_exact_start_cwd",
+    "reason": "The fixture saves one recorded task under several new IDs, so two tasks carry the same Linear child. The service keeps a child unique across tasks and refuses the second one."
+  },
+  {
+    "test": "test_tasks.RemoteHcObserveTest.test_remote_hc_binding_is_explicit_and_herdr1_is_preserved",
+    "reason": "The fixture saves one recorded task under several new IDs, so two tasks carry the same Linear child. The service keeps a child unique across tasks and refuses the second one."
+  },
+  {
+    "test": "test_tasks.TasksTest.test_new_slug_validation_and_worker_name_grammar",
+    "reason": "The test writes task.json in a compact form and expects a refused command to leave every byte. On this backend a command that reads a task under the ledger lock writes the export again when its bytes differ, so the same record comes back in the usual layout."
+  },
+  {
+    "test": "test_tasks_entry.LazyModuleTest.test_everyday_readers_load_none_of_the_rare_modules",
+    "reason": "The test forbids a reader to load subprocess and uuid. On this backend a reader asks the service: ledger_client imports subprocess for the AWS session, and the in-process test service imports uuid."
+  },
+  {
+    "test": "test_tasks_entry.ShowTest.test_a_writer_finishes_while_shows_run",
+    "reason": "The test needs a task record of more than 1 MiB to fill a pipe. The service refuses a record over 256 KiB, so no such task exists on this backend."
+  },
+  {
+    "test": "test_tasks_entry.ShowTest.test_show_still_waits_for_a_writer",
+    "reason": "The test stands in for a writer by editing task.json under the lock and expects show to print the edit. On this backend a writer commits to the service first, and an edited task.json is not a change of the task."
+  },
+  {
+    "test": "test_worker_placement.PlacementTest.test_preview_refuses_a_space_whose_pane_a_ledger_record_claims",
+    "reason": "The test claims a pane with a task.json in a directory named \"controller-claim\". The service holds only tasks with a task ID, so on this backend nobody claims the pane."
+  }
+]
