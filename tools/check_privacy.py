@@ -12,12 +12,19 @@ message, `Merge <sha> into <sha>`, holds nothing the patterns match.
 
 Detected:
 - e-mail addresses outside the RFC 2606 example domains (sample.example etc.)
-- IPv4 addresses
+- IPv4 addresses other than 127.0.0.1
 - home directory paths (/home/<name>, /Users/<name>)
 - host names under .local, .lan, .internal, .home.arpa
-- URLs whose host is not an example domain
+- URLs whose host is neither an example domain nor on the allow list
 - literals from DESKSTACK_PRIVATE_DENYLIST (a file path, or the literals
   themselves separated by newlines); kept on the operator's machine only
+
+The allow list is the two constants PUBLIC_HOSTS and LOOPBACK_HOSTS. No
+environment variable or file can widen it. A URL passes when its host equals an
+entry exactly, with any port. A subdomain of an entry does not pass. The bare
+IPv4 address 127.0.0.1 also passes. The check reads only the host of a
+github.com URL, so a path that names a person or a private repository passes
+here. Only the deny-list run catches such a path.
 
 Exit 0 when nothing is found, 1 otherwise, 2 on usage error.
 """
@@ -30,19 +37,40 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 EXAMPLE_DOMAINS = ("sample.example", "example.com", "example.org", "example.net", "example")
+PUBLIC_HOSTS = ("github.com",)               # URL host, exact match, any port, no subdomains
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")  # URL hosts; 127.0.0.1 is also allowed as a bare IPv4 literal
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|[A-Za-z0-9-]+\.example)")
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 HOME_PATH = re.compile(r"/(?:ho" r"me|Us" r"ers)/[A-Za-z0-9_.-]+")
 HOST = re.compile(r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home\.arpa)\b")
 URL = re.compile(r"\bhttps?://([A-Za-z0-9.-]+(?::[0-9]+)?)")
+AUTHORITY_REST = re.compile(r"[^\s/?#]*")
+
+
+def host_name(host: str) -> str:
+    """The URL host without port or trailing dot, lowercased."""
+    return host.lower().split(":")[0].rstrip(".")
 
 
 def is_example_host(host: str) -> bool:
-    host = host.lower().split(":")[0].rstrip(".")
+    host = host_name(host)
     return any(host == d or host.endswith("." + d) for d in EXAMPLE_DOMAINS)
+
+
+def is_allowed_url(line: str, match: re.Match) -> bool:
+    """Whether a URL match names an allow-listed host.
+
+    URL stops at the first character that cannot be in a host name. When a URL
+    has a user part, as `github.com` in `<scheme>://github.com@other/`, the
+    match is that user part and not the host. An "@" in the rest of the
+    authority, written as is or as %40, therefore keeps the URL a finding.
+    """
+    rest = unquote(AUTHORITY_REST.match(line, match.end()).group(0))
+    return host_name(match.group(1)) in PUBLIC_HOSTS + LOOPBACK_HOSTS and "@" not in rest
 
 
 def mask(text: str) -> str:
@@ -67,14 +95,15 @@ def scan_text(text: str, terms: list[str]) -> list[tuple[int, str, str]]:
             if not is_example_host(match.group(1)):
                 found.append((number, "email", mask(match.group(0))))
         for match in IPV4.finditer(line):
-            if all(int(part) <= 255 for part in match.group(0).split(".")):
-                found.append((number, "ipv4", mask(match.group(0))))
+            address = match.group(0)
+            if all(int(part) <= 255 for part in address.split(".")) and address not in LOOPBACK_HOSTS:
+                found.append((number, "ipv4", mask(address)))
         for match in HOME_PATH.finditer(line):
             found.append((number, "home-path", mask(match.group(0))))
         for match in HOST.finditer(line):
             found.append((number, "host", mask(match.group(0))))
         for match in URL.finditer(line):
-            if not is_example_host(match.group(1)):
+            if not (is_example_host(match.group(1)) or is_allowed_url(line, match)):
                 found.append((number, "url", mask(match.group(1))))
         lowered = line.lower()
         for index, term in lowered_terms:

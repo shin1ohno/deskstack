@@ -59,6 +59,62 @@ class PrivacyGateTest(unittest.TestCase):
         self.assertNotIn("ightjar", result.stdout)
 
 
+LOOPBACK_IPV4 = ".".join(["127", "0", "0", "1"])
+# One URL for each host on the allow list. Each one must pass.
+ALLOWED = ["https://" + "github.com/sample-co/x", "http://" + LOOPBACK_IPV4 + ":47100/",
+           "http://" + "localhost:8000/"]
+# Near misses that the check must still find, with the kinds of finding each one gives.
+REJECTED = {
+    "https://" + "api.github.com/x": ["url"],
+    "https://" + "gist.github.com/x": ["url"],
+    "https://" + "github.company.net/x": ["url"],
+    "http://" + ".".join(["127", "0", "0", "2"]) + ":80/": ["ipv4", "url"],
+    ".".join(["10", "0", "0", "1"]): ["ipv4"],
+}
+
+
+class AllowListTest(unittest.TestCase):
+    def test_allowed_hosts_pass(self):
+        for text in ALLOWED:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "ok.md").write_text(f"see {text}\n", encoding="utf-8")
+                result = run(Path(tmp))
+                self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_near_misses_are_still_detected(self):
+        for text, kinds in REJECTED.items():
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "note.md").write_text(f"see {text}\n", encoding="utf-8")
+                result = run(Path(tmp))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                found = sorted(line.split()[1] for line in result.stdout.splitlines())
+                self.assertEqual(found, kinds, result.stdout)
+
+    def test_an_allowed_name_before_an_at_sign_is_not_the_host(self):
+        for text in ["https://" + "github.com" + AT + "buildbox/",
+                     "http://" + "localhost:8000" + AT + "buildbox/",
+                     "https://" + "github.com:x" + AT + "buildbox/",
+                     "https://" + "github.com%40buildbox/"]:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "note.md").write_text(f"see {text}\n", encoding="utf-8")
+                result = run(Path(tmp))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual([line.split()[1] for line in result.stdout.splitlines()], ["url"])
+
+    def test_a_deny_list_term_in_an_allowed_url_path_is_still_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "note.md").write_text("see " + "https://" + "github.com/nightjar-co/x\n", encoding="utf-8")
+            result = run(Path(tmp), {"DESKSTACK_PRIVATE_DENYLIST": "nightjar"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout.splitlines(), ["note.md:1: denylist term #1"])
+
+    def test_the_allow_list_holds_only_the_hosts_the_contract_names(self):
+        # Adding a host is a contract change. One pull request edits the constants,
+        # this test and the Privacy section of contracts/conventions.md.
+        self.assertEqual(check_privacy.PUBLIC_HOSTS, ("github.com",))
+        self.assertEqual(check_privacy.LOOPBACK_HOSTS, (LOOPBACK_IPV4, "localhost"))
+
+
 NOREPLY = "1+someone" + AT + "users.noreply.github.com"
 OWN_ADDRESS = "me" + AT + "corp.co.jp"
 
