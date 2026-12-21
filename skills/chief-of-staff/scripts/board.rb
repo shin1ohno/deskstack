@@ -87,7 +87,7 @@ module Board
 
   LIMITS = {
     task: 4 * 1024 * 1024, state: 512 * 1024, inbox: 8192, checklist: 64 * 1024,
-    digest: 16 * 1024, prompt: 16 * 1024, events: 64 * 1024, placement: 2 * 1024 * 1024
+    digest: 16 * 1024, prompt: 16 * 1024, events: 64 * 1024, placement: 2 * 1024 * 1024, items: 32 * 1024 * 1024
   }.freeze
 
   # The same cleaning as inbox.py clean(): escapes, controls (line breaks fold to
@@ -836,11 +836,59 @@ module Board
     nil
   end
 
+  # The secretary's items (unified ledger, plan section 4.2): <root>/items/events.jsonl, folded as
+  # ledger_model.apply_item folds it. nil when the ledger holds no item, so a board without items is unchanged.
+  # Rows are the open items and the closed ones the owner has not marked seen; the title is cleaned like a topic.
+  def secretary_group(store)
+    dir = store.root_file("items")
+    return nil unless File.exist?(dir)
+    raise Unreadable, "items is not a real directory" unless real_dir?(dir)
+
+    data = read_file(File.join(dir, "events.jsonl"), LIMITS[:items])
+    return nil if data.nil? || data.empty?
+    raise Unreadable, "events.jsonl is not UTF-8" unless data.valid_encoding?
+
+    items = {}
+    data.each_line do |line|
+      event = JSON.parse(line, max_nesting: 20)
+      id, fields, at = event["item_id"], event["fields"] || {}, event["at"]
+      item = items[id]
+      case event["type"]
+      when "item-open"
+        items[id] = { "item_id" => id }.merge(fields).merge("updated_at" => at, "closed" => false) unless item
+      when "item-update", "item-close"
+        next if item.nil? || item["closed"]
+
+        item.merge!(fields)
+        item["updated_at"] = at
+        item["closed"] = true if event["type"] == "item-close"
+      when "item-seen"
+        item["seen"] = true if item
+      end
+    end
+    rows = items.values.reject { |i| i["closed"] && i["seen"] }.map do |i|
+      { id: str(i["item_id"], 40), kind: str(i["kind"], 40), state: str(i["state"], 40), title: str(i["title"], 120),
+        due: i["due"] && str(i["due"], 40), next_action: i["next_action"] && str(i["next_action"], 40),
+        task_id: i["task_id"] && str(i["task_id"], 16), closed: i["closed"] == true, updated_at: str(i["updated_at"], 40) }
+    end
+    open, closed = rows.partition { |r| !r[:closed] }
+    { label: "secretary", counts: { open: open.size, needs: open.count { |r| r[:state] == "needs-user" }, done: closed.size },
+      rows: open.sort_by { |r| [r[:due] || "~", r[:id]] } + closed.sort_by { |r| [r[:updated_at], r[:id]] }.reverse }
+  rescue JSON::ParserError
+    raise Unreadable, "events.jsonl has a line that is not valid JSON"
+  end
+
   def board(store, prs, now: Time.now.utc)
     rows = []
     errors = []
     registry = {}
     remote, stale = ledger_records(store.root)
+    secretary = nil
+    begin
+      secretary = secretary_group(store)
+    rescue StandardError => e
+      errors << { task: "items", reason: e.is_a?(Unreadable) ? e.message : "#{e.class}: #{str(e.message, 200)}" }
+    end
     begin
       saved = read_json(store.root_file("worker-spaces.json"), LIMITS[:placement])
       if saved
@@ -902,7 +950,7 @@ module Board
     groups = groups.sort_by { |g| [g[:rows].any? { |r| r[:section] != "idle" } ? 0 : 1, g[:owner] ? 0 : 1, g[:label]] }
     { generated_at: iso(now), poll_seconds: POLL_SECONDS, state_dir: File.basename(store.root),
       gh: prs.enabled?, needs_you: needs.sort_by { |r| -recency.call(r) }, groups: groups,
-      errors: errors, **(stale ? { stale: stale } : {}) }
+      **(secretary ? { secretary: secretary } : {}), errors: errors, **(stale ? { stale: stale } : {}) }
   end
 
   # The short controller name for a Needs you row: what follows the first "#"
@@ -1672,6 +1720,18 @@ module Board
           needs.appendChild(el("p", null, "Nothing needs you right now."));
         }
         nodes.push(needs);
+
+        if (data.secretary && data.secretary.rows.length) {
+          var secretary = el("section", "needs");
+          secretary.appendChild(el("h2", null, "Secretary: " + plural(data.secretary.counts.open, "open item", "open items")
+            + (data.secretary.counts.done ? ", " + data.secretary.counts.done + " done" : "")));
+          data.secretary.rows.forEach(function (item) {
+            secretary.appendChild(add(el("div", "cols"), el("span", null, item.title),
+              el("span", null, item.closed ? "done" : item.state), el("span", null, item.next_action || ""),
+              el("span", null, item.task_id || ""), el("span", "r", item.due || "")));
+          });
+          nodes.push(secretary);
+        }
 
         var bands = [];
         data.groups.forEach(function (group) {
