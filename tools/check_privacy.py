@@ -10,6 +10,12 @@ identity the owner chose and are not repository content. The merge commit that
 GitHub creates for a pull request therefore passes like any other commit. Its
 message, `Merge <sha> into <sha>`, holds nothing the patterns match.
 
+A commit message may hold a GitHub no-reply address: the domain
+users.noreply.github.com with the local part `<digits>+<login>` or `<login>`.
+GitHub writes one into the Co-authored-by trailer of a squash merge. The
+address names only a public account. The match is exact: another local part,
+another domain or a subdomain stays a finding. Files get no such allowance.
+
 Detected:
 - e-mail addresses outside the RFC 2606 example domains (sample.example etc.)
 - IPv4 addresses other than 127.0.0.1
@@ -44,6 +50,8 @@ PUBLIC_HOSTS = ("github.com",)               # URL host, exact match, any port, 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")  # URL hosts; 127.0.0.1 is also allowed as a bare IPv4 literal
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|[A-Za-z0-9-]+\.example)")
+# Applied with fullmatch to a whole EMAIL match, in commit messages only.
+NOREPLY_EMAIL = re.compile(r"(?:[0-9]+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com", re.IGNORECASE)
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 HOME_PATH = re.compile(r"/(?:ho" r"me|Us" r"ers)/[A-Za-z0-9_.-]+")
 HOST = re.compile(r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home\.arpa)\b")
@@ -86,14 +94,20 @@ def denylist() -> list[str]:
     return [line.strip() for line in raw.splitlines() if line.strip() and not line.startswith("#")]
 
 
-def scan_text(text: str, terms: list[str]) -> list[tuple[int, str, str]]:
-    """(line number, kind, masked match) for every finding in `text`."""
+def scan_text(text: str, terms: list[str], *, allow_noreply: bool = False) -> list[tuple[int, str, str]]:
+    """(line number, kind, masked match) for every finding in `text`.
+
+    `allow_noreply` lets a GitHub no-reply address pass; only commit messages set it.
+    """
     found: list[tuple[int, str, str]] = []
     lowered_terms = [(i, t.lower()) for i, t in enumerate(terms, 1)]
     for number, line in enumerate(text.splitlines(), 1):
         for match in EMAIL.finditer(line):
-            if not is_example_host(match.group(1)):
-                found.append((number, "email", mask(match.group(0))))
+            if is_example_host(match.group(1)):
+                continue
+            if allow_noreply and NOREPLY_EMAIL.fullmatch(match.group(0)):
+                continue
+            found.append((number, "email", mask(match.group(0))))
         for match in IPV4.finditer(line):
             address = match.group(0)
             if all(int(part) <= 255 for part in address.split(".")) and address not in LOOPBACK_HOSTS:
@@ -145,7 +159,7 @@ def scan_commits(root: Path, revision_range: str, terms: list[str]) -> list[str]
             continue
         sha, message = entry.split("\x1f", 1)
         findings += [f"commit {sha[:12]} message:{n}: {kind} {shown}"
-                     for n, kind, shown in scan_text(message, terms)]
+                     for n, kind, shown in scan_text(message, terms, allow_noreply=True)]
     return findings
 
 
