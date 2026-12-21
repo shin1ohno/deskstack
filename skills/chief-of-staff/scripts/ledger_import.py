@@ -566,11 +566,34 @@ def item_events_by_id(events):
 # ---------------------------------------------------------------------------------------------------------
 # The secretary's ledger (DESKSTACK_HOME/ledger.jsonl, plan section 4.5 step 4) into item events.
 
+# The keys of a secretary row that are not item fields. A version 2 row (deskstack lib/deskstack/ledger.py ROW_KEYS)
+# adds "record" and "seq". A version 1 row is read with the version 1 keys alone, so a version 1 ledger imports byte
+# for byte as it did before version 2 rows were accepted.
 SECRETARY_KEYS = ("v", "at", "op", "item_id")
+SECRETARY_V2_KEYS = ("v", "record", "at", "op", "item_id", "seq")
+
+
+def _secretary_keys(event):
+    return SECRETARY_V2_KEYS if event["v"] == 2 else SECRETARY_KEYS
+
+
+def _secretary_row(event):
+    """True for a row deskstack's secretary writes: version 1 open, update or close, or version 2 (record "item", an
+    integer seq) open, update, close or seen. A row's seq is not checked against its place: the secretary's reader
+    (deskstack ledger.row_events) numbers an item's events by their order in the file, and so does this import."""
+    if not isinstance(event, dict):
+        return False
+    if event.get("v") == 1:
+        return event.get("op") in ("open", "update", "close")
+    return (event.get("v") == 2 and event.get("record") == model.ITEM_RECORD and type(event.get("seq")) is int
+            and event.get("op") in ("open", "update", "close", "seen"))
 
 
 def _is_seen_mark(event):
-    extra = {key for key in event if key not in SECRETARY_KEYS}
+    """A version 2 seen row, or an update whose only field is next_action none (the version 1 seen mark)."""
+    if event["op"] == "seen":
+        return True
+    extra = {key for key in event if key not in _secretary_keys(event)}
     return event["op"] == "update" and extra == {"next_action"} and event["next_action"] == "none"
 
 
@@ -578,11 +601,11 @@ def secretary_fold(events):
     """deskstack ledger.fold, repeated here: the import's reference for what each item must project to."""
     items = {}
     for event in events:
-        item_id = event["item_id"]
+        item_id, keys = event["item_id"], _secretary_keys(event)
         if event["op"] == "open":
             if item_id in items:
                 continue
-            item = {key: value for key, value in event.items() if key not in ("v", "op", "at")}
+            item = {key: value for key, value in event.items() if key == "item_id" or key not in keys}
             item.update(opened_at=event["at"], updated_at=event["at"], closed=False)
             items[item_id] = item
             continue
@@ -590,10 +613,10 @@ def secretary_fold(events):
         if item is not None and item["closed"] and _is_seen_mark(event):
             item["seen_folded"] = True
             continue
-        if item is None or item["closed"]:
+        if item is None or item["closed"] or event["op"] == "seen":
             continue
         for key, value in event.items():
-            if key not in ("v", "op", "at", "item_id", "kind"):
+            if key not in keys and key != "kind":
                 item[key] = value
         item["updated_at"] = event["at"]
         if event["op"] == "close":
@@ -605,21 +628,23 @@ def secretary_fold(events):
 def secretary_item_events(lines):
     """(item events, lines skipped) for the lines of a secretary ledger.jsonl, in file order.
 
-    open -> item-open, update -> item-update, close -> item-close, and the seen mark (an update with only
-    next_action none after a close) -> item-seen. A line the fold ignores (a second open of an item, an event for an
-    unknown item or after a close) is skipped and counted. Raises Rejected for a line that is not a v1 event, and
-    when the projections differ from secretary_fold in any item: nothing is imported then."""
+    open -> item-open, update -> item-update, close -> item-close, and the seen mark after a close (a version 2 seen
+    row, or an update with only next_action none) -> item-seen. A line the fold ignores (a second open of an item, an
+    event for an unknown item or after a close, a seen row for an open item) is skipped and counted. Raises Rejected
+    for a line that is neither a v1 nor a v2 event (_secretary_row), and when the projections differ from
+    secretary_fold in any item: nothing is imported then."""
     source, events, state, skipped = [], [], {}, 0
     for number, line in enumerate(lines, 1):
         try:
             event = json.loads(line)
         except ValueError:
             raise model.Rejected(f"secretary ledger line {number} is not JSON") from None
-        if not isinstance(event, dict) or event.get("v") != 1 or event.get("op") not in ("open", "update", "close"):
-            raise model.Rejected(f"secretary ledger line {number} is not a v1 open, update or close event")
+        if not _secretary_row(event):
+            raise model.Rejected(f"secretary ledger line {number} is not a v1 open, update or close event "
+                                 "or a v2 item event")
         source.append(event)
         item_id, held = event.get("item_id"), state.get(event.get("item_id"))
-        fields = {key: value for key, value in event.items() if key not in SECRETARY_KEYS}
+        fields = {key: value for key, value in event.items() if key not in _secretary_keys(event)}
         if event["op"] == "open":
             if held is not None:
                 skipped += 1
@@ -627,7 +652,7 @@ def secretary_item_events(lines):
             kind = "item-open"
         elif held == "closed" and _is_seen_mark(event):
             kind, fields = "item-seen", {}
-        elif held != "open":
+        elif held != "open" or event["op"] == "seen":
             skipped += 1
             continue
         else:

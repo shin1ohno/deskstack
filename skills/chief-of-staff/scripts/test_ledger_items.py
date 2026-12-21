@@ -339,6 +339,37 @@ SECRETARY_LINES = [
 ]
 
 
+def v2(at, op, item_id, seq, **fields):
+    """A row as deskstack's secretary writes it since version 2 (lib/deskstack/ledger.py _row)."""
+    return {"v": 2, "record": "item", "at": f"2027-01-11T{at}:00+09:00", "op": op, "item_id": item_id, "seq": seq,
+            **fields}
+
+
+INVOICE, REPLY = "it-20270111-00c3", "it-20270111-00d4"
+# open, update, close and seen as the secretary writes them, plus a seen row for an open item, which the secretary's
+# reader (ledger.row_events) skips.
+SECRETARY_V2_LINES = [
+    v2("09:00", "open", INVOICE, 1, kind="commitment", title="Sample Co. invoice", state="todo",
+       since="2027-01-11T09:00:00+09:00"),
+    v2("09:05", "open", REPLY, 1, kind="draft_pending", title="Sample Co. reply", state="needs-user",
+       next_action="approve", links=["draft:dr-20270111-0a0b"], since="2027-01-11T09:05:00+09:00"),
+    v2("10:00", "update", INVOICE, 2, state="doing", due="2027-01-15T18:00:00+09:00"),
+    v2("10:30", "seen", REPLY, 2),
+    v2("11:00", "close", INVOICE, 3, state="done", close_reason="completed"),
+    v2("11:30", "seen", INVOICE, 4),
+]
+# What the secretary reads from SECRETARY_V2_LINES (contracts/board.md "Item records"): no row key becomes a field.
+SECRETARY_V2_ITEMS = {
+    INVOICE: {"item_id": INVOICE, "kind": "commitment", "title": "Sample Co. invoice", "state": "done",
+              "since": "2027-01-11T09:00:00+09:00", "due": "2027-01-15T18:00:00+09:00",
+              "opened_at": "2027-01-11T09:00:00+09:00", "updated_at": "2027-01-11T11:00:00+09:00", "closed": True,
+              "close_reason": "completed", "closed_at": "2027-01-11T11:00:00+09:00", "seen_folded": True},
+    REPLY: {"item_id": REPLY, "kind": "draft_pending", "title": "Sample Co. reply", "state": "needs-user",
+            "next_action": "approve", "links": ["draft:dr-20270111-0a0b"], "since": "2027-01-11T09:05:00+09:00",
+            "opened_at": "2027-01-11T09:05:00+09:00", "updated_at": "2027-01-11T09:05:00+09:00", "closed": False},
+}
+
+
 class SecretaryImportTests(Scratch):
     def write_secretary(self, lines=SECRETARY_LINES):
         path = self.dir / "ledger.jsonl"
@@ -372,6 +403,94 @@ class SecretaryImportTests(Scratch):
                                   "--to", f"remote:{self.dir / 'config.json'}"], capture_output=True, text=True,
                                  timeout=60)
         self.assertNotEqual(refused.returncode, 0)
+
+    def targets(self):
+        """A fresh, empty files: ledger and sqlite: ledger, each with its backend's name."""
+        self.made = getattr(self, "made", 0) + 1
+        yield "files", ledger_import.open_item_target(f"files:{self.dir / f'root-{self.made}'}")
+        yield "sqlite", ledger_import.open_item_target(
+            f"sqlite:{private_dir(self.dir, f'db-{self.made}') / 'l.sqlite3'}")
+
+    def test_a_version_2_ledger_imports_with_the_items_the_secretary_reads(self):
+        source = self.write_secretary(SECRETARY_V2_LINES)
+        for name, target in self.targets():
+            with self.subTest(target=name):
+                receipt = ledger_import.import_secretary(source, target)
+                self.assertEqual(receipt, {"items": 2, "events": 5, "skipped": 1})
+                self.assertEqual(model.project_items(target.item_events()), SECRETARY_V2_ITEMS)
+
+    def test_a_ledger_that_moved_from_version_1_to_2_imports_whole(self):
+        # The secretary wrote version 1 rows before deskstack D3 and version 2 rows after, into the same file. Its
+        # reader numbers an item's events by their place in the file, so the version 2 rows of the version 1 item
+        # it-20270110-00b2 carry seq 2 and 3.
+        b2 = "it-20270110-00b2"
+        lines = SECRETARY_LINES + SECRETARY_V2_LINES + [
+            {"v": 2, "record": "item", "at": "2027-01-11T12:00:00+09:00", "op": "update", "item_id": b2, "seq": 2,
+             "seen_at": "2027-01-11T12:00:00+09:00"},
+            {"v": 2, "record": "item", "at": "2027-01-11T12:30:00+09:00", "op": "close", "item_id": b2, "seq": 3,
+             "state": "done", "close_reason": "reply_received", "result_link": "mail:sample-co-7"}]
+        source = self.write_secretary(lines)
+        for name, target in self.targets():
+            with self.subTest(target=name):
+                receipt = ledger_import.import_secretary(source, target)
+                self.assertEqual(receipt, {"items": 4, "events": 12, "skipped": 3})
+                items = model.project_items(target.item_events())
+                self.assertEqual(sorted(items), sorted(["it-20270110-00a1", b2, INVOICE, REPLY]))
+                self.assertEqual({key: items[key] for key in (INVOICE, REPLY)}, SECRETARY_V2_ITEMS)
+                self.assertEqual(items[b2], {
+                    "item_id": b2, "kind": "awaiting_reply", "title": "Sample Co. answer", "state": "done",
+                    "counterpart": "p-sample-buyer", "next_action": "none", "since": "2027-01-10T09:05:00+09:00",
+                    "seen_at": "2027-01-11T12:00:00+09:00", "opened_at": "2027-01-10T09:05:00+09:00",
+                    "updated_at": "2027-01-11T12:30:00+09:00", "closed": True, "close_reason": "reply_received",
+                    "result_link": "mail:sample-co-7", "closed_at": "2027-01-11T12:30:00+09:00"})
+                self.assertTrue(items["it-20270110-00a1"]["seen_folded"])
+
+    def test_a_row_that_is_not_a_version_1_or_2_event_stops_the_import_before_any_write(self):
+        good = SECRETARY_V2_LINES[0]
+        bad_rows = {
+            "record other than item": dict(good, record="task"),
+            "no record": {key: value for key, value in good.items() if key != "record"},
+            "seq as text": dict(good, seq="1"),
+            "seq as a boolean": dict(good, seq=True),
+            "no seq": {key: value for key, value in good.items() if key != "seq"},
+            "unknown op": dict(good, op="reopen"),
+            "version 3": dict(good, v=3),
+            "a version 1 seen row": {"v": 1, "at": good["at"], "op": "seen", "item_id": INVOICE},
+        }
+        for case, row in bad_rows.items():
+            for name, target in self.targets():
+                with self.subTest(case=case, target=name):
+                    source = self.write_secretary(SECRETARY_V2_LINES[1:3] + [row])
+                    with self.assertRaises(model.Rejected):
+                        ledger_import.import_secretary(source, target)
+                    self.assertEqual(target.item_events(), [])
+
+    def test_a_version_1_row_is_read_with_the_version_1_keys(self):
+        # record and seq are row keys of version 2 only. On a version 1 row they are unknown item fields, as they were
+        # before version 2 rows were accepted: an open that carries one is refused, and an update after the close that
+        # carries one is not a seen mark.
+        opened, closed = SECRETARY_LINES[0], SECRETARY_LINES[3]
+        for name, target in self.targets():
+            with self.subTest(case="open with record", target=name):
+                with self.assertRaises(model.Rejected):
+                    ledger_import.import_secretary(self.write_secretary([dict(opened, record="item")]), target)
+                self.assertEqual(target.item_events(), [])
+        for name, target in self.targets():
+            with self.subTest(case="seen mark with seq", target=name):
+                lines = SECRETARY_LINES[:4] + [dict(SECRETARY_LINES[4], seq=5)]
+                receipt = ledger_import.import_secretary(self.write_secretary(lines), target)
+                self.assertEqual(receipt, {"items": 2, "events": 4, "skipped": 1})
+                item = model.project_items(target.item_events())["it-20270110-00a1"]
+                self.assertEqual((item["closed_at"], "seen_folded" in item), (closed["at"], False))
+
+    def test_the_cli_imports_a_version_2_ledger(self):
+        source = self.write_secretary(SECRETARY_V2_LINES)
+        run = subprocess.run([sys.executable, str(HERE / "ledger_import.py"), "--from", f"secretary:{source}",
+                              "--to", f"files:{self.dir / 'root'}"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), {"items": 2, "events": 5, "skipped": 1})
+        target = ledger_import.open_item_target(f"files:{self.dir / 'root'}")
+        self.assertEqual(model.project_items(target.item_events()), SECRETARY_V2_ITEMS)
 
 
 class FakeRemote:
