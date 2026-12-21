@@ -71,7 +71,9 @@ _ENVELOPE = {"envelope", "envelope_sha256", "envelope_receipt", "envelope_deferr
 COMMAND_FIELDS = {
     "created": TASK_FIELDS,
     "imported": ANY_FIELD,
-    "imported-entry": frozenset(),
+    # The rest of an imported snapshot: history entries, and the entries of a list field that the seq 1 event left
+    # empty to stay under EVENT_PAYLOAD_LIMIT (snapshot_changes). validate_event allows only appends here.
+    "imported-entry": ANY_FIELD,
     "attempt": frozenset({"attempts", "state", "lineage", "slug", "quota_selection",
                           "quota_selection_history"} | _ENVELOPE),
     "bind": frozenset({"attempts"}),
@@ -251,6 +253,8 @@ def validate_event(event):
             raise Rejected("event change path must start with a task field")
         if allowed is not None and path[0] not in allowed:
             raise Rejected(f"{event['type']} may not change {path[0]}")
+        if event["type"] == "imported-entry" and (op["op"] != "append" or len(path) != 1):
+            raise Rejected("an imported-entry change appends to a top-level list field")
         if path[0] == "history" and not (event["type"] in {"created", "imported"} and op == {
                 "op": "set", "path": ["history"], "value": []}):
             raise Rejected("history is append-only")
@@ -363,6 +367,45 @@ def task_changes(before, after):
                    for key, value in after.items()]
         return changes, list(new_history)
     return diff_ops(strip(before), strip(after)), new_history[len(old_history):]
+
+
+SNAPSHOT_BUDGET = EVENT_PAYLOAD_LIMIT - 4096   # the changes of one snapshot event; the rest is the event's envelope
+
+
+def snapshot_changes(task, budget=SNAPSHOT_BUDGET):
+    """(changes of the seq 1 `imported` event, [changes of each `imported-entry` event that follows it]) for a task.
+
+    Seq 1 sets every field in the task's key order, with history empty: the caller adds the history entries. When
+    seq 1 would exceed budget, it starts the largest list fields empty, largest first, until it fits, and their
+    entries follow as appends in as few events as fit. A long quota_selection_history is one such field. The live
+    commands grow these lists by appends too (diff_ops). A field that is not a list, or a single entry, larger than
+    budget stays in place, and make_event refuses the event that holds it."""
+    def size(value):
+        return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+    snapshot = {key: [] if key == "history" else value for key, value in task.items()}
+    first = [{"op": "set", "path": [key], "value": value} for key, value in snapshot.items()]
+    over = size(first) - budget
+    deferred = []
+    for key in sorted((key for key, value in snapshot.items() if key != "history" and isinstance(value, list)
+                       and value), key=lambda key: (-size(snapshot[key]), key)):
+        if over <= 0:
+            break
+        over -= size(snapshot[key]) - size([])
+        deferred.append(key)
+    parts, chunk, used = [], [], size([])
+    for key in deferred:
+        for entry in snapshot[key]:
+            op = {"op": "append", "path": [key], "value": entry}
+            if chunk and used + 1 + size(op) > budget:
+                parts.append(chunk)
+                chunk, used = [], size([])
+            used += size(op) + (1 if chunk else 0)
+            chunk.append(op)
+    if chunk:
+        parts.append(chunk)
+    first = [{"op": "set", "path": [key], "value": [] if key in deferred else value} for key, value in snapshot.items()]
+    return first, parts
 
 
 def mirror_changes(before, after):

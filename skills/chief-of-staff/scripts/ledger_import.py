@@ -3,6 +3,8 @@
 
 Each task becomes seq 1 `imported` (its task.json fields, history emptied, plus the file's sha256) and
 one `imported-entry` event per history entry, so project(events) renders back to the same task.json bytes.
+A task whose fields exceed one event's payload cap starts its largest lists empty in seq 1, and `imported-entry`
+appends carry their entries between seq 1 and the history (ledger_model.snapshot_changes).
 Inbox, checklist, hook state and events, digest and envelope files become W# items; check evidence files
 inside the task directory become local blobs with a FILE# reference; lineage chains are copied line for
 line into LIN#; linear-*.json become REC#linear; journal days become J# lines; the item records
@@ -92,16 +94,21 @@ def body_bytes(item):
 
 
 def task_events(task, raw):
-    """The imported event log of one task.json: seq 1 snapshot, then one event per history entry."""
+    """The imported event log of one task.json: seq 1 snapshot, the appends that complete a snapshot too large for
+    one event (model.snapshot_changes), then one event per history entry."""
     source_sha = hashlib.sha256(raw).hexdigest()
     at = task.get("created_at") or ""
-    changes = [{"op": "set", "path": [key], "value": [] if key == "history" else value} for key, value in task.items()]
+    changes, parts = model.snapshot_changes(task)
     events = [model.make_event("imported", task["id"], 1, request_id="import:" + source_sha[:32],
                                actor=IMPORT_ACTOR, at=at, changes=changes)]
+    for index, part in enumerate(parts):
+        events.append(model.make_event("imported-entry", task["id"], len(events) + 1,
+                                       request_id=f"import:{source_sha[:32]}:part-{index}", actor=IMPORT_ACTOR, at=at,
+                                       changes=part))
     for index, entry in enumerate(task.get("history") or []):
-        events.append(model.make_event("imported-entry", task["id"], index + 2, request_id=f"import:{source_sha[:32]}:{index}",
-                                       actor=IMPORT_ACTOR, at=entry.get("at", at) if isinstance(entry, dict) else at,
-                                       history=[entry]))
+        events.append(model.make_event("imported-entry", task["id"], len(events) + 1,
+                                       request_id=f"import:{source_sha[:32]}:{index}", actor=IMPORT_ACTOR,
+                                       at=entry.get("at", at) if isinstance(entry, dict) else at, history=[entry]))
     return events, source_sha
 
 

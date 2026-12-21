@@ -181,6 +181,15 @@ class MirrorKernelTests(Base):
             self.assertLessEqual(len(item["doc"].encode()), model.EVENT_PAYLOAD_LIMIT)
         self.assertEqual(self.held(), render(task))
 
+    def test_a_snapshot_whose_fields_exceed_one_event_is_split_into_events_that_fit(self):
+        task = new_task()
+        task["quota_selection_history"] = [{"decision": {"issued_at": index}, "note": "x" * 2000}
+                                           for index in range(50)]
+        self.send(mirror(None, task, "new"))
+        for item in self.sqlite.query("T#" + TASK, prefix="EV#"):
+            self.assertLessEqual(len(item["doc"].encode()), model.EVENT_PAYLOAD_LIMIT)
+        self.assertEqual(self.held(), render(task))
+
     def test_moving_a_top_level_key_keeps_the_files_key_order(self):
         first = new_task()
         self.send(mirror(None, first, "new"))
