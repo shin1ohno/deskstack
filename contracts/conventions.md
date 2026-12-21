@@ -79,3 +79,6 @@ validates the object additionally against the mapped definition.
 - `tools/check_privacy.py` lets through only the hosts in its constants
   `PUBLIC_HOSTS` (`github.com`) and `LOOPBACK_HOSTS` (`127.0.0.1`,
   `localhost`), and only a pull request that changes `tools/` can add a host.
+  In commit messages only, it also lets through a GitHub no-reply address:
+  `<digits>+<login>` or `<login>` at exactly `users.noreply.github.com`. A
+  squash merge writes this form into its `Co-authored-by` trailer.

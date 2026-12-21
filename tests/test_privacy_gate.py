@@ -194,6 +194,62 @@ class CommitCheckTest(unittest.TestCase):
         self.assertTrue(findings[0].startswith("b.md:1: email "), findings)
 
 
+NOREPLY_DOMAIN = "users.noreply.github.com"
+# GitHub's two no-reply forms. A commit message may hold them, e.g. in the
+# Co-authored-by trailer GitHub writes on a squash merge.
+NOREPLY_FORMS = ["1+someone" + AT + NOREPLY_DOMAIN, "41+Some-One" + AT + NOREPLY_DOMAIN,
+                 "someone" + AT + NOREPLY_DOMAIN]
+# Addresses a commit message still must not hold: other github.com hosts, a
+# subdomain or a suffix of the no-reply domain, a local part GitHub does not
+# write, and any other domain.
+NOT_NOREPLY = ["1+someone" + AT + "api.github.com", "1+someone" + AT + "github.com",
+               "1+someone" + AT + "noreply.github.com", "1+someone" + AT + "evil." + NOREPLY_DOMAIN,
+               "1+someone" + AT + NOREPLY_DOMAIN + ".corp.test", "first.last" + AT + NOREPLY_DOMAIN,
+               "me" + AT + "corp.co.jp"]
+
+
+def trailer(address: str) -> str:
+    return f"subject\n\nCo-authored-by: Some One <{address}>"
+
+
+class NoreplyAddressTest(unittest.TestCase):
+    """Only a commit message may hold a GitHub no-reply address."""
+
+    def test_a_noreply_address_in_a_commit_message_is_not_a_finding(self):
+        for address in NOREPLY_FORMS:
+            with self.subTest(address=address), tempfile.TemporaryDirectory() as tmp:
+                pull_request_checkout(tmp, head_message=trailer(address))
+                result = run_commits(tmp)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_any_other_address_in_a_commit_message_is_a_finding(self):
+        for address in NOT_NOREPLY:
+            with self.subTest(address=address), tempfile.TemporaryDirectory() as tmp:
+                head = pull_request_checkout(tmp, head_message=trailer(address))
+                result = run_commits(tmp)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                found = [line.rsplit(" ", 1)[0] for line in result.stdout.splitlines()]
+                self.assertEqual(found, [f"commit {head[:12]} message:3: email"])
+                self.assertNotIn(address, result.stdout)
+
+    def test_a_noreply_address_in_a_file_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pull_request_checkout(tmp, head_message=trailer(NOREPLY_FORMS[0]),
+                                  head_file=f"{NOREPLY_FORMS[0]}\n")
+            result = run_commits(tmp)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual([line.rsplit(" ", 1)[0] for line in result.stdout.splitlines()],
+                         ["b.md:1: email"])
+
+    def test_a_noreply_address_in_a_file_under_root_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "note.md").write_text(f"連絡先: {NOREPLY_FORMS[2]}\n", encoding="utf-8")
+            result = run(Path(tmp))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("note.md:1: email", result.stdout)
+
+
 class RepositoryIsCleanTest(unittest.TestCase):
     def test_tracked_files_have_no_findings(self):
         if not (REPO_ROOT / ".git").exists():
