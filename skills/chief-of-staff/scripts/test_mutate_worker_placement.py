@@ -280,7 +280,7 @@ text_gate('X13-recheck-before-write',C+'scripts/placement.py',"            backe
 text_gate('X13-recheck-without-tab',C+'scripts/placement.py',RECHECK,RECHECK.replace('recheck_ledger()',"if result['layout'] == 'placed': recheck_ledger()"),LEDGER)
 text_gate('X13-recheck-arrived-tab',C+'scripts/placement.py',RECHECK,RECHECK.replace('recheck_ledger()',"if result['layout'] == 'absent': recheck_ledger()"),
           P+'test_timed_out_publication_is_recovered_only_in_its_own_place')
-gate('X14-recover-restore-condition','recover_hc_start',"selection.get('reservation') in (None, reservation)",FORGED,'True')
+gate('X14-recover-restore-condition','restore_reservation',"selection.get('reservation') in (None, reservation)",FORGED,'True')
 gate('X15-recover-intent-scope','recover_hc_start',"any(intent.get(key) != value for key, value in wanted.items())",FORGED)
 gate('X16-recover-finished-unpublished','recover_hc_start',"terminal.get('state') == 'finished' and publication == 'not-started'",SPACE,"terminal.get('state') == 'finished'")
 gate('X17-recover-task-state','recover_hc_start',"task.get('state') not in {'starting', 'running', 'needs-user'}",FORGED)
@@ -383,6 +383,42 @@ gate('G42-publication-known','recover_hc_start',"member.get('publication_state')
 gate('G42-timeout-not-repeated','recover_hc_start',"publication == 'started' and member['pane'] not in inventory['panes']",TIMED_OUT)
 gate('G42-timeout-moved','recover_hc_start',"member['pane'] not in inventory['panes']",'test_timed_out_publication_is_recovered_only_in_its_own_place','True')
 gate('G42-unpublished-is-published','recover_hc_start',"publication == 'started'",TWIN,'True')
+
+# An hc start whose `hc run` answer was lost is adopted only from the one terminal, and the first process in it, that
+# its journaled intent describes.
+LOST='test_hc_recover_start_accepts_working_status_and_attested_lost_receipt'
+LOST_SCOPE='test_hc_lost_receipt_recovery_refuses_a_changed_allocation_or_group'
+text_gate('S01-working-accepted',C+'scripts/placement.py',"frozenset({'idle', 'done', 'working'})","frozenset({'idle', 'done'})",P+LOST)
+gate('S02-lost-one-terminal','attest_lost_hc_terminal',"len(matches) != 1",LOST)
+gate('S02-lost-created','attest_lost_hc_terminal',"item['created_ms'] < int(started.timestamp() * 1000)",LOST)
+gate('S02-lost-predates','attest_lost_hc_terminal',"int(process['start_identity']) <= intent['intent_boot_ticks']",LOST)
+gate('S02-lost-first-process','attest_lost_hc_terminal',"process['pid'] != item.get('pid')",LOST)
+gate('S02-lost-argv','attest_lost_hc_terminal',"recipe['argv']",LOST,"hc_worker_foreground(backend, observed)['argv']")
+gate('S02-lost-readback','attest_lost_hc_terminal',"hc_worker_foreground(backend, observed)",LOST,"backend.call('get', '--json', item['address'])['foreground']")
+gate('S03-lost-group','adopt_lost_hc_creation',"group is None or group.get('generation') != member.get('generation') or group.get('state') != 'ready' or group.get('reconciliation')",LOST_SCOPE)
+gate('S03-lost-registry','adopt_lost_hc_creation',"any(group['members'][places[0]].get(key) != value for key, value in member.items() if key != 'state')",LOST_SCOPE)
+gate('S03-lost-other-receipt','same_receipt',"json.loads(raw) != document",LOST_SCOPE)
+gate('S03-lost-stopped-run','same_receipt',"not path.exists()",'test_hc_lost_receipt_recovery_finishes_after_a_stop_at_any_save','True')
+
+# A lost herdr1 start is recovered only as the process its journaled intent describes, in its receipted pane and shell.
+AGY='test_herdr1_recover_start_adopts_live_agy_worker_after_start_unknown'
+HERDR1_SCOPE='test_herdr1_recover_start_refuses_another_scope_or_journal'
+gate('S04-herdr1-policy','recover_herdr1_start',"task.get('quota_policy') != 'auto-v1'",HERDR1_SCOPE)
+gate('S04-herdr1-task-state','recover_herdr1_start',"task.get('state') not in {'starting', 'running', 'needs-user'}",HERDR1_SCOPE)
+gate('S04-herdr1-unknown','unknown_herdr1_start',"not attempt.get('start_unknown')",HERDR1_SCOPE)
+gate('S04-herdr1-start-state','unknown_herdr1_start',"start.get('state') != 'unknown'",HERDR1_SCOPE)
+gate('S04-herdr1-member-state','unknown_herdr1_start',"member.get('state') != 'ready'",HERDR1_SCOPE)
+gate('S04-herdr1-epoch','unknown_herdr1_start',"started_owner_epoch(task, attempt) != owner_epoch(task)",HERDR1_SCOPE)
+gate('S04-herdr1-intent-scope','unknown_herdr1_start',"any(journal[2].get(key) != value for key, value in wanted.items())",HERDR1_SCOPE)
+gate('S04-herdr1-journal','unknown_herdr1_start',"[entry['kind'] for entry in journal] != ['allocation_intent', 'allocated_shell', 'start_intent', 'ambiguous_start']",'test_herdr1_recover_start_stopped_after_its_start_journal_is_refused')
+gate('S04-herdr1-executable','unknown_herdr1_start',"not isinstance(intent.get('native_executable'), str) or not intent.get('native_executable_stat')",'test_herdr1_recover_start_refuses_a_start_that_journaled_no_executable')
+gate('S05-herdr1-launch-binding','attest_herdr1_start',"hashlib.sha256(read_bytes(args.launch_file, limit=1024 * 1024)).hexdigest() != binding.get('sha256') or hashlib.sha256(compact(launch).encode()).hexdigest() != binding.get('recipe_sha256')",HERDR1_SCOPE)
+gate('S05-herdr1-shell','attest_herdr1_start',"info.get('shell_pid') != shell['pid'] or procid.start_identity(shell['pid']) != shell['start_identity']",AGY)
+gate('S05-herdr1-argv','attest_herdr1_start',"launch['argv']",AGY,"native_worker_foreground(backend, member)['argv']")
+gate('S05-herdr1-predates','attest_herdr1_start',"int(process['start_identity']) <= intent['intent_boot_ticks']",AGY)
+gate('S05-herdr1-binary','attest_herdr1_start',"intent['native_executable']",AGY,"os.readlink('/proc/%d/exe' % native_worker_foreground(backend, member)['pid'])")
+text_gate('S06-herdr1-recover-route',C+'scripts/tasks_impl.py',"(placement.recover_herdr1_start if herdr1 else placement.recover_hc_start)","placement.recover_hc_start",P+AGY)
+text_gate('S06-herdr1-reconcile-route',C+'scripts/tasks_impl.py',"placement.inspect_herdr1_unknown_start if herdr1 else placement.inspect_hc_unknown_start","placement.inspect_hc_unknown_start",P+AGY)
 
 # Acceptance checks the recorded start for its controller, not the worker's place.
 ACCEPT='test_accept_needs_the_recorded_start_but_not_a_located_worker'
