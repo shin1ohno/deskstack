@@ -67,12 +67,12 @@ A running controller keeps following what it read at its start. PR #1426
 introduced the `Skills:` line and was applied on 2026-12-09; for the next three
 and a half days two running controllers wrote 75 briefs without it, one with a
 script made before the merge, the other probably from a saved memory. So when a
-change to this skill or to the pstack cookbook has been merged and applied,
+change to this skill or to `vendor/pstack` has been merged and applied,
 every running controller does this before its next dispatch:
 
-1. Read again every changed file that it uses. `git -C <setup checkout> diff
-   --name-only <old>..<new> -- cookbooks/claude-code/files/skills/chief-of-staff
-   cookbooks/pstack` lists them; read the deployed copies.
+1. Read again every changed file that it uses. `git -C <deskstack checkout> diff
+   --name-only <old>..<new> -- skills/chief-of-staff vendor/pstack` lists them;
+   read the deployed copies.
 2. Look for what the change retired in its scratch scripts, memory files and
    compaction summary, and correct them.
 3. Take one real task through the changed path: `skill_triggers.py check` on
