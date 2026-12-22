@@ -546,6 +546,115 @@ class UnsavedTest(AuthorityCase):
         lines, head, _incomplete = self.one.lineage(task)   # a legacy attempt never counts as complete
         self.assertEqual((lines, head), ([["member", task, None], ["reserve", task, attempt["nonce"]]], True))
 
+    def _auto_new_arguments(self, *extra):
+        argv = self.one.new_arguments(*extra)
+        argv[argv.index("--contract") + 1] = "envelope-v1"
+        policy = argv.index("--quota-policy")
+        argv[policy + 1] = "auto-v1"
+        reason = argv.index("--legacy-reason")
+        del argv[reason:reason + 2]
+        return argv
+
+    def test_last_budgeted_attempt_succeeds_after_an_outage(self):
+        task = self.one.new("--max-attempts", "1")
+        argv = ("attempt", task, "--owner", A, "--profile", "dev", "--kind", "codex", "--model", "default", "--reason",
+                "Task fit", "--route", "herdr1")
+        self.refused(self.one.tasks(*argv, down="submit"), "unavailable")
+        before_lines, _head, _incomplete = self.one.lineage(task)
+        self.assertEqual([row[:2] for row in before_lines], [["member", task], ["reserve", task]])
+        reserved_nonce = before_lines[1][2]
+        self.one.ok(*argv)
+        self.assert_exported(self.one, task)
+        [attempt] = self.one.served(task)[0]["attempts"]
+        self.assertEqual(attempt["nonce"], reserved_nonce)
+        lines, head, _incomplete = self.one.lineage(task)
+        self.assertEqual((lines, head), ([["member", task, None], ["reserve", task, reserved_nonce]], True))
+
+        # A second task in the same lineage cannot reuse budget already spent by the first task.
+        shared = self.one.new_arguments("--max-attempts", "1")
+        first = self.one.ok(*shared)["task"]["id"]
+        self.one.ok("attempt", first, "--owner", A, "--profile", "dev", "--kind", "codex", "--model", "default",
+                    "--reason", "Task fit", "--route", "herdr1")
+        second = self.one.ok(*shared)["task"]["id"]
+        self.refused(self.one.tasks("attempt", second, "--owner", A, "--profile", "dev", "--kind", "codex",
+                                    "--model", "default", "--reason", "Task fit", "--route", "herdr1"),
+                     "attempt budget exhausted")
+
+        # Once a reservation progressed past reserve, it is no longer an unsaved reserve and stays blocked.
+        progressed = self.one.new("--max-attempts", "1")
+        progressed_argv = ("attempt", progressed, "--owner", A, "--profile", "dev", "--kind", "codex",
+                           "--model", "default", "--reason", "Task fit", "--route", "herdr1")
+        self.refused(self.one.tasks(*progressed_argv, down="submit"), "unavailable")
+        progressed_nonce = self.one.lineage(progressed)[0][1][2]
+        self.one.python(
+            "root = Path(sys.argv[2]); task = tasks.read_task(root, sys.argv[3])\n"
+            "tasks.append_lineage_index(root, task['origin'], {'kind': 'allocation_intent', 'task_id': task['id'],\n"
+            "    'attempt': 1, 'nonce': sys.argv[4], 'allocation_id': 'a' * 32})\nprint('null')",
+            str(self.one.root), progressed, progressed_nonce)
+        self.refused(self.one.tasks(*progressed_argv), "attempt budget exhausted")
+
+        # On a files backend there is no authoritative service to prove a reserve was never saved.
+        files = Machine(self.base / "files-budget", backend="files")
+        ftask = files.new("--max-attempts", "1")
+        files.python(
+            "root = Path(sys.argv[2]); task = tasks.read_task(root, sys.argv[3])\n"
+            "tasks.append_lineage_index(root, task['origin'], {'kind': 'reserve', 'task_id': task['id'],\n"
+            "    'attempt': 1, 'nonce': '1' * 16})\nprint('null')",
+            str(files.root), ftask)
+        self.refused(files.tasks("attempt", ftask, "--owner", A, "--profile", "dev", "--kind", "codex",
+                                 "--model", "default", "--reason", "Task fit", "--route", "herdr1"),
+                     "attempt budget exhausted")
+
+    def test_selection_inputs_allows_last_budgeted_unsaved_reserve_only(self):
+        shared = self._auto_new_arguments("--max-attempts", "1")
+        task = self.one.ok(*shared)["task"]["id"]
+        sibling = self.one.ok(*shared)["task"]["id"]
+        self.one.python(
+            "root = Path(sys.argv[2]); task = tasks.read_task(root, sys.argv[3])\n"
+            "tasks.append_lineage_index(root, task['origin'], {'kind': 'reserve', 'task_id': task['id'],\n"
+            "    'attempt': 1, 'nonce': '2' * 16})\nprint('null')",
+            str(self.one.root), task)
+
+        probe = (
+            "import hashlib, quota\nfrom unittest import mock\n"
+            "root = Path(sys.argv[2]); task = tasks.read_task(root, sys.argv[3])\n"
+            "allow_reserved = sys.argv[4] == '1'\n"
+            "exe = root / 'fake-claude'\nexe.write_bytes(b'x'); exe.chmod(0o700)\n"
+            "plan = root / task['id'] / 'plan-claude.json'\n"
+            "plan.write_text(json.dumps({'harness': 'claude', 'model': 'haiku', 'effort': 'medium',\n"
+            "    'profile': 'dev', 'route': 'hc', 'native_executable': str(exe),\n"
+            "    'native_executable_stat': quota.executable_stat(exe)}))\n"
+            "doc = {'schema': 'quota-selection-request-v1', 'task_id': task['id'],\n"
+            "    'owner_epoch': tasks.placement.owner_epoch(task),\n"
+            "    'origin_receipt_sha256': task['origin']['receipt_sha256'],\n"
+            "    'work_type': 'Small edits, extraction', 'stage': None, 'review_author': None,\n"
+            "    'failed_check': False, 'long_work': False, 'base_models': None, 'profile': 'dev',\n"
+            "    'route': 'hc', 'allowed_harnesses': ['claude'], 'required_tools': [],\n"
+            "    'plans': {'claude': {'path': str(plan), 'sha256': hashlib.sha256(plan.read_bytes()).hexdigest()}}}\n"
+            "with mock.patch.object(tasks.placement, 'verify_claude_plan', return_value=True, create=True), \\\n"
+            "     mock.patch.object(tasks.shutil, 'which', return_value=str(exe)):\n"
+            "    try:\n"
+            "        out = tasks.selection_inputs(root, task, doc, 1_760_000_000, allow_reserved=allow_reserved)\n"
+            "        print(json.dumps({'ok': True, 'selected': out['decision']['outcome']['selected']}))\n"
+            "    except ValueError as error:\n"
+            "        print(json.dumps({'ok': False, 'error': str(error)}))\n"
+        )
+        # Task owning the unsaved reserve for attempt 1 passes selection_inputs with allow_reserved=False.
+        self.assertEqual(self.one.python(probe, str(self.one.root), task, "0"), {"ok": True, "selected": "claude"})
+        # Sibling task in the same lineage does not own that reserve and is still refused.
+        refused = self.one.python(probe, str(self.one.root), sibling, "0")
+        self.assertFalse(refused["ok"])
+        self.assertIn("attempt budget exhausted", refused["error"])
+        # Once the reserve progresses to allocation_intent, selection_inputs refuses the owning task too.
+        self.one.python(
+            "root = Path(sys.argv[2]); task = tasks.read_task(root, sys.argv[3])\n"
+            "tasks.append_lineage_index(root, task['origin'], {'kind': 'allocation_intent', 'task_id': task['id'],\n"
+            "    'attempt': 1, 'nonce': '2' * 16, 'allocation_id': 'b' * 32})\nprint('null')",
+            str(self.one.root), task)
+        progressed = self.one.python(probe, str(self.one.root), task, "0")
+        self.assertFalse(progressed["ok"])
+        self.assertIn("attempt budget exhausted", progressed["error"])
+
 
 class LeaseTest(AuthorityCase):
     def setUp(self):
