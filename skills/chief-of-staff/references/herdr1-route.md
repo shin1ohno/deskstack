@@ -209,7 +209,7 @@ nothing:
 - the owner and handoff epoch are the ones that started the worker;
 - the group is `ready`, and the pane is in its recorded workspace and tab with its
   recorded terminal ID, and is not in the controller's space;
-- the launch file and the frozen recipe are unchanged;
+- the launch file, the frozen recipe and, for Codex, its installation are unchanged;
 - the pane's shell is the same process as before the start;
 - `agent get` shows the recorded kind, name and terminal ID;
 - the foreground process has the exact recipe argv, runs the executable that the

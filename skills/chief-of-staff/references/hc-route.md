@@ -171,8 +171,8 @@ journaled intent and lost start, and exactly one terminal, live or finished, wit
 the allocation's labels; that terminal must match the request and not predate the
 intent. Its foreground must pass the same readback and have the terminal's own
 `pid`, the process `hc run` started. It then saves the creation receipt and process
-proof (`creation: attested`) and goes on; if it stops there, run it again. A finished
-terminal without a receipt is refused. The `outcome` field says:
+proof (`creation: attested`) and goes on; if it stops there, run it again. A refusal
+before that saves nothing; a finished terminal is refused. The `outcome` field says:
 
 - `started`: the worker has its start receipt and `start` journal entry, and gets
   the reservation back when the registered request is unchanged. An unpublished
