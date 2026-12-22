@@ -45,3 +45,11 @@ claude plugin validate .
 All test data describes a fictional company, Sample Co. (サンプル社). People,
 companies, numbers and documents are invented; every address and URL uses the
 reserved domain `sample.example`.
+
+## Third-party content
+
+`vendor/pstack/` is reserved for an unmodified copy of part of pstack, from the
+`pstack/` directory of https://github.com/cursor/plugins. pstack is Copyright
+(c) 2026 Lauren Tan and is under the MIT License. Its license text belongs at
+`vendor/pstack/upstream/LICENSE`. The rest of this repository is under the
+license in `LICENSE`.

@@ -170,6 +170,17 @@ class RepositoryMapTest(unittest.TestCase):
         result = self.repo.check("cos/probe", base="main")
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_vendor_pstack_belongs_to_cos(self):
+        path = "vendor/pstack/upstream/skills/tdd/SKILL.md"
+        for branch, code in (("cos/vendor", 0), ("bootstrap/vendor", 1)):
+            with self.subTest(branch=branch):
+                self.repo.git("checkout", "-q", "-b", branch, "main")
+                self.repo.write(path)
+                self.repo.commit("vendor pstack")
+                result = self.repo.check(branch, base="main")
+                self.assertEqual(result.returncode, code, result.stdout)
+                self.assertNotIn("no owner", result.stdout)
+
     def test_stream_a_branch_may_no_longer_change_the_ledger_modules(self):
         moved = ["lib/deskstack/ledger.py", "lib/deskstack/cos_reader.py",
                  "lib/deskstack/commands/ledger.py"]
