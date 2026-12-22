@@ -36,8 +36,8 @@ allocations may create the next generation after complete inventory proves the
 old native members absent/finished. A still-live moved member records drift and
 retains its old binding; reconcile it without moving/relabeling it back. An
 ambiguous create/publication stops allocations until exact readback reconciles
-the saved intent; an ambiguous group creation that left nothing behind is
-settled with `group-settle` below. Never fall back to the controller tab or
+the saved intent; an ambiguous group or member creation that left nothing behind
+is settled with `group-settle` below. Never fall back to the controller tab or
 another server.
 
 Give a new worker its first prompt as an argument after `--`: a one-line
@@ -188,6 +188,39 @@ done
 A non-zero exit is ambiguous delivery. Inspect the pane with `pane read` and do
 not launch again: the first worker may still be running.
 
+For an `auto-v1` task `tasks.py worker-start` does this step. When its
+`agent start` fails or times out, the attempt becomes `start_unknown`, and
+`worker-start`, `receive`, `check` and `accepted` refuse it even if the worker
+runs. Do not start it again. If `agent get <pane>` shows the worker without its
+name, restore the name first with `agent rename` as above. Then, from the
+controller that started it:
+
+```text
+python3 <skill>/scripts/tasks.py reconcile-start <task> --owner <owner>   # optional: report only, sets needs-user
+python3 <skill>/scripts/tasks.py recover-start <task> --owner <owner>
+```
+
+recover-start works for Claude, Codex and agy. It starts, stops and types nothing.
+It writes the start receipt only when all of these hold, and otherwise changes
+nothing:
+
+- the journal of this allocation is exactly its allocation intent, its shell, its
+  start intent and the lost start, and the record agrees with it;
+- the owner and handoff epoch are the ones that started the worker;
+- the group is `ready`, and the pane is in its recorded workspace and tab with its
+  recorded terminal ID, and is not in the controller's space;
+- the launch file, the frozen recipe and, for Codex, its installation are unchanged;
+- the pane's shell is the same process as before the start;
+- `agent get` shows the recorded kind, name and terminal ID;
+- the foreground process has the exact recipe argv, runs the executable that the
+  start intent names, and started after the intent.
+
+A start journaled before the intent named its executable is refused, and so is a
+second run after one that stopped once the start receipt was written; the owner
+decides both. After a recovery, register the same selection request again with
+`quota` if the attempt lost it (before or after recover-start), then run
+`update --state running --evidence <receipt>`, `observe` and `receive`.
+
 The allocator supplies only `COS_WORKER_TASK_ID`, `COS_WORKER_ATTEMPT` and
 `COS_STATE_DIR` for local workers. The state hook and pre-envelope digest keep
 working. Remove inherited `COS_CONTROLLER_PANE` / `COS_CONTROLLER_SESSION`
@@ -317,8 +350,17 @@ python3 <skill>/scripts/tasks.py group-settle --owner <verified-owner> --herdr-s
   --group-key <full-key> --generation <n> --evidence <absolute-task-artifact>
 ```
 
-Use `--hc-session` on hc. It refuses unless the group is this exact ambiguous
-generation, no creation receipt exists, the quiet period has passed and a
+With `--allocation-id <id>` the same command settles one member that an open left
+`creating` in a `ready` generation: a herdr1 worker, or a helper on either route
+(for an auto-v1 hc worker see hc-route.md). Every later open in the group refuses
+with `ambiguous member creation intent` until then. It refuses for 30 seconds after
+the creation began, when any receipt or start record of the allocation exists, and
+when the readback shows its agent name, its label, or a tab in the worker space
+that no receipt names. It returns the allocation to `reserved`: register the
+selection again with `quota` for an `auto-v1` task, then repeat the open.
+
+Use `--hc-session` on hc. Without `--allocation-id` the command refuses unless the
+group is this exact ambiguous generation, no creation receipt exists, the quiet period has passed and a
 complete native readback shows no space or terminal the intent could have made.
 It writes a `rejected-*.json` audit record with the evidence hash and restores
 the previous generation, or drops the empty record. A group that was created

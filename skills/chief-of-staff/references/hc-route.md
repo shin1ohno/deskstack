@@ -138,10 +138,9 @@ artifact; the allocator uses argv/env_set/env_unset/cwd, never its command strin
 For `auto-v1`, register the current quota selection first. The allocator writes
 an allocation-linked start intent before `hc run`, then binds its creation
 receipt and two live foreground/process readbacks to the same intent and frozen
-recipe before `bind` or `observe`. A lost response is `start_unknown`: use
-`tasks.py reconcile-start <task> --owner <owner>` to inspect the same
-allocation; do not retry or invent a missing creation receipt. A matched
-process without the original response remains `needs-user`.
+recipe before `bind` or `observe`. A lost response is `start_unknown`: do not
+retry or write a receipt by hand. `tasks.py reconcile-start <task> --owner <owner>`
+only inspects it and sets `needs-user`; see `recover-start` below.
 
 The 60-second selection lease must hold when the start intent is journaled.
 If it ends while `hc run` is still creating that worker, worker-open finishes
@@ -157,32 +156,37 @@ with the same binary and arguments.
 
 When worker-open stopped after `hc run` returned its creation receipt but before
 the start receipt (an older ledger, a crash, or a refused or timed-out
-publication), the attempt is an intent or `start_unknown`. Register the same
-selection request again if the attempt lost it, then run
+publication), or when the `hc run` answer was lost, the attempt is an intent or
+`start_unknown`. Register the same selection request again if it is gone, then run
 `tasks.py recover-start <task> --owner <owner>` from the controller, with the
-PATH that opened it. It edits no JSON by hand and runs, kills or moves nothing.
+PATH that opened it. It runs, kills and moves nothing.
 It refuses unless the start intent, its lineage order, the creation receipt, the
 registry entry, the frozen recipe and the exact hc terminal identity all match,
 and any group displacement is exactly this unpublished terminal. A live worker
-whose hc status is `idle` or `done` must also pass the native process readback
-against the intent's executable and boot ticks, and be the saved process. The
-`outcome` field of the result tells what happened:
+whose hc status is `idle`, `done` or `working` must also pass the native process
+readback against the intent's executable and boot ticks, and be the saved process.
+
+Without a creation receipt it first requires a `ready` group with this member, the
+journaled intent and lost start, and exactly one terminal, live or finished, with
+the allocation's labels; that terminal must match the request and not predate the
+intent. Its foreground must pass the same readback and have the terminal's own
+`pid`, the process `hc run` started. It then saves the creation receipt and process
+proof (`creation: attested`) and goes on; if it stops there, run it again. A refusal
+before that saves nothing; a finished terminal is refused. The `outcome` field says:
 
 - `started`: the worker has its start receipt and `start` journal entry, and gets
-  the reservation back when the registered request is unchanged. A worker that was
-  never published gets its reserved tab. A publication that timed out is never
+  the reservation back when the registered request is unchanged. An unpublished
+  worker gets its reserved tab. A publication that timed out is never
   repeated: `layout` is `placed` if the write arrived, otherwise `absent`, and the
   worker runs on without a tab.
-- `unproven`: the worker is live but has no saved process, as in every start that
-  stopped under an older ledger. Nothing is adopted, published or released; the
-  task becomes `needs-user`. Do not write the proof by hand. If the group is
-  displaced, see `group-restore` under Cleanup.
+- `unproven`: the worker has a creation receipt but no saved process, as under an
+  older ledger. Nothing is adopted, published or released; the task becomes
+  `needs-user`. If the group is displaced, see `group-restore` under Cleanup.
 - `finished`: the terminal ended unpublished. Only its group returns to ready; the
   attempt stays `start_unknown` and the task becomes `needs-user`.
 
-Each writes `hc-start-recovery-*.json` in the task directory. A `working` or
-`blocked` terminal is refused, so retry after its turn ends. After `started`, run
-`update --state running --evidence <receipt>`, then `observe` and `receive`; the
+Each writes `hc-start-recovery-*.json` in the task directory. A `blocked` terminal
+is refused; retry later. After `started`, run `update --state running --evidence <receipt>`, then `observe` and `receive`; the
 attempt keeps the pane that worker-open recorded, so it needs neither a selection
 renewal nor a `bind`. If recover-start stops partway, a second run never repeats
 the document write or the start receipt. It refuses once the publication was
@@ -453,7 +457,8 @@ to `reserved`. A start intent it had already journaled is voided by a
 `<allocation>.released-<random>.json`. Register the selection again with
 `quota`, then repeat `worker-open`. A member left `creating` without that
 release (every later worker-open in the group refuses with
-`ambiguous member creation intent`) is settled by the group's verified creator:
+`ambiguous member creation intent`) is settled by the group's verified creator
+(helpers and herdr1 workers: see herdr1-route.md):
 
 ```text
 python3 <skill>/scripts/tasks.py group-settle --owner <verified-owner> --hc-session <s> \
@@ -469,9 +474,9 @@ file that matches the released receipt hash is void.
 It refuses when a saved record names a start intent that no release covers, when
 the journal holds a start or unknown start, when the intent file differs from its
 journal entry, when a receipt, native file, terminal or tab of that allocation
-exists, and for any member that is not an auto-v1 hc worker. It also refuses a
+exists, and for a legacy hc worker or a
 member whose worker-open was killed between writing the intent file and
-journaling it: the file then has no journal entry to check it against.
+journaling it, because no journal entry can prove that file.
 
 A `worker-open` that the displaced group refused has created nothing. Register
 its same selection file again with `quota`, then repeat `worker-open`.

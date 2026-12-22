@@ -51,7 +51,7 @@ the controller's tab. These cases stop:
 | Caller unverified, `HC_SOCKET` set, or processes changed during the check | Report the `resolve` error; `agent` is not allowed either |
 | Verified owner differs from the task owner | Reserve nothing; resume after a proper handoff |
 | hc core or Herdr socket was replaced | Keep the allocator's refusal |
-| Start result unknown (`start_unknown`) | No restart or switch; use `reconcile-start`, or `recover-start` where hc-route.md allows it |
+| Start result unknown (`start_unknown`) | No restart or switch; use `reconcile-start`, or `recover-start` where hc-route.md or herdr1-route.md allows it |
 | Inherited worker is on the other route | Do not reuse it. Confirm it ended, then start a fresh worker if attempts remain |
 | `auto-v1`, Codex or agy without a usable terminal route | Stop; `agent` is not available |
 | Profile isolation is a criterion and `launch_ready` is false | Stop |
