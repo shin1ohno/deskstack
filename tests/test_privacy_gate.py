@@ -60,9 +60,24 @@ class PrivacyGateTest(unittest.TestCase):
 
 
 LOOPBACK_IPV4 = ".".join(["127", "0", "0", "1"])
-# One URL for each host on the allow list. Each one must pass.
+ANY_IPV4 = ".".join(["0", "0", "0", "0"])
+USERS = "/" + "Users" + "/"
+PLACEHOLDER_HOME = USERS + "you"
+# URLs on the hosts this repository itself uses. Each one must pass.
 ALLOWED = ["https://" + "github.com/sample-co/x", "http://" + LOOPBACK_IPV4 + ":47100/",
            "http://" + "localhost:8000/"]
+# The hosts, the address and the home path in the vendored pstack documents.
+# Each one must pass in any file.
+VENDORED = ["https://" + "api2.cursor.sh/automations/webhook/<id>",
+            "https://" + "tailscale.com/install.sh", "https://" + "pele.run/api",
+            f"`{ANY_IPV4}:<port>`", "http://" + ANY_IPV4 + ":8000/",
+            PLACEHOLDER_HOME, f"`{PLACEHOLDER_HOME}/proj`", f'"{PLACEHOLDER_HOME}"',
+            # What may follow a host: a port, a path, a query, a fragment or a closing delimiter.
+            "https://" + "pele.run", "https://" + "pele.run:443/x", "https://" + "pele.run?a=1",
+            "https://" + "pele.run#a", "(" + "https://" + "pele.run).", "<" + "https://" + "pele.run>",
+            '"' + "https://" + 'pele.run", then', "https://" + "pele.run, then",
+            # Dots in a name below the placeholder home do not leave it.
+            PLACEHOLDER_HOME + "/a..b/...", PLACEHOLDER_HOME + "/..cache"]
 # Near misses that the check must still find, with the kinds of finding each one gives.
 REJECTED = {
     "https://" + "api.github.com/x": ["url"],
@@ -70,6 +85,40 @@ REJECTED = {
     "https://" + "github.company.net/x": ["url"],
     "http://" + ".".join(["127", "0", "0", "2"]) + ":80/": ["ipv4", "url"],
     ".".join(["10", "0", "0", "1"]): ["ipv4"],
+}
+# Near misses of VENDORED: other hosts, addresses and home paths.
+VENDORED_NEAR_MISSES = {
+    "https://" + "api.cursor.sh/x": ["url"],
+    "https://" + "cursor.sh/x": ["url"],
+    "https://" + "login.tailscale.com/x": ["url"],
+    "https://" + "tailscale.com.corp.test/x": ["url"],
+    "https://" + "docs.pele.run/x": ["url"],
+    # The host goes on after the allowed name: an encoded dot, an underscore,
+    # an ideographic full stop, or text glued to a port or a comma.
+    "https://" + "tailscale.com%2ecorp.test/": ["url"],
+    "https://" + "tailscale.com_corp.test/": ["url"],
+    "https://" + "tailscale.com\u3002corp.test/": ["url"],
+    "https://" + "tailscale.com:443corp.test/": ["url"],
+    "https://" + "tailscale.com,corp.test/": ["url"],
+    ".".join(["0", "0", "0", "1"]): ["ipv4"],
+    ".".join(["100", "64", "0", "7"]): ["ipv4"],
+    ".".join(["10", "0", "0", "0"]): ["ipv4"],
+    "http://" + ".".join(["10", "0", "0", "0"]) + "/": ["ipv4", "url"],
+    "http://" + ".".join(["0", "0", "0", "1"]) + "/": ["ipv4", "url"],
+    USERS + "someone/proj": ["home-path"],
+    USERS + "youssef/proj": ["home-path"],
+    USERS + "you.name/proj": ["home-path"],
+    USERS + "you-2": ["home-path"],
+    USERS + "You/proj": ["home-path"],
+    USERS + "you\u00e9/proj": ["home-path"],
+    USERS + "you+x/proj": ["home-path"],
+    "/" + "home" + "/you/proj": ["home-path"],
+    PLACEHOLDER_HOME + USERS + "someone": ["home-path"],
+    # A parent segment can lead to another person's home.
+    PLACEHOLDER_HOME + "/../someone": ["home-path"],
+    PLACEHOLDER_HOME + "/proj/../../someone": ["home-path"],
+    PLACEHOLDER_HOME + "/%2e%2e/someone": ["home-path"],
+    f"`{PLACEHOLDER_HOME}/..`": ["home-path"],
 }
 
 
@@ -108,11 +157,41 @@ class AllowListTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual(result.stdout.splitlines(), ["note.md:1: denylist term #1"])
 
+    def test_the_vendored_values_pass_in_any_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "ok.md").write_text("\n".join(VENDORED) + "\n", encoding="utf-8")
+            result = run(Path(tmp))
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_other_hosts_addresses_and_home_paths_are_still_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "note.md").write_text("\n".join(VENDORED_NEAR_MISSES) + "\n", encoding="utf-8")
+            result = run(Path(tmp))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        found = [line.rsplit(" ", 1)[0] for line in result.stdout.splitlines()]
+        expected = [f"note.md:{number}: {kind}"
+                    for number, kinds in enumerate(VENDORED_NEAR_MISSES.values(), 1) for kind in kinds]
+        self.assertEqual(found, expected)
+
+    def test_a_deny_list_term_beside_an_allowed_value_is_still_found(self):
+        lines = ["https://" + "tailscale.com/nightjar", f"{ANY_IPV4} nightjar",
+                 f"{PLACEHOLDER_HOME}/nightjar"]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "note.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            result = run(Path(tmp), {"DESKSTACK_PRIVATE_DENYLIST": "nightjar"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout.splitlines(),
+                         [f"note.md:{number}: denylist term #1" for number in (1, 2, 3)])
+
     def test_the_allow_list_holds_only_the_hosts_the_contract_names(self):
         # Adding a host is a contract change. One pull request edits the constants,
         # this test and the Privacy section of contracts/conventions.md.
-        self.assertEqual(check_privacy.PUBLIC_HOSTS, ("github.com",))
+        self.assertEqual(check_privacy.PUBLIC_HOSTS,
+                         ("github.com", "api2.cursor.sh", "tailscale.com", "pele.run"))
         self.assertEqual(check_privacy.LOOPBACK_HOSTS, (LOOPBACK_IPV4, "localhost"))
+        self.assertEqual(check_privacy.UNSPECIFIED_IPV4, ANY_IPV4)
+        self.assertEqual(check_privacy.PLACEHOLDER_HOME, PLACEHOLDER_HOME)
 
 
 NOREPLY = "1+someone" + AT + "users.noreply.github.com"
@@ -174,6 +253,15 @@ class CommitCheckTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(f"commit {head[:12]} message:3: {kind}", result.stdout)
                 self.assertNotIn(leak, result.stdout)
+
+    def test_a_deny_list_term_in_a_commit_message_is_detected_without_printing_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            head = pull_request_checkout(tmp, head_message="subject\n\nfor Project Nightjar")
+            result = subprocess.run([sys.executable, str(SCRIPT), "--root", tmp, "--commits", "HEAD"],
+                                    capture_output=True, text=True,
+                                    env={**os.environ, "DESKSTACK_PRIVATE_DENYLIST": "other\nnightjar"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout.splitlines(), [f"commit {head[:12]} message:3: denylist term #2"])
 
     def test_each_kind_of_leak_in_a_committed_file_is_detected(self):
         for kind, leak in LEAKS.items():
