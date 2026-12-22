@@ -2957,6 +2957,43 @@ def verify_current_selection(root, task, *, allow_reserved=False, pending_alloca
     return document, current
 
 
+# quota_selection_history lists the selections a task has replaced. No code reads its entries: takeover.py copies the
+# list to the next controller unchanged, the ledger stores it, and board.rb shows only quota_selection. The controller
+# renews a running worker's 60-second lease about once a minute. The selection a renewal replaces differs from the one
+# before it only in its lease window and lineage position, the parts advance_selection may move without a new decision.
+# Keeping every such copy grew two tasks to 51 entries (109 KB) in two hours on 2026-12-21. Each renewal stays in the
+# task history as an event with its time. So a replaced selection is kept only when it differs from the last kept entry
+# in another part: its source, reservation, outcome, signals, exclusions or the rest of its context. On the live ledger
+# that rule keeps at most 3 entries per task. QUOTA_SELECTION_HISTORY_LIMIT bounds selections that differ on every
+# renewal, for example a Codex quota signal registered again before each renewal. 16 entries of about 2.2 KB fit in one
+# ledger snapshot event (ledger_model.SNAPSHOT_BUDGET, 60 KiB). The list only grows at its end, and no entry is changed
+# or removed, so the ledger records each change as an append (ledger_model.diff_ops).
+QUOTA_SELECTION_HISTORY_LIMIT = 16
+# decision.context_sha256 hashes the whole context, so it moves with the lineage position.
+LEASE_RENEWAL_PARTS = {'decision': ('issued_at', 'expires_at', 'context_sha256'),
+                       'context': ('lineage_digest', 'index_head')}
+
+
+def selection_without_renewal(selection):
+    """The selection without the parts a lease renewal changes on its own (LEASE_RENEWAL_PARTS)."""
+    result = dict(selection)
+    for key, parts in LEASE_RENEWAL_PARTS.items():
+        if isinstance(result.get(key), dict):
+            result[key] = {name: value for name, value in result[key].items() if name not in parts}
+    return result
+
+
+def keep_replaced_selection(task, replaced):
+    """Append a copy of the replaced selection to quota_selection_history, unless it only renews the last entry's lease
+    or the list already holds QUOTA_SELECTION_HISTORY_LIMIT entries."""
+    history = task.setdefault('quota_selection_history', [])
+    if history and selection_without_renewal(history[-1]) == selection_without_renewal(replaced):
+        return
+    if len(history) >= QUOTA_SELECTION_HISTORY_LIMIT:
+        return
+    history.append(json.loads(json.dumps(replaced)))
+
+
 def advance_selection(root, task, *, pending_allocation=None, pending_start=None):
     """Rebind only an authorized allocation transition without extending its lease."""
     saved = task.get('quota_selection') or {}
@@ -2985,7 +3022,7 @@ def advance_selection(root, task, *, pending_allocation=None, pending_start=None
             or old_decision.get('outcome') != current['decision']['outcome']
             or saved.get('signals') != current['signals'] or saved.get('excluded') != current['excluded']):
         raise ValueError('selection transition changed decision or non-lineage scope')
-    task.setdefault('quota_selection_history', []).append(json.loads(json.dumps(saved)))
+    keep_replaced_selection(task, saved)
     decision = current['decision']
     decision['issued_at'] = old_decision['issued_at']
     decision['expires_at'] = min(decision['expires_at'], old_decision['expires_at'])
@@ -3815,7 +3852,7 @@ def run(args, root):
                 if verifier is None or verifier(root, task) is not True:
                     raise ValueError('a different selection requires settled prior workers and helpers')
             if previous:
-                task.setdefault('quota_selection_history', []).append(previous)
+                keep_replaced_selection(task, previous)
             if outcome.get('status') == 'selected':
                 task['quota_selection'] = {'source': {'path': str(args.selection_file), 'sha256': args.selection_sha256},
                                            'context': proposal['context'], 'decision': proposal['decision'],
@@ -4682,7 +4719,7 @@ def run(args, root):
             if (updated['decision']['outcome'] != previous_selection['decision']['outcome']
                     or updated['signals'] != previous_selection['signals']):
                 raise ValueError('quota selection changed while reserving the attempt')
-            task.setdefault('quota_selection_history', []).append(json.loads(json.dumps(previous_selection)))
+            keep_replaced_selection(task, previous_selection)
             updated['decision']['issued_at'] = previous_selection['decision']['issued_at']
             updated['decision']['expires_at'] = min(updated['decision']['expires_at'],
                                                      previous_selection['decision']['expires_at'])

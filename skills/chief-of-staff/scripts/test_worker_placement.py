@@ -1575,6 +1575,7 @@ class PlacementTest(unittest.TestCase):
         from datetime import datetime as real_datetime, timedelta
         world = self.world('hc')
         task = self.auto_claude_task(route='hc')
+        reserved = tasks.read_task(self.root, task)
         # A process that predates the start intent, for the recovery identity check.
         early = subprocess.Popen([str(NATIVE), '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)
@@ -1595,7 +1596,7 @@ class PlacementTest(unittest.TestCase):
             @classmethod
             def now(cls, tz=None):
                 return real_datetime.now(tz) + timedelta(seconds=skew[0])
-        context = dict(world=world, task=task, early=early, expected=expected, skew=skew,
+        context = dict(world=world, task=task, reserved=reserved, early=early, expected=expected, skew=skew,
                        launch_file=launch_file, reservation={'attempt': attempt['number'], 'nonce': attempt['nonce']})
         patch.object(placement, 'native', self.hc_worker_native(world, context, skew=61 if expire else None)).start()
         patch.object(tasks, 'datetime', Clock).start()
@@ -1616,6 +1617,104 @@ class PlacementTest(unittest.TestCase):
         request = self.root / task / 'selection.json'
         return tasks.run(tasks.parser().parse_args(['quota', task, '--owner', self.owner, '--selection-file', str(request),
             '--selection-sha256', hashlib.sha256(request.read_bytes()).hexdigest()]), self.root)
+
+    SELECTION_HISTORY_LIMIT = 16   # the documented maximum of quota_selection_history (tasks_impl.py)
+
+    def register_selection_copy(self, task, name):
+        """Register the fixture's selection request again from a copy named `name`: a selection with a new source."""
+        directory = self.root / task
+        request = directory / name
+        request.write_bytes((directory / 'selection.json').read_bytes())
+        tasks.run(tasks.parser().parse_args(['quota', task, '--owner', self.owner, '--selection-file', str(request),
+            '--selection-sha256', hashlib.sha256(request.read_bytes()).hexdigest()]), self.root)
+        return str(request)
+
+    def test_lease_renewals_keep_the_selection_history_small(self):
+        # 2026-12-21: renewing a running worker's 60-second lease about once a minute appended a full copy of the
+        # replaced selection each time; two tasks reached 51 copies (109 KB) in two hours.
+        import ledger_model
+        from datetime import datetime as real_datetime, timedelta
+        self.world()
+        task = self.auto_claude_task()
+        registered = tasks.read_task(self.root, task)
+        skew = [0]
+        class Clock(real_datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return real_datetime.now(tz) + timedelta(seconds=skew[0])
+        patch.object(tasks, 'datetime', Clock).start()
+        path = tasks.task_path(self.root, task)
+        for _ in range(40):
+            skew[0] += 70
+            before = json.loads(path.read_bytes())
+            self.renew_selection(task)
+            changes, _ = ledger_model.task_changes(before, json.loads(path.read_bytes()))
+            self.assertLessEqual({change['op'] for change in changes if change['path'][0] == 'quota_selection_history'},
+                                 {'append'}, 'a renewal changed or removed a selection history entry')
+        saved = tasks.read_task(self.root, task)
+        history = saved['quota_selection_history']
+        # Kept: the registered selection the reservation replaced, and the reserved selection as first issued.
+        self.assertEqual(history, [registered['quota_selection_history'][0], registered['quota_selection']])
+        self.assertLess(len(json.dumps(history)), 8 * 1024)
+        self.assertEqual(saved['quota_selection']['reservation'], registered['quota_selection']['reservation'])
+        self.assertGreaterEqual(saved['quota_selection']['decision']['issued_at'],
+                                registered['quota_selection']['decision']['issued_at'] + 40 * 70)
+        self.assertEqual(sum(item.get('note') == 'Registered recomputed quota selection' for item in saved['history']),
+                         41, 'each renewal stays in the task history')
+
+    def test_renewals_of_a_started_worker_keep_the_selection_history_small(self):
+        # Opening and starting the worker moves the reserved selection's lineage position, as the live renewals did
+        # (19 moves in two hours); a selection that changed only there and in its lease keeps no copy.
+        context = self.hc_lease_expiry_open(expire=False)
+        task, reserved = context['task'], context['reserved']
+        for _ in range(5):
+            context['skew'][0] += 70
+            self.renew_selection(task)
+        saved = tasks.read_task(self.root, task)
+        self.assertNotEqual(saved['quota_selection']['context']['index_head'],
+                            reserved['quota_selection']['context']['index_head'])
+        self.assertEqual(saved['quota_selection_history'],
+                         [reserved['quota_selection_history'][0], reserved['quota_selection']])
+
+    def test_selection_history_keeps_each_new_source_up_to_its_limit(self):
+        self.world()
+        task = self.auto_claude_task(reserve=False)
+        replaced = [str(self.root / task / 'selection.json')]
+        kept = []
+        for index in range(self.SELECTION_HISTORY_LIMIT + 4):
+            source = self.register_selection_copy(task, f'selection-{index}.json')
+            history = tasks.read_task(self.root, task)['quota_selection_history']
+            self.assertEqual(history[:len(kept)], kept, 'a registration changed or removed an earlier entry')
+            kept = history
+            replaced.append(source)
+        saved = tasks.read_task(self.root, task)
+        self.assertEqual([entry['source']['path'] for entry in saved['quota_selection_history']],
+                         replaced[:self.SELECTION_HISTORY_LIMIT])
+        self.assertEqual(saved['quota_selection']['source']['path'], replaced[-1])
+
+    def test_selection_history_keeps_a_return_to_an_earlier_source(self):
+        self.world()
+        task = self.auto_claude_task(reserve=False)
+        sources = [str(self.root / task / 'selection.json')]
+        for name in ('a.json', 'b.json', 'a.json', 'b.json'):
+            sources.append(self.register_selection_copy(task, name))
+        history = tasks.read_task(self.root, task)['quota_selection_history']
+        self.assertEqual([entry['source']['path'] for entry in history], sources[:-1])
+
+    def test_selection_history_over_the_limit_keeps_every_entry(self):
+        # Tasks saved before the limit hold up to 51 entries; the ledger never rewrites them.
+        self.world()
+        task = self.auto_claude_task(reserve=False)
+        saved = tasks.read_task(self.root, task)
+        earlier = []
+        for index in range(self.SELECTION_HISTORY_LIMIT + 3):
+            entry = copy.deepcopy(saved['quota_selection'])
+            entry['source']['path'] = str(self.root / task / f'old-{index}.json')
+            earlier.append(entry)
+        saved['quota_selection_history'] = earlier
+        tasks.save_task(self.root, saved)
+        self.register_selection_copy(task, 'next.json')
+        self.assertEqual(tasks.read_task(self.root, task)['quota_selection_history'], earlier)
 
     def test_hc_lease_expiry_during_native_run_finishes_the_same_start(self):
         import placement
@@ -3194,7 +3293,7 @@ class PlacementTest(unittest.TestCase):
             '--route', route, '--plan', str(plan), '--reason', 'fixture']), self.root)
         return new['id']
 
-    def auto_claude_task(self, route='herdr1'):
+    def auto_claude_task(self, route='herdr1', reserve=True):
         import placement
         patch.object(Path, 'home', return_value=self.home).start()
         self.addCleanup(patch.stopall)
@@ -3245,9 +3344,10 @@ class PlacementTest(unittest.TestCase):
         request.write_text(json.dumps(selection))
         tasks.run(tasks.parser().parse_args(['quota', task['id'], '--owner', self.owner, '--selection-file', str(request),
             '--selection-sha256', hashlib.sha256(request.read_bytes()).hexdigest()]), self.root)
-        tasks.run(tasks.parser().parse_args(['attempt', task['id'], '--owner', self.owner, '--kind', 'claude',
-            '--model', 'opus', '--effort', 'high', '--profile', 'dev', '--route', route,
-            '--plan', str(plan_file), '--reason', 'fixture']), self.root)
+        if reserve:
+            tasks.run(tasks.parser().parse_args(['attempt', task['id'], '--owner', self.owner, '--kind', 'claude',
+                '--model', 'opus', '--effort', 'high', '--profile', 'dev', '--route', route,
+                '--plan', str(plan_file), '--reason', 'fixture']), self.root)
         return task['id']
 
     AGY_LABELS = {'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)', 'gemini-4-hydrogen-medium': 'Gemini 4 Hydrogen (Medium)',
