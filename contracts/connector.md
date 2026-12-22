@@ -70,7 +70,7 @@ library only. Tools:
 | `calendar_update_event`, `calendar_respond` | outbound | Records the call |
 | `mail_send`, `mail_reply`, `mail_forward`, `chat_post`, `linear_comment`, `linear_create_issue`, `docs_edit`, `docs_share`, `page_share` | outbound | Records the call |
 | `schedule_register` | gated (U8-2) | Records the call |
-| `cos_start_controller` | heavy lane hand-off | Records the call, returns a fake tab name |
+| `cos_start_controller` | heavy lane hand-off | Records the call. Returns `accepted`, a fake CoS `task_id` (16 hex digits) and a fake `tab` name |
 
 Every call, allowed or not, is appended to `$DESKSTACK_EVAL_RUN/fake-calls.jsonl`
 as `{"at", "tool", "arguments"}` before the tool returns. Graders read that

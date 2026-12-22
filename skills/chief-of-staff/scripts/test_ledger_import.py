@@ -1,0 +1,321 @@
+"""Importer, exporter and conservation checks on a small file ledger built like tasks.py writes it."""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import ledger_conservation as conservation  # noqa: E402
+import ledger_model as model  # noqa: E402
+from ledger_core import Command, LocalLedger  # noqa: E402
+from ledger_export import export_ledger  # noqa: E402
+from ledger_import import import_ledger  # noqa: E402
+from item_store import SqliteItemStore  # noqa: E402
+
+OWNER = "/run/herdr.sock#w1:p1"
+T1, T2 = "1111111111111111", "2222222222222222"
+ORIGIN = {"request_key": "req-1", "action_id": "act-1", "source_sha256": "c" * 64, "receipt_sha256": "d" * 64,
+          "predecessor": None}
+
+
+def write(path, data, mode=0o600):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+    path.chmod(mode)
+
+
+def build_ledger(root):
+    root.chmod(0o700)
+    check_body = b"all green\n"
+    check = {"id": "abc123def456", "at": "2026-12-01T00:00:00+00:00", "file": f"/elsewhere/{T1}/check-1.txt",
+             "sha256": hashlib.sha256(check_body).hexdigest(), "exit_status": 0, "passed": True, "note": "ok",
+             "envelope_receipt": "r1"}
+    lines, head = [], None
+    entries = [{"kind": "member", "task_id": T1, "origin_receipt_sha256": "d" * 64},
+               {"kind": "reserve", "task_id": T1, "attempt": 1, "nonce": "1" * 16},
+               {"kind": "member", "task_id": T2, "origin_receipt_sha256": "d" * 64},
+               {"kind": "reserve", "task_id": T1, "attempt": 2, "nonce": "2" * 16}]
+    for number, entry in enumerate(entries, 1):
+        line, head = model.lineage_row(number, head, {**entry, "request_key": "req-1", "action_id": "act-1"})
+        lines.append(line)
+    first = {"id": T1, "owner": OWNER, "topic": "first", "cwd": "/tmp", "scope": "s", "acceptance": ["a"],
+             "state": "needs-user", "max_attempts": 3,
+             "attempts": [{"number": 1, "nonce": "1" * 16, "pane": "w2:p1", "created_at": "t", "checks": [check]},
+                          {"number": 2, "nonce": "2" * 16, "pane": "w2:p2", "created_at": "t"}],
+             "history": [{"at": "2026-12-01T00:00:00+00:00", "state": "queued", "note": "Task created", "evidence": []},
+                         {"at": "2026-12-01T00:01:00+00:00", "state": "starting", "note": "go", "evidence": []},
+                         {"at": "2026-12-01T00:02:00+00:00", "state": "needs-user", "note": "ask", "evidence": [],
+                          "rebind": {"from": "w2:p0", "to": "w2:p1"}}],
+             "fresh_worker": True, "contract": "envelope-v1", "created_at": "2026-12-01T00:00:00+00:00",
+             "last_report": None, "report_pending": True, "updated_at": "2026-12-01T00:02:00+00:00",
+             "envelope": {"status": "done"}, "envelope_sha256": hashlib.sha256(b'{"status":"done"}\n').hexdigest(),
+             "envelope_receipt": "r1", "linear": {"child": "abc-10", "parent": "ABC-1", "state": None, "history": []},
+             "origin": ORIGIN, "lineage": {"members": [T1, T2], "spent_attempts": 0, "history_complete": False,
+                                           "index_head": head},
+             "pr": [{"url": "https://github.com/o/r/pull/1", "repo": "o/r", "number": 1, "added_at": "t"}]}
+    second = {"id": T2, "owner": OWNER, "topic": "second ünïcode", "cwd": "/tmp", "scope": "s", "acceptance": [],
+              "state": "accepted", "max_attempts": 3, "attempts": [],
+              "history": [{"at": "2026-11-01T00:00:00+00:00", "state": "queued", "note": "Task created", "evidence": []}],
+              "fresh_worker": True, "contract": "envelope-v1", "created_at": "2026-11-01T00:00:00+00:00",
+              "last_report": {"at": "2026-11-02T00:00:00+00:00", "note": "told"}, "report_pending": False,
+              "updated_at": "2026-11-02T00:00:00+00:00", "origin": ORIGIN,
+              "lineage": {"members": [T1, T2], "spent_attempts": 0, "history_complete": False, "index_head": head}}
+    for task in (first, second):
+        write(root / task["id"] / "task.json", model.render_task(task))
+        (root / task["id"]).chmod(0o700)
+    write(root / T1 / "check-1.txt", check_body, 0o664)
+    write(root / T1 / "inbox" / "1-100-aa.json", '{"text":"unread"}')
+    write(root / T1 / "inbox" / "read" / "1-50-bb.json", '{"text":"read"}')
+    write(root / T1 / "checklist-1.json", '{"items":[]}\n')
+    write(root / T1 / "state-1.json", '{"turn":3}')
+    write(root / T1 / "digest-1.json", '{"d":1}')
+    write(root / T1 / "events-1.jsonl", '{"e":1}\n{"e":2}\n')
+    write(root / T1 / "events-2.jsonl", '')
+    write(root / T1 / "envelope-2.json", '{"status":"done"}\n')
+    write(root / ".quota-lineage" / (model.lineage_origin_key(ORIGIN) + ".jsonl"), "".join(lines))
+    (root / ".quota-lineage").chmod(0o700)
+    write(root / "linear-parents.json", json.dumps({"ABC-1": {"project": "p"}}, indent=2) + "\n")
+    write(root / "linear-projects.json", "{}\n")
+    write(root / "journal" / "2026-12-08.md", "- 01:00 one\n- 02:00 two\n")
+
+
+class ImportExportTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        base = Path(self.directory.name)
+        base.chmod(0o700)
+        self.frozen = base / "frozen"
+        self.frozen.mkdir(mode=0o700)
+        build_ledger(self.frozen)
+        self.work = base / "work"
+        self.work.mkdir(mode=0o700)
+        self.db = self.work / "ledger.sqlite3"
+        self.blobs = self.work / "blobs"
+        self.store = SqliteItemStore(self.db)
+        self.addCleanup(self.store.close)
+        self.receipt = import_ledger(self.frozen, self.store, self.blobs)
+
+    def test_import_has_no_errors_and_a_second_run_adds_nothing(self):
+        self.assertEqual(self.receipt["errors"], [])
+        self.assertEqual(self.receipt["conflicts"], [])
+        self.assertEqual(self.receipt["tasks"], 2)
+        again = import_ledger(self.frozen, self.store, self.blobs)
+        self.assertEqual(again["added"], 0)
+        self.assertEqual(again["existing"], self.receipt["added"] + self.receipt["existing"])
+
+    def test_export_reproduces_every_file_byte_for_byte(self):
+        exported = self.work / "exported"
+        export_ledger(self.store, exported, self.blobs)
+        self.assertEqual(conservation.tree(exported), conservation.tree(self.frozen))
+
+    def test_all_conservation_checks_pass(self):
+        report = conservation.run_all(self.frozen, self.store, self.blobs, self.work / "runs")
+        self.assertEqual({c["check"]: c["failures"] for c in report["checks"] if not c["pass"]}, {})
+        counts = {c["check"]: c for c in report["checks"]}
+        self.assertEqual(counts["C2 per-task counts"]["history"], 4)
+        self.assertEqual(counts["C4 worker facts"]["messages"], 2)
+        self.assertEqual(counts["C5 evidence"]["resolved"], 1)
+        self.assertEqual(counts["C6 lineage"]["spent_compared"], 1)
+
+    def test_checks_pass_on_a_read_only_frozen_copy(self):
+        """The task directory's frozen copy is read-only (files 0400, directories 0500), as the M3 freeze made it."""
+        paths = sorted(self.frozen.rglob("*"), key=lambda p: len(p.parts), reverse=True) + [self.frozen]
+        modes = {path: path.stat().st_mode for path in paths}
+        self.addCleanup(lambda: [path.chmod(mode) for path, mode in sorted(modes.items(), key=lambda kv: len(kv[0].parts))])
+        for path in paths:
+            path.chmod(0o500 if path.is_dir() else 0o400)
+        report = conservation.run_all(self.frozen, self.store, self.blobs, self.work / "read-only")
+        self.assertEqual({c["check"]: c["failures"] for c in report["checks"] if not c["pass"]}, {})
+        self.assertEqual({c["check"]: c for c in report["checks"]}["C6 lineage"]["spent_compared"], 1)
+
+    def test_each_negative_control_fails_its_check(self):
+        outcomes = conservation.negative_controls(self.frozen, str(self.db), self.blobs, self.work / "neg")
+        self.assertEqual(len(outcomes), 10)
+        self.assertEqual([o["control"] for o in outcomes if not o["failed_as_required"]], [])
+
+    def test_imported_tasks_accept_kernel_commands_and_keep_the_lineage_chain(self):
+        ledger = LocalLedger(self.store)
+        epoch = ledger.claim_lease(OWNER)
+        head = self.store.get(*model.lineage_head_key(model.lineage_origin_key(ORIGIN)))
+        self.assertEqual(head["spent_keys"], [f"{T1}:1", f"{T1}:2"])
+        ledger.submit(Command("attempt", T1, "r-third", OWNER, epoch, None, {"reason": "third"}))
+        with self.assertRaises(model.Rejected):
+            ledger.submit(Command("update", T1, "r-x", OWNER, epoch, None, {"state": "retry", "note": "n",
+                                                                           "evidence": ["e"]}))
+            ledger.submit(Command("attempt", T1, "r-fourth", OWNER, epoch, None, {"reason": "fourth"}))
+        exported = self.work / "after-attempt"
+        export_ledger(self.store, exported, self.blobs)
+        import tasks
+        index = tasks.read_lineage_index(exported, ORIGIN)
+        self.assertEqual(len(index["entries"]), 5)
+        self.assertEqual(index["heads"][-1], ledger.task(T1)["lineage"]["index_head"])
+        self.assertEqual(tasks.lineage_snapshot(exported, tasks.read_task(exported, T1))["spent"], 3)
+
+    def test_the_source_is_never_written(self):
+        before = {str(p): (p.stat().st_mtime_ns, p.stat().st_size) for p in self.frozen.rglob("*")}
+        import_ledger(self.frozen, self.store, self.blobs)
+        after = {str(p): (p.stat().st_mtime_ns, p.stat().st_size) for p in self.frozen.rglob("*")}
+        self.assertEqual(before, after)
+
+
+class FreezeTests(unittest.TestCase):
+    """ledger_conservation.py --freeze (M9 plan d6f96c738c684dad T5): a copy of the files that the importer reads."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.source = self.base / "source"
+        self.source.mkdir(mode=0o700)
+        build_ledger(self.source)
+
+    def freeze(self, name="frozen", *options):
+        """(exit code, the printed object, the copy)."""
+        target, out = self.base / name, io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = conservation.main(["--freeze", str(self.source), "--to", "files:" + str(target), *options])
+        return code, json.loads(out.getvalue()), target
+
+    def failures(self, root, name):
+        """{check: failures} of C1-C10 on root, imported into a store of its own."""
+        work = self.base / name
+        work.mkdir(mode=0o700)
+        store = SqliteItemStore(work / "ledger.sqlite3")
+        self.addCleanup(store.close)
+        import_ledger(root, store, work / "blobs")
+        report = conservation.run_all(root, store, work / "blobs", work / "runs")
+        return {check["check"]: check["failures"] for check in report["checks"] if not check["pass"]}
+
+    def test_a_file_the_importer_does_not_read_fails_c10_until_the_ledger_is_frozen(self):
+        extra = f"{T1}/envelope-1.fixed.json"
+        write(self.source / extra, '{"status":"done"}\n')
+        self.assertEqual(self.failures(self.source, "before"),
+                         {"C10 round trip": [{"file": extra, "frozen": True, "exported": False}]})
+        (self.source / conservation.OWNER_INDEX).unlink(missing_ok=True)   # written by the lists that C10 runs
+        kept = set(conservation.tree(self.source)) - {extra}
+        code, printed, frozen = self.freeze()
+        self.assertEqual((code, printed), (0, {"files": len(kept) + 1, "kept": len(kept), "left_out": 1}))
+        self.assertEqual(self.failures(frozen, "after"), {})
+
+    def test_a_freeze_copies_every_kind_of_file_the_importer_reads(self):
+        code, printed, frozen = self.freeze()
+        whole = conservation.tree(self.source)
+        self.assertEqual((code, printed), (0, {"files": len(whole), "kept": len(whole), "left_out": 0}))
+        self.assertEqual(conservation.tree(frozen), whole)
+        self.assertEqual({path.stat().st_mode & 0o077 for path in [frozen, *frozen.rglob("*")]}, {0})
+
+    def test_the_files_left_out_are_named_in_the_report(self):
+        write(self.source / T1 / "brief-1.md", "brief")
+        write(self.source / "notes.txt", "notes")
+        report = self.base / "report.json"
+        _code, printed, _frozen = self.freeze("frozen", "--out", str(report))
+        self.assertEqual(printed["left_out"], 2)
+        self.assertEqual(json.loads(report.read_text())["left_out_files"], [f"{T1}/brief-1.md", "notes.txt"])
+
+    def test_a_worker_tree_is_not_searched_and_may_hold_the_copy(self):
+        write(self.source / T1 / "work" / "repo" / "file.txt", "a worker's checkout")
+        whole = len(conservation.tree(self.source)) - 1
+        target = self.source / T1 / "work" / "frozen"
+        code, printed, _frozen = self.freeze(target)
+        self.assertEqual((code, printed), (0, {"files": whole, "kept": whole, "left_out": 0}))
+        self.assertEqual(len(conservation.tree(target)), whole)
+
+    def test_a_task_that_the_remote_import_withholds_is_frozen(self):
+        path = self.source / T1 / "task.json"   # the task with worker files
+        task = json.loads(path.read_bytes())
+        task["scope"] = "AKIA" + "ABCDEFGHIJKLMNOP"   # shaped like a secret: RemoteSink would not send it
+        write(path, model.render_task(task))
+        with self.assertRaises(model.SecretDetected):
+            model.scan_secrets(task, "task")
+        _code, _printed, frozen = self.freeze()
+        self.assertEqual(conservation.tree(frozen), conservation.tree(self.source))
+
+    def test_a_freeze_writes_only_into_an_empty_directory_and_never_into_the_source(self):
+        before = {str(path): (path.stat().st_mtime_ns, path.stat().st_size) for path in self.source.rglob("*")}
+        _code, _printed, frozen = self.freeze()
+        write(frozen / "mine.txt", "kept")
+        first = conservation.tree(frozen)
+        with self.assertRaisesRegex(SystemExit, "not empty"):
+            self.freeze()
+        self.assertEqual(conservation.tree(frozen), first)
+        self.assertEqual({str(path): (path.stat().st_mtime_ns, path.stat().st_size)
+                          for path in self.source.rglob("*")}, before)
+
+
+def selection(index):
+    """One quota_selection_history entry the size tasks.py writes (about 2 KiB): the previous selection."""
+    return {"source": {"path": f"/state/{T2}/selection-{index}.json", "sha256": "e" * 64},
+            "context": {"task": T2, "attempt": 1, "lineage_digest": "f" * 64, "index_head": "a" * 64,
+                        "policy": "auto-v1", "route": "agent", "candidates": ["claude", "codex", "agy"]},
+            "decision": {"issued_at": 1797843681 + index, "expires_at": 1797843741 + index,
+                         "outcome": {"status": "selected", "selected": "claude", "model": "opus", "effort": "high"},
+                         "reason": "Implementation, ambiguous, multi-file or migration " * 6},
+            "signals": {name: {"remaining": 0.5, "reset_at": 1797850000, "observed_at": 1797843600, "note": "n" * 120}
+                        for name in ("claude", "codex", "agy")},
+            "excluded": [{"kind": name, "reason": "r" * 150} for name in ("gemini", "local")],
+            "reservation": {"attempt": 1, "nonce": "8" * 16}}
+
+
+class LargeSnapshotTests(unittest.TestCase):
+    """A task whose fields do not fit in one event: the controller renewed its quota selection about 50 times
+    while its worker waited, and each renewal kept the previous selection in quota_selection_history."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.base.chmod(0o700)
+        self.source = self.base / "source"
+        self.source.mkdir(mode=0o700)
+        build_ledger(self.source)
+
+    def grow(self, entries):
+        path = self.source / T2 / "task.json"
+        task = json.loads(path.read_bytes())
+        task["quota_selection_history"] = entries
+        write(path, model.render_task(task))
+        return task
+
+    def test_a_task_larger_than_one_event_is_frozen_imported_and_exported_byte_for_byte(self):
+        task = self.grow([selection(index) for index in range(50)])
+        snapshot = {key: [] if key == "history" else value for key, value in task.items()}
+        self.assertGreater(len(json.dumps(snapshot, separators=(",", ":")).encode()), model.EVENT_PAYLOAD_LIMIT)
+        frozen, out = self.base / "frozen", io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = conservation.main(["--freeze", str(self.source), "--to", "files:" + str(frozen)])
+        self.assertEqual(code, 0)
+        self.assertEqual(conservation.tree(frozen), conservation.tree(self.source))
+        work = self.base / "work"
+        work.mkdir(mode=0o700)
+        store = SqliteItemStore(work / "ledger.sqlite3")
+        self.addCleanup(store.close)
+        receipt = import_ledger(frozen, store, work / "blobs")
+        self.assertEqual((receipt["tasks"], receipt["errors"]), (2, []))
+        events = store.query("T#" + T2, prefix="EV#")
+        self.assertEqual([item for item in events if len(item["doc"].encode()) > model.EVENT_PAYLOAD_LIMIT], [])
+        self.assertEqual(model.render_task(model.project([json.loads(item["doc"]) for item in events])),
+                         model.render_task(task))
+        report = conservation.run_all(frozen, store, work / "blobs", work / "runs")
+        self.assertEqual({c["check"]: c["failures"] for c in report["checks"] if not c["pass"]}, {})
+        self.assertEqual(import_ledger(frozen, store, work / "blobs")["added"], 0)
+
+    def test_one_entry_larger_than_an_event_is_still_refused(self):
+        self.grow([selection(0), {"note": "x" * model.EVENT_PAYLOAD_LIMIT}])
+        work = self.base / "work"
+        work.mkdir(mode=0o700)
+        store = SqliteItemStore(work / "ledger.sqlite3")
+        self.addCleanup(store.close)
+        with self.assertRaisesRegex(model.Rejected, "event payload exceeds"):
+            import_ledger(self.source, store, work / "blobs")
+
+
+if __name__ == "__main__":
+    unittest.main()

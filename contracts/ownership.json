@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "note": "Every committed path matches exactly one entry. Entries are exact paths or a directory prefix ending in '/'. tools/check_ownership.py fails on a path with no owner, a path with two owners, and on a pull request whose changed paths belong to a stream other than its branch prefix (bootstrap/, stream-a/, stream-b/, stream-c/), unless the pull request carries the contract-change label and touches only contracts/ plus tests of the affected streams.",
+  "note": "Every committed path matches exactly one entry. Entries are exact paths or a directory prefix ending in '/'. tools/check_ownership.py fails on a path with no owner, a path with two owners, and on a pull request whose changed paths belong to a stream other than its branch prefix (bootstrap/, cos/, stream-a/, stream-b/, stream-c/), unless the pull request carries the contract-change label and touches only contracts/ plus tests of the affected streams.",
   "owners": {
     "bootstrap": [
       "README.md",
@@ -20,10 +20,14 @@
       "lib/deskstack/outbound.py",
       "lib/deskstack/connectors/__init__.py",
       "lib/deskstack/connectors/base.py",
+      "lib/deskstack/connectors/harness.py",
       "lib/deskstack/commands/__init__.py",
       "lib/deskstack/commands/contracts.py",
+      "lib/deskstack/commands/ingest.py",
       "lib/deskstack/evals/__init__.py",
       "lib/deskstack/evals/drivers/__init__.py",
+      "hooks/",
+      "monitors/",
       "tools/check_privacy.py",
       "tools/check_ownership.py",
       "tests/__init__.py",
@@ -35,7 +39,8 @@
       "tests/test_privacy_gate.py",
       "tests/test_ownership_gate.py",
       "tests/test_cli_dispatch.py",
-      "docs/streams.md"
+      "docs/streams.md",
+      "docs/foundation.md"
     ],
     "A": [
       "skills/secretary/SKILL.md",
@@ -43,13 +48,21 @@
       "skills/secretary/references/worker-rules.md",
       "skills/secretary/references/setup.md",
       "skills/secretary/references/board.md",
+      "skills/p1-decider/",
+      "skills/p2-guardrails/",
+      "skills/p3-numbers/",
+      "skills/p4-reversibility/",
+      "skills/b1-goal-ops/",
+      "skills/b2-request-letter/",
+      "skills/b3-decision-notice/",
+      "skills/post-meeting/",
+      "skills/structure/",
       "commands/secretary.md",
       "settings/guardrails.json",
       "config/routing.json",
       "config/models.json",
       "config/skill-index.json",
       "config/loops.json",
-      "lib/deskstack/ledger.py",
       "lib/deskstack/decisions.py",
       "lib/deskstack/journal.py",
       "lib/deskstack/questions.py",
@@ -59,13 +72,12 @@
       "lib/deskstack/skills_index.py",
       "lib/deskstack/envprobe.py",
       "lib/deskstack/setup_flow.py",
+      "lib/deskstack/scheduler.py",
       "lib/deskstack/settings_gen.py",
       "lib/deskstack/worker_brief.py",
-      "lib/deskstack/cos_reader.py",
       "lib/deskstack/board.py",
       "lib/deskstack/metrics.py",
       "lib/deskstack/commands/route.py",
-      "lib/deskstack/commands/ledger.py",
       "lib/deskstack/commands/decide.py",
       "lib/deskstack/commands/board.py",
       "lib/deskstack/commands/env.py",
@@ -74,17 +86,24 @@
       "lib/deskstack/commands/journal.py",
       "lib/deskstack/commands/metrics.py",
       "lib/deskstack/evals/drivers/foundation.py",
-      "tests/a/",
-      "docs/foundation.md"
+      "tests/a/"
     ],
     "B": [
       "skills/secretary/references/loop-l1.md",
+      "skills/secretary/references/loop-l2.md",
+      "skills/secretary/references/loop-l3.md",
+      "skills/secretary/references/loop-l4.md",
       "skills/meeting-prep/",
       "lib/deskstack/loops/",
       "lib/deskstack/digest.py",
       "lib/deskstack/commands/l1.py",
+      "lib/deskstack/commands/l2.py",
+      "lib/deskstack/commands/l3.py",
+      "lib/deskstack/commands/l4.py",
+      "lib/deskstack/commands/loops.py",
       "lib/deskstack/commands/digest.py",
       "lib/deskstack/evals/drivers/meeting.py",
+      "lib/deskstack/evals/drivers/inbox.py",
       "tests/b/",
       "docs/loop-l1.md"
     ],
@@ -110,6 +129,16 @@
       "tests/c/",
       "docs/evals.md",
       "docs/real-run.md"
+    ],
+    "cos": [
+      "skills/chief-of-staff/",
+      "skills/retro/",
+      "agents/",
+      ".github/workflows/cos.yml",
+      "tests/cos/",
+      "lib/deskstack/ledger.py",
+      "lib/deskstack/cos_reader.py",
+      "lib/deskstack/commands/ledger.py"
     ]
   }
 }

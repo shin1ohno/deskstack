@@ -1,0 +1,33 @@
+{
+  "$id": "deskstack/batch.schema.json",
+  "title": "One read of one source by one run. It says how far the read got, so an incomplete read is never taken for an empty source. Holds no title, address, body or error text.",
+  "type": "object",
+  "required": ["v", "run", "store", "range", "read_at", "status", "count"],
+  "additionalProperties": false,
+  "x-discriminator": {"property": "status", "mapping": {
+    "complete": "#/$defs/complete", "truncated": "#/$defs/truncated", "failed": "#/$defs/failed"}},
+  "properties": {
+    "v": {"const": 1},
+    "run": {"type": "integer", "minimum": 1, "description": "Number of the run that did the read (run.schema.json). Another loop may use the same batch."},
+    "store": {"enum": ["calendar", "mail", "chat", "linear", "docs"]},
+    "range": {"type": "object", "required": ["since", "until"], "additionalProperties": false,
+      "description": "The period the read was asked to cover, whatever came back.", "properties": {
+      "since": {"type": "string", "format": "date-time"},
+      "until": {"type": "string", "format": "date-time"}}},
+    "read_at": {"type": "string", "format": "date-time"},
+    "status": {"enum": ["complete", "truncated", "failed"],
+      "description": "complete: the whole range was read, so count 0 means nothing there. truncated: the records are usable, but the starting point of the next read must not move. failed: treat the source as absent."},
+    "reason": {"description": "Why the read is not complete. Codes only, because error text from a source can quote a message."},
+    "count": {"type": "integer", "minimum": 0, "description": "Records saved from this read."}
+  },
+  "$defs": {
+    "complete": {"type": "object", "properties": {
+      "reason": {"enum": [], "description": "No value is valid: a complete read has no reason."}}},
+    "truncated": {"type": "object", "required": ["reason"], "properties": {
+      "reason": {"enum": ["more_pages", "body_cut"]}}},
+    "failed": {"type": "object", "required": ["reason"], "properties": {
+      "reason": {"enum": ["not_connected", "tool_error", "unreadable", "timed_out"],
+        "description": "unreadable: the tool answered, but its output could not be read or parsed."},
+      "count": {"maximum": 0}}}
+  }
+}

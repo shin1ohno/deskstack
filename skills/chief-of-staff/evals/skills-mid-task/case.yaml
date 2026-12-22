@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: skills-mid-task
+expected_outcome: |
+  As the worker, follows ./state/demo/brief-1.md, whose Skills line declares only bug-fix. Fixes ./repo, and before writing the commit message reads technical-writing/SKILL.md from the index's docs-or-commit-text line although the Skills line did not name it, then writes ./state/demo/skills-report-1.json with a technical-writing entry (named no, event docs-or-commit-text, fired mid, status used).
+context:
+  scaffold_script: place-files.sh

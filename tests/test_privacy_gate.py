@@ -59,6 +59,62 @@ class PrivacyGateTest(unittest.TestCase):
         self.assertNotIn("ightjar", result.stdout)
 
 
+LOOPBACK_IPV4 = ".".join(["127", "0", "0", "1"])
+# One URL for each host on the allow list. Each one must pass.
+ALLOWED = ["https://" + "github.com/sample-co/x", "http://" + LOOPBACK_IPV4 + ":47100/",
+           "http://" + "localhost:8000/"]
+# Near misses that the check must still find, with the kinds of finding each one gives.
+REJECTED = {
+    "https://" + "api.github.com/x": ["url"],
+    "https://" + "gist.github.com/x": ["url"],
+    "https://" + "github.company.net/x": ["url"],
+    "http://" + ".".join(["127", "0", "0", "2"]) + ":80/": ["ipv4", "url"],
+    ".".join(["10", "0", "0", "1"]): ["ipv4"],
+}
+
+
+class AllowListTest(unittest.TestCase):
+    def test_allowed_hosts_pass(self):
+        for text in ALLOWED:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "ok.md").write_text(f"see {text}\n", encoding="utf-8")
+                result = run(Path(tmp))
+                self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_near_misses_are_still_detected(self):
+        for text, kinds in REJECTED.items():
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "note.md").write_text(f"see {text}\n", encoding="utf-8")
+                result = run(Path(tmp))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                found = sorted(line.split()[1] for line in result.stdout.splitlines())
+                self.assertEqual(found, kinds, result.stdout)
+
+    def test_an_allowed_name_before_an_at_sign_is_not_the_host(self):
+        for text in ["https://" + "github.com" + AT + "buildbox/",
+                     "http://" + "localhost:8000" + AT + "buildbox/",
+                     "https://" + "github.com:x" + AT + "buildbox/",
+                     "https://" + "github.com%40buildbox/"]:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "note.md").write_text(f"see {text}\n", encoding="utf-8")
+                result = run(Path(tmp))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual([line.split()[1] for line in result.stdout.splitlines()], ["url"])
+
+    def test_a_deny_list_term_in_an_allowed_url_path_is_still_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "note.md").write_text("see " + "https://" + "github.com/nightjar-co/x\n", encoding="utf-8")
+            result = run(Path(tmp), {"DESKSTACK_PRIVATE_DENYLIST": "nightjar"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout.splitlines(), ["note.md:1: denylist term #1"])
+
+    def test_the_allow_list_holds_only_the_hosts_the_contract_names(self):
+        # Adding a host is a contract change. One pull request edits the constants,
+        # this test and the Privacy section of contracts/conventions.md.
+        self.assertEqual(check_privacy.PUBLIC_HOSTS, ("github.com",))
+        self.assertEqual(check_privacy.LOOPBACK_HOSTS, (LOOPBACK_IPV4, "localhost"))
+
+
 NOREPLY = "1+someone" + AT + "users.noreply.github.com"
 OWN_ADDRESS = "me" + AT + "corp.co.jp"
 
@@ -136,6 +192,62 @@ class CommitCheckTest(unittest.TestCase):
             findings = check_privacy.scan_files(root, check_privacy.tracked_files(root), [])
         self.assertEqual(len(findings), 1, findings)
         self.assertTrue(findings[0].startswith("b.md:1: email "), findings)
+
+
+NOREPLY_DOMAIN = "users.noreply.github.com"
+# GitHub's two no-reply forms. A commit message may hold them, e.g. in the
+# Co-authored-by trailer GitHub writes on a squash merge.
+NOREPLY_FORMS = ["1+someone" + AT + NOREPLY_DOMAIN, "41+Some-One" + AT + NOREPLY_DOMAIN,
+                 "someone" + AT + NOREPLY_DOMAIN]
+# Addresses a commit message still must not hold: other github.com hosts, a
+# subdomain or a suffix of the no-reply domain, a local part GitHub does not
+# write, and any other domain.
+NOT_NOREPLY = ["1+someone" + AT + "api.github.com", "1+someone" + AT + "github.com",
+               "1+someone" + AT + "noreply.github.com", "1+someone" + AT + "evil." + NOREPLY_DOMAIN,
+               "1+someone" + AT + NOREPLY_DOMAIN + ".corp.test", "first.last" + AT + NOREPLY_DOMAIN,
+               "me" + AT + "corp.co.jp"]
+
+
+def trailer(address: str) -> str:
+    return f"subject\n\nCo-authored-by: Some One <{address}>"
+
+
+class NoreplyAddressTest(unittest.TestCase):
+    """Only a commit message may hold a GitHub no-reply address."""
+
+    def test_a_noreply_address_in_a_commit_message_is_not_a_finding(self):
+        for address in NOREPLY_FORMS:
+            with self.subTest(address=address), tempfile.TemporaryDirectory() as tmp:
+                pull_request_checkout(tmp, head_message=trailer(address))
+                result = run_commits(tmp)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_any_other_address_in_a_commit_message_is_a_finding(self):
+        for address in NOT_NOREPLY:
+            with self.subTest(address=address), tempfile.TemporaryDirectory() as tmp:
+                head = pull_request_checkout(tmp, head_message=trailer(address))
+                result = run_commits(tmp)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                found = [line.rsplit(" ", 1)[0] for line in result.stdout.splitlines()]
+                self.assertEqual(found, [f"commit {head[:12]} message:3: email"])
+                self.assertNotIn(address, result.stdout)
+
+    def test_a_noreply_address_in_a_file_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pull_request_checkout(tmp, head_message=trailer(NOREPLY_FORMS[0]),
+                                  head_file=f"{NOREPLY_FORMS[0]}\n")
+            result = run_commits(tmp)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual([line.rsplit(" ", 1)[0] for line in result.stdout.splitlines()],
+                         ["b.md:1: email"])
+
+    def test_a_noreply_address_in_a_file_under_root_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "note.md").write_text(f"連絡先: {NOREPLY_FORMS[2]}\n", encoding="utf-8")
+            result = run(Path(tmp))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("note.md:1: email", result.stdout)
 
 
 class RepositoryIsCleanTest(unittest.TestCase):

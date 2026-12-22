@@ -1,13 +1,44 @@
 # Status board (contract v1)
 
-The status board (状況ボード) shows four columns from two ledgers: the
-secretary ledger (`DESKSTACK_HOME/ledger.jsonl`, owned by deskstack) and the
-Chief of Staff (CoS) ledger, which deskstack only reads. Command:
+The status board (状況ボード) shows four columns from the unified ledger,
+which holds two kinds of record: item records (the secretary's items, which
+deskstack writes) and task records (the Chief of Staff (CoS) tasks, which
+deskstack only reads). Command:
 `deskstack board [--format markdown|json|agent-board] [--now T]` (stream A).
 
-## Reading the CoS ledger (read-only)
+## Item records and task records (GT14)
 
-deskstack reads the CoS ledger through exactly one door: the Agent Board's own
+Gate GT14: deskstack writes only item records. It reads task records only
+through the Agent Board's JSON export.
+
+### Item records
+
+`lib/deskstack/ledger.py` reads and writes item records through the unified
+ledger's kernel (`skills/chief-of-staff/scripts/ledger_model.py` and
+`ledger_core.ItemLedger`). The kernel defines the item events, the field
+shapes, the lifecycle and the gates GT20 and GT26. The item records live in
+one of two places:
+
+1. Default: `DESKSTACK_HOME/ledger.jsonl` (`schemas/ledger-item.schema.json`).
+   Version 1 rows stay readable. Every row deskstack writes is version 2: one
+   kernel item event, written flat, with `record: "item"` and the item's event
+   number `seq`.
+2. `config.json` key `ledger.root` (absolute path to an existing directory; no
+   default): the unified ledger at that root, opened with
+   `ledger_store.open_items`. The root's own config selects the files store
+   (`<root>/items/events.jsonl`) or the SQLite store. New items open there.
+   `ledger.jsonl` is still read, and an item that only `ledger.jsonl` holds
+   keeps its events there. When both hold an item, the unified ledger's
+   record wins. deskstack never creates the root, and it opens no task record
+   under the root: only the root's `config.json`, the ledger lock and the
+   item records.
+
+The only copy of an item record that leaves the host is the kernel's item
+mirror, and `outbound.md` ("The owner's own ledger") sets its limits.
+
+### Task records (read-only)
+
+deskstack reads task records through exactly one door: the Agent Board's own
 JSON export.
 
 1. `config.json` key `cos.board_rb` (absolute path to the Agent Board script
@@ -20,12 +51,19 @@ JSON export.
 3. Neither set: the CoS source is `absent`; the board still renders the
    secretary items and says so in one line.
 
-deskstack never opens a file under the CoS state directory, never runs
-`tasks.py`, `inbox.py` or any other CoS script, and never writes anything
-outside `DESKSTACK_HOME`. (Gate: `tests/test_cos_readonly.py`, stream A: runs
-the board against a fixture CoS state directory whose files are made
-read-only and whose tree hash is compared before and after, and fails if the
-reader calls anything but the configured dump command or file.)
+The dump's `secretary` section (board.rb's view of the item records) is
+dropped on read. deskstack reads the item records itself, so no item shows
+twice.
+
+deskstack never opens a task record, never runs `tasks.py`, `inbox.py` or any
+other CoS script, and writes nothing outside `DESKSTACK_HOME` except item
+records in the unified ledger that `ledger.root` names. (Gate:
+`tests/a/test_cos_readonly.py`, stream A: runs the board against a fixture CoS
+state directory whose files are made read-only and whose tree hash is
+compared before and after, and fails if the reader calls anything but the
+configured dump command or file. With `ledger.root` set to that directory, a
+board leaves its tree unchanged, and an item write changes only `.lock` and
+`items/`.)
 
 Fields consumed from the dump (unknown fields are ignored; a row missing a
 consumed field goes to `errors`, the rest still render):
@@ -94,6 +132,7 @@ No body text, no attachment content, no free text longer than 120 characters
 
 - A secretary `light_worker` item with no event for 10 minutes gets
   `stalled: true` (principle 23, same window as the Agent Board).
-- "Seen" folding: `deskstack board --fold <id>` appends a ledger `update` with
-  `state` unchanged and `next_action: none`; folded done items leave the `done`
-  column. Done items leave it after 7 days regardless.
+- "Seen" folding: `deskstack board --fold <id>` writes the item's `seen` event
+  (a version 2 row with `op: seen`; in version 1 rows, an `update` with only
+  `next_action: none` after the close). It changes no state, and folded done
+  items leave the `done` column. Done items leave it after 7 days regardless.

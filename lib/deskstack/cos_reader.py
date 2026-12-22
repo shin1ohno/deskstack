@@ -1,10 +1,13 @@
-"""Read the Chief of Staff (CoS) ledger through its one door (contracts/board.md).
+"""Read the Chief of Staff (CoS) task records through their one door (contracts/board.md).
 
-Gate GT14: deskstack only reads the CoS ledger, and only through the Agent
-Board's JSON export. This module either runs the configured `board.rb` with
-`--dump-json --no-gh` (fixed arguments, no stdin, 30 s timeout) or reads the
-configured dump file. It has no function that opens a path under the CoS
-state directory, runs another CoS script or writes anything.
+Gate GT14: deskstack writes only item records to the unified ledger and reads
+its task records only through the Agent Board's JSON export. This module
+either runs the configured `board.rb` with `--dump-json --no-gh` (fixed
+arguments, no stdin, 30 s timeout) or reads the configured dump file. It has
+no function that opens a path under the CoS state directory, runs another CoS
+script or writes anything. The dump's own `secretary` section (board.rb's
+view of the item records) is dropped: deskstack reads its items itself
+(deskstack.ledger), so an item is never shown twice.
 
 config.json:
 
@@ -21,6 +24,8 @@ from dataclasses import dataclass
 from deskstack import clock
 
 TIMEOUT_SECONDS = 30
+# board.rb's top-level key for the item records of the unified ledger.
+ITEM_SECTION = "secretary"
 
 
 @dataclass(frozen=True)
@@ -62,4 +67,5 @@ def read(config: dict) -> CosRead:
         return CosRead("error", None, read_at, f"{type(exc).__name__}: {exc}"[:200])
     if not isinstance(dump, dict):
         return CosRead("error", None, read_at, "dump is not a JSON object")
+    dump.pop(ITEM_SECTION, None)
     return CosRead(mode, dump, read_at)
