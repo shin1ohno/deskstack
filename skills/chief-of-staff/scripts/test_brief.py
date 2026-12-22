@@ -189,6 +189,62 @@ class BriefTest(unittest.TestCase):
         line = next(line for line in self.lines() if line.startswith("Skills: "))
         self.assertNotIn("blast-radius", line)
 
+    def test_remote_store_reads_latest_attempt_despite_stale_export(self):
+        import os
+        import test_remote_store as trs
+        host = trs.Host(self.tmp, "remote")
+        tid = "0123456789abcdef"
+        work1 = str(self.tmp / "w1")
+        work2 = str(self.tmp / "w2")
+        cwd = str(self.tmp / "repo")
+        Path(work2).mkdir()
+        Path(cwd).mkdir()
+        task1 = {
+            **trs.new_task(tid, owner="hc:default#t1"),
+            "cwd": cwd,
+            "acceptance": ["Criterion one."],
+            "attempts": [{"number": 1, "nonce": NONCE, "execution_context": {"work_root": work1}}],
+        }
+        task2 = {
+            **task1,
+            "attempts": [
+                task1["attempts"][0],
+                {"number": 2, "nonce": "fedcba9876543210",
+                 "execution_context": {"work_root": work2, "execution_cwd": cwd}},
+            ],
+        }
+        import item_store
+        import ledger_import
+        seed = self.tmp / "seed"
+        (seed / tid).mkdir(parents=True)
+        (seed / tid / "task.json").write_text(json.dumps(task2), encoding="utf-8")
+        service = item_store.SqliteItemStore(host.service)
+        try:
+            ledger_import.import_ledger(seed, service)
+        finally:
+            service.close()
+        # Corrupt/revert the local task.json export back to attempt 1.
+        (host.root / tid).mkdir(parents=True, exist_ok=True)
+        (host.root / tid / "task.json").write_text(json.dumps(task1), encoding="utf-8")
+        task_dir = host.root / tid
+        env = {**os.environ, "COS_LEDGER_CONFIG": str(host.config), "COS_LEDGER_STATE": str(host.state)}
+        done = subprocess.run(
+            [sys.executable, str(SCRIPT), "--task-dir", str(task_dir), "--pstack-root", str(self.root),
+             "--home", str(self.home), "--events", "bug-fix", "--fields", self.fields(existing="attempt 1 failed")],
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue((task_dir / "brief-2.md").is_file(), list(task_dir.iterdir()))
+        self.assertIn("fedcba9876543210", (task_dir / "brief-2.md").read_text(encoding="utf-8"))
+        roots_file = task_dir / "evidence-roots-2.json"
+        self.assertTrue(roots_file.is_file(), "brief.py must write attempt-scoped evidence-roots-2.json")
+        roots_doc = json.loads(roots_file.read_text(encoding="utf-8"))
+        self.assertEqual((roots_doc["task_id"], roots_doc["attempt"], roots_doc["nonce"]),
+                         (tid, 2, "fedcba9876543210"))
+        self.assertIn(str(Path(work2).resolve()), roots_doc["roots"])
+        self.assertIn(str(Path(cwd).resolve()), roots_doc["roots"])
+        self.assertIn(str(task_dir.resolve()), roots_doc["roots"])
+
 
 if __name__ == "__main__":
     unittest.main()

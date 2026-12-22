@@ -780,5 +780,74 @@ class RemoteInprocStatusTest(RemoteInproc, StatusTest):
     status_reads_nothing = True
 
 
+class RemoteStoreAndEnvelopeTest(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        self.base = Path(tempfile.mkdtemp(prefix="cos-watch-remote-"))
+        self.addCleanup(shutil.rmtree, self.base)
+
+    def test_remote_store_watched_attempts_and_file_item_use_service(self):
+        import item_store
+        import ledger_import
+        import test_remote_store as trs
+        import watch
+        host = trs.Host(self.base, "remote")
+        tid = "0123456789abcdef"
+        live = {
+            **trs.new_task(tid, owner="hc:default#t1"),
+            "state": "running",
+            "attempts": [{"number": 1, "nonce": "a" * 16, "route": "hc", "terminal_id": "t1"}],
+        }
+        stale = {**live, "state": "accepted"}
+        seed = self.base / "seed"
+        (seed / tid).mkdir(parents=True)
+        (seed / tid / "task.json").write_text(json.dumps(live), encoding="utf-8")
+        service = item_store.SqliteItemStore(host.service)
+        try:
+            ledger_import.import_ledger(seed, service)
+        finally:
+            service.close()
+        with host.env():
+            (host.root / tid).mkdir(parents=True, exist_ok=True)
+            (host.root / tid / "task.json").write_text(json.dumps(stale), encoding="utf-8")
+            s = host.open()
+            watched = watch.watched_attempts(s, "hc:default#t1")
+            item = watch.file_item(s, tid)
+        self.assertEqual(len(watched), 1)
+        self.assertEqual(watched[0]["task"], tid)
+        self.assertIsNotNone(item)
+        self.assertEqual(item["task"], tid)
+
+    def test_already_received_or_invalidated_envelope_does_not_wake(self):
+        import hashlib
+        import watch
+        root = self.base / "state"
+        root.mkdir()
+        tid = "0123456789abcdef"
+        tdir = root / tid
+        tdir.mkdir()
+        env_path = tdir / "envelope-1.json"
+        old_bytes = b'{"task":"0123456789abcdef","attempt":1,"status":"done"}\n'
+        env_path.write_bytes(old_bytes)
+        old_sha = hashlib.sha256(old_bytes).hexdigest()
+        for field in ("envelope_sha256", "invalidated_envelope_sha256"):
+            with self.subTest(field=field):
+                task = {
+                    "id": tid, "owner": OWNER, "state": "running",
+                    "attempts": [{"number": 1, "nonce": "a" * 16, "route": "agent",
+                                  **({field: [old_sha]} if field == "invalidated_envelope_sha256" else {})}],
+                    **({field: old_sha} if field == "envelope_sha256" else {}),
+                }
+                (tdir / "task.json").write_text(json.dumps(task), encoding="utf-8")
+                s = watch.ledger_store.FileStore(root)
+                item = watch.live_item(task, tid)
+                self.assertFalse(watch.has_new_file(s, item, set()))
+                self.assertIsNone(watch.file_wake(s, item, set(), {}))
+        new_bytes = b'{"task":"0123456789abcdef","attempt":1,"status":"done","v":2}\n'
+        env_path.write_bytes(new_bytes)
+        self.assertTrue(watch.has_new_file(s, item, set()))
+        self.assertEqual(watch.file_wake(s, item, set(), {}), f"envelope {tid} attempt 1")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -883,6 +883,73 @@ class RobustnessTest(GateCase):
         self.assertEqual((code, result["required_ci_p90_min"]), (2, 8.8))
 
 
+class RemoteStoreTest(unittest.TestCase):
+    def test_remote_store_armed_and_open_entries_use_service(self):
+        tmp = Path(tempfile.mkdtemp(prefix="cos-prgate-remote-"))
+        self.addCleanup(shutil.rmtree, tmp)
+        import test_remote_store as trs
+        host = trs.Host(tmp, "remote")
+        tid = "0123456789abcdef"
+        pr_entry = {"number": 7, "repo": "o/r", "url": "https://github.com/o/r/pull/7", "head": "cos/test",
+                    "deadline_at": "2099-01-01T00:00:00+00:00",
+                    "opened_at": "2026-12-20T00:00:00+00:00", "merge_mode": "controller"}
+        live = {
+            **trs.new_task(tid, owner="hc:default#t1"),
+            "state": "running",
+            "pr": [pr_entry],
+            "attempts": [{"number": 1, "nonce": "a" * 16}],
+        }
+        stale = {**live, "pr": []}
+        import item_store
+        import ledger_import
+        seed = tmp / "seed"
+        (seed / tid).mkdir(parents=True)
+        (seed / tid / "task.json").write_text(json.dumps(live), encoding="utf-8")
+        service = item_store.SqliteItemStore(host.service)
+        try:
+            ledger_import.import_ledger(seed, service)
+        finally:
+            service.close()
+        with host.env():
+            (host.root / tid).mkdir(parents=True, exist_ok=True)
+            (host.root / tid / "task.json").write_text(json.dumps(stale), encoding="utf-8")
+            s = host.open()
+            armed = pr_gate.armed_entries(s, remote=True, owner="hc:default#t1")
+            opened = pr_gate.open_entries(s)
+        self.assertEqual(len(armed), 1)
+        self.assertEqual(armed[0][1]["number"], 7)
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(opened[0][1]["number"], 7)
+
+    def test_remote_store_armed_entries_include_accepted_reported_tasks_of_the_owner(self):
+        """The service's live index drops an accepted, reported task; its armed pull request still needs the sweep."""
+        import item_store
+        import ledger_import
+        import test_remote_store as trs
+        tmp = Path(tempfile.mkdtemp(prefix="cos-prgate-remote-"))
+        self.addCleanup(shutil.rmtree, tmp)
+        host = trs.Host(tmp, "remote")
+        entry = {"repo": "o/r", "head": "cos/test", "deadline_at": "2026-12-20T00:10:00+00:00",
+                 "opened_at": "2026-12-20T00:00:00+00:00", "merge_mode": "controller"}
+        finished = {"state": "accepted", "report_pending": False}
+        seed = tmp / "seed"
+        for tid, owner, number, fields in (("0" * 15 + "1", "hc:default#t1", 7, finished),
+                                           ("0" * 15 + "2", "hc:default#t1", 8, {"state": "running"}),
+                                           ("0" * 15 + "3", "hc:default#t2", 9, finished)):
+            task = {**trs.new_task(tid, owner=owner), **fields, "attempts": [{"number": 1, "nonce": "a" * 16}],
+                    "pr": [{**entry, "number": number, "url": "https://github.com/o/r/pull/%d" % number}]}
+            (seed / tid).mkdir(parents=True)
+            (seed / tid / "task.json").write_text(json.dumps(task), encoding="utf-8")
+        service = item_store.SqliteItemStore(host.service)
+        try:
+            ledger_import.import_ledger(seed, service)
+        finally:
+            service.close()
+        with host.env():
+            armed = pr_gate.armed_entries(host.open(), remote=True, owner="hc:default#t1")
+        self.assertEqual(sorted(pr["number"] for _task, pr in armed), [7, 8])
+
+
 # The mutations: each must make a scenario above fail (killed). A mutant that passes means the limit is no
 # longer enforced by any test.
 MUTATIONS = (
