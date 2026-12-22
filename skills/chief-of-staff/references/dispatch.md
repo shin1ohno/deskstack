@@ -188,7 +188,7 @@ take the earlier row.
 `gpt-6-astra` is the default for no row; use it only on the owner's request,
 named in the `--reason`.
 
-The Claude column names the 5.5 models by alias. Use fable only after a
+The Claude column names the 5.6 models by alias. Use fable only after a
 capability-sensitive task failed on opus / high, or on the owner's request; its
 usage-credit consent prompt can stall an unattended pane for up to 5 minutes
 and the controller never answers it.
