@@ -1718,7 +1718,8 @@ class Herdr:
                 '--label', member['label'], '--no-focus']
         for key, value in (recipe or {}).get('env_set', {}).items():
             args += ['--env', key+'='+value]
-        self.before_mutation()
+        try:self.before_mutation()
+        except ValueError as error:raise NativeRejected(str(error),pre_dispatch=True) from error
         return self.call(*args)
 
     def before_mutation(self):
@@ -2904,19 +2905,39 @@ def settle_ambiguous_group(root, args, clock=time.time):
 def release_unstarted_member(member):
     """Return a member that never reached a native call to its pre-group 'reserved' form."""
     for field in ('workspace_id', 'tab_id', 'doc_pane', 'labels', 'expected_parent', 'expected_argv',
-                  'publication_state'):
+                  'publication_state', 'creating_at'):
         member.pop(field, None)
     member.update(state='reserved', generation=None)
 
 
-def settle_creating_member(root, args):
-    """Controller-confirmed exit for an auto-v1 hc worker left 'creating' before `hc run`.
+def allocation_objects(backend, inventory, group, member):
+    """Native objects an unanswered creation of this member could have made."""
+    labels = ({'herdr.tab': member['tab_id'], 'herdr.pane': member['doc_pane'],
+               'cos.allocation': member['allocation_id']} if isinstance(backend, Hc) else {})
+    found = sorted(str(address) for address, item in [*inventory.get('terminals', {}).items(), *inventory['panes'].items()]
+                   if item.get('name') == member['agent_name']
+                   or any((item.get('labels') or {}).get(key) == value for key, value in labels.items()))
+    if isinstance(backend, Hc):
+        return found + [tab['id'] for space in inventory['document']['spaces'] for tab in space['tabs']
+                        if tab['id'] == member['tab_id']]
+    # A Herdr tab carries no allocation ID. Its label can be changed and the tab can be moved, so a tab of
+    # the worker space that no receipt names counts as this creation too.
+    receipted = {record.get('tab_id') for record in [group['anchor'], *group['members']]}
+    return found + sorted(tab['tab_id'] for wid, space in inventory['spaces'].items() for tab in space['tabs']
+                          if tab.get('label') == member['label']
+                          or (wid == group['workspace_id'] and tab['tab_id'] not in receipted))
 
-    On that route `hc run` follows the saved start intent, so a member with a lineage
+
+def settle_creating_member(root, args, clock=time.time):
+    """Controller-confirmed exit for a member left 'creating' by an open that never finished.
+
+    For an auto-v1 hc worker `hc run` follows the saved start intent, so a member with a lineage
     allocation intent, no saved start intent, receipt or native object was never created, even
     when the intent file and journal entry were written (unsaved_start_intent_only), or when a
-    release already voided the intent the records name (released_intent_receipts). Any other
-    member, and any sign of a creation, is refused and left unchanged.
+    release already voided the intent the records name (released_intent_receipts). A herdr1 worker
+    and a helper have no start intent, so a lost answer looks like a call that was never made: they
+    also wait out a late creation, and the readback decides. Any other member, and any sign of a
+    creation, is refused and left unchanged.
     """
     import tasks
     backend = adapter(args.owner, args)
@@ -2933,22 +2954,31 @@ def settle_creating_member(root, args):
     member = matches[0]
     task = tasks.read_task(root, member['task_id'])
     attempts = [a for a in task.get('attempts', []) if a.get('number') == member['attempt']]
-    saved = attempts[0].get('placement') or {} if len(attempts) == 1 else {}
-    if (not isinstance(backend, Hc) or member.get('role') != 'worker' or not member.get('launch_binding')
-            or saved.get('allocation_id') != member['allocation_id']):
-        raise ValueError('only an auto-v1 hc worker allocation can be settled')
-    attempt = attempts[0]
-    index = tasks.read_lineage_index(root, task['origin'])
+    worker = member.get('role') == 'worker'
+    holders = [record for a in attempts for record in ([a] if worker else a.get('helpers', []))
+               if (record.get('placement') or {}).get('allocation_id') == member['allocation_id']]
+    hc_worker = worker and isinstance(backend, Hc)
+    journaled = hc_worker or (worker and task.get('quota_policy') == 'auto-v1')
+    refusal = 'only an auto-v1 hc worker, a herdr1 worker or a helper allocation can be settled'
+    if (len(attempts) != 1 or len(holders) != 1 or member.get('role') not in {'worker', 'helper'}
+            or (journaled and not member.get('launch_binding'))):
+        raise ValueError(refusal)
+    attempt, holder = attempts[0], holders[0]
+    saved = holder['placement']
+    index = (tasks.read_lineage_index(root, task['origin']) if isinstance(task.get('origin'), dict)
+             else {'entries': [], 'heads': []})
     entries = index['entries']
-    if len([e for e in entries if e.get('kind') == 'allocation_intent'
+    if journaled and len([e for e in entries if e.get('kind') == 'allocation_intent'
             and e.get('allocation_id') == member['allocation_id'] and e.get('task_id') == task['id']]) != 1:
-        raise ValueError('only an auto-v1 hc worker allocation can be settled')
+        raise ValueError(refusal)
     directory_path = Path(root) / task['id'] / ('placement-' + str(attempt['number']))
     files = [directory_path / (member['allocation_id'] + suffix) for suffix in _RESERVED_ABSENT_SUFFIXES if suffix != '.intent.json']
-    # The fields written before `hc run`; every other one is evidence that the creation went further.
+    # The fields written before the native create; every other one is evidence that the creation went further.
     planned = {'workspace_id', 'tab_id', 'doc_pane', 'labels', 'publication_state'}
     released = released_intent_receipts(entries, task, attempt, member['allocation_id'])
-    native_start = attempt.get('native_start')
+    # An attempt's start fields describe its worker, never a helper of that worker.
+    started = attempt if worker else {}
+    native_start = started.get('native_start')
     recorded = [record['hc_start_intent'].get('sha256') for record in (member, saved)
                 if record.get('hc_start_intent') is not None]
     if all(sha in released for sha in recorded):
@@ -2959,22 +2989,19 @@ def settle_creating_member(root, args):
             or any(record.get('publication_state') not in (None, 'not-started') for record in (member, saved))
             or (native_start is not None and (native_start.get('state') != 'intent'
                 or native_start.get('intent_receipt_sha256') not in released))
-            or attempt.get('native_started') or attempt.get('start_unknown')
-            or any(attempt.get(field) for field in _RESERVED_ABSENT_RECORD_FIELDS)
+            or started.get('native_started') or started.get('start_unknown')
+            or any(holder.get(field) for field in _RESERVED_ABSENT_RECORD_FIELDS)
             or not unsaved_start_intent_only(root, task, attempt, member, index)):
         raise ValueError('a native creation may have happened; never discard it')
+    creating_at = member.get('creating_at')
+    if (not hc_worker and isinstance(creating_at, (int, float))
+            and clock() - creating_at < SETTLE_QUIET_SECONDS):
+        raise ValueError('a late native creation may still land; wait before settling')
     evidence = Path(args.evidence)
     if not evidence.is_absolute() or not evidence.is_relative_to(Path(root)):
         raise ValueError('settlement evidence must be a contained absolute regular artifact')
     digest = hashlib.sha256(read_bytes(evidence)).hexdigest()
-    inventory = backend.inventory()
-    labels = {'herdr.tab': member['tab_id'], 'herdr.pane': member['doc_pane'],
-              'cos.allocation': member['allocation_id']}
-    found = sorted(str(address) for address, item in [*inventory['terminals'].items(), *inventory['panes'].items()]
-                   if item.get('name') == member['agent_name']
-                   or any((item.get('labels') or {}).get(key) == value for key, value in labels.items()))
-    found += [tab['id'] for space in inventory['document']['spaces'] for tab in space['tabs']
-              if tab['id'] == member['tab_id']]
+    found = allocation_objects(backend, backend.inventory(), group, member)
     if found:
         raise ValueError('native readback shows this allocation; never discard it: ' + ', '.join(found))
     record = directory_path / ('rejected-' + secrets.token_hex(16) + '.json')
@@ -2983,7 +3010,8 @@ def settle_creating_member(root, args):
         settled_at=datetime.now(timezone.utc).isoformat(), evidence=dict(path=str(evidence), sha256=digest),
         native_readback='no allocation terminal or tab')), exclusive=True)
     # `saved` is the record that persists; the registry member is removed below.
-    void_start_intent(root, task, attempt, saved, 'unsaved_start_intent')
+    if worker:
+        void_start_intent(root, task, attempt, saved, 'unsaved_start_intent')
     group['members'].remove(member)
     release_unstarted_member(saved)
     tasks.save_task(root, task)
@@ -3382,13 +3410,15 @@ def unsaved_start_intent_only(root, task, attempt, member, index):
 
     worker-open saves the task and registry with the intent before it can reach `hc run`. So a task
     checkpoint older than the journaled intent, with neither record naming it, proves no native call.
-    A leftover intent file without a live journal entry must be the one a release names.
+    A leftover intent file without a live journal entry must be the one a release names. The attempt's
+    other start entries belong to its worker, so they count against a worker and not against a helper.
     """
     import quota
     entries = index['entries']
     started = [entry for entry in quota.live_lineage_entries(entries) if entry.get('kind') in _LINEAGE_STARTED_KINDS
                and (entry.get('allocation_id') == member['allocation_id']
-                    or (entry.get('task_id') == task['id'] and entry.get('attempt') == attempt['number']))]
+                    or (member['role'] == 'worker' and entry.get('task_id') == task['id']
+                        and entry.get('attempt') == attempt['number']))]
     path = Path(root) / task['id'] / ('placement-' + str(attempt['number'])) / (member['allocation_id'] + '.intent.json')
     if not started:
         if not (path.exists() or path.is_symlink()):
@@ -3594,7 +3624,7 @@ def inspect_hc_unknown_start(root, task, attempt):
 
 
 def unstarted_hc_reservation(root, task, attempt):
-    """An hc worker allocation reserved before any group, start intent or native run.
+    """An hc or local herdr1 worker allocation reserved before any group, start intent or native run.
 
     worker-open saves the reserved allocation and its lineage intent before it checks the group;
     when that check refuses, nothing native exists and the selection lease may be renewed.
@@ -3603,7 +3633,7 @@ def unstarted_hc_reservation(root, task, attempt):
     import tasks
     member = attempt.get('placement') or {}
     target = member.get('target') or {}
-    if (target.get('route') != 'hc' or target.get('machine_id') or member.get('role') != 'worker'
+    if (target.get('route') not in {'hc', 'herdr1'} or target.get('machine_id') or member.get('role') != 'worker'
             or member.get('task_id') != task['id'] or member.get('attempt') != attempt.get('number')
             or member.get('state') != 'reserved' or member.get('generation') is not None
             or not re.fullmatch(r'[a-f0-9]{32}', str(member.get('allocation_id') or ''))
@@ -3643,7 +3673,7 @@ _LINEAGE_STARTED_KINDS = frozenset({'start_intent', 'ambiguous_start', 'start', 
 
 
 def unstarted_reserved_placement(root, task, attempt, *, registry=None):
-    """True only when an attempt's reserved hc placement proves no group entry, start intent or creation happened.
+    """True only when an attempt's reserved placement proves no group entry, start intent or creation happened.
 
     open_allocation saves a reserved worker placement before checking or publishing its group.
     If that group check refuses, nothing native was created and no group member exists, so
@@ -3655,7 +3685,7 @@ def unstarted_reserved_placement(root, task, attempt, *, registry=None):
     if not isinstance(member, dict):
         return False
     target = member.get('target')
-    if (not isinstance(target, dict) or target.get('route') != 'hc' or target.get('machine_id')
+    if (not isinstance(target, dict) or target.get('route') not in {'hc', 'herdr1'} or target.get('machine_id')
             or member.get('role') != 'worker'
             or member.get('task_id') != task['id']
             or type(attempt.get('number')) is not int or attempt['number'] < 1
@@ -4170,7 +4200,7 @@ def open_allocation(root, task, args, save_task):
     if task.get('quota_policy') == 'auto-v1' and isinstance(backend, Herdr):
         # Refused before the member is recorded or created: its shell proof reads Linux /proc.
         procid.require_linux('the herdr1 managed start proof')
-    member['state'] = 'creating'
+    member.update(state='creating', creating_at=int(time.time()))
     group['state'] = 'ready'
     group['members'].append(member)
     if task.get('quota_policy') == 'auto-v1' and not helper:
@@ -4180,7 +4210,7 @@ def open_allocation(root, task, args, save_task):
     hc_token = None
 
     def release():
-        # Only where `hc run` was never invoked: a member left 'creating' blocks the whole group.
+        # Only where the native create was never invoked: a member left 'creating' blocks the whole group.
         if hc_token:
             void_start_intent(root, task, attempt, member, 'before_native_call')
         group['members'].remove(member)
@@ -4205,7 +4235,7 @@ def open_allocation(root, task, args, save_task):
             save_task(root, task)
             save_registry(root, registry)
     except Exception:
-        # Any failure here precedes `hc run`, so the member is released rather than left 'creating'.
+        # Any failure here precedes the native create, so the member is released rather than left 'creating'.
         release()
         raise
     try:
@@ -4290,7 +4320,7 @@ def open_allocation(root, task, args, save_task):
         return dict(placement=member, helper=record if helper else None, already_open=False,
                     process_created=isinstance(backend, Hc), env_unset=(recipe or {}).get('env_unset', []))
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        if (hc_token and isinstance(error, NativeRejected) and error.pre_dispatch
+        if (isinstance(error, NativeRejected) and error.pre_dispatch
                 and 'creation_receipt' not in member):
             release()
             raise

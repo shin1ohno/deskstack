@@ -472,7 +472,8 @@ BEFORE_RUN='test_hc_lease_expiry_before_native_run_releases_the_member'
 text_gate('U01-release','placement.py',"        release()\n        raise\n    try:","        raise\n    try:",
           'test_worker_placement.PlacementTest.test_hc_lease_expiry_before_start_intent_leaves_no_blocking_member')
 gate('U01-void-intent','open_allocation.release',"hc_token",BEFORE_RUN)
-gate('U03-pre-dispatch-release','open_allocation',"hc_token and isinstance(error, NativeRejected) and error.pre_dispatch and 'creation_receipt' not in member",
+RELEASE="isinstance(error, NativeRejected) and error.pre_dispatch and 'creation_receipt' not in member"
+gate('U03-pre-dispatch-release','open_allocation',RELEASE,
      'test_hc_lease_expiry_at_the_last_check_before_hc_run_releases_the_member')
 gate('U03-acknowledged-rejection','open_allocation',"error.pre_dispatch",'test_hc_run_rejection_after_dispatch_stays_an_unknown_start','True')
 DOUBT='test_stuck_member_with_an_unsaved_start_intent_refuses_any_doubt'
@@ -488,12 +489,34 @@ for label,expression in [('generation',"group['generation'] != args.generation")
                          ('files',"any(item.exists() or item.is_symlink() for item in files)"),
                          ('publication',"any(record.get('publication_state') not in (None, 'not-started') for record in (member, saved))"),
                          ('native-start',"native_start is not None and (native_start.get('state') != 'intent' or native_start.get('intent_receipt_sha256') not in released)"),
-                         ('start-unknown',"attempt.get('start_unknown')"),
+                         ('start-unknown',"started.get('start_unknown')"),
                          ('lineage',"not unsaved_start_intent_only(root, task, attempt, member, index)"),
                          ('evidence',"not evidence.is_absolute() or not evidence.is_relative_to(Path(root))")]:
     gate('U02-'+label,'settle_creating_member',expression,STUCK_REFUSES)
 READBACK="    if found:\n        raise ValueError('native readback shows this allocation"
 text_gate('U02-readback',C+'scripts/placement.py',READBACK,READBACK.replace('if found:','if False:'),P+STUCK_REFUSES)
+# A herdr1 worker and a helper are renewed, released and settled like an auto-v1 hc worker (BUG-2, BUG-4).
+RENEWS='test_herdr1_reserved_allocation_renews_quota_and_pre_dispatch_failure_releases_creating'
+HELPER_RELEASE='test_pre_dispatch_refusal_releases_a_helper_on_both_routes'
+ABANDONED_CLEARS='test_group_settle_allocation_clears_abandoned_herdr1_and_helper_creating_member'
+ABANDONED_REFUSES='test_group_settle_refuses_a_herdr1_or_helper_creation_that_may_have_happened'
+gate('V01-renew-herdr1','unstarted_hc_reservation',"target.get('route') not in {'hc', 'herdr1'}",RENEWS,"target.get('route') != 'hc'")
+gate('V01-reserved-herdr1','unstarted_reserved_placement',"target.get('route') not in {'hc', 'herdr1'}",RENEWS,"target.get('route') != 'hc'")
+gate('V02-herdr1-pre-dispatch','Herdr.create_member',"NativeRejected(str(error),pre_dispatch=True)",RENEWS,'ValueError(str(error))')
+gate('V02-herdr1-release','open_allocation',RELEASE,RENEWS,'hc_token and '+RELEASE)
+gate('V02-helper-release','open_allocation',RELEASE,HELPER_RELEASE,'not helper and '+RELEASE)
+gate('V03-helper-record','settle_creating_member',"[a] if worker else a.get('helpers', [])",ABANDONED_CLEARS,'[a]')
+gate('V03-allocation-record','settle_creating_member',"(record.get('placement') or {}).get('allocation_id') == member['allocation_id']",ABANDONED_REFUSES,'True')
+gate('V03-legacy-hc','settle_creating_member',"hc_worker or (worker and task.get('quota_policy') == 'auto-v1')",
+     'test_group_settle_refuses_a_legacy_hc_worker',"worker and task.get('quota_policy') == 'auto-v1'")
+gate('V04-quiet','settle_creating_member',"not hc_worker and isinstance(creating_at, (int, float)) and clock() - creating_at < SETTLE_QUIET_SECONDS",ABANDONED_REFUSES)
+gate('V04-record-fields','settle_creating_member',"any(holder.get(field) for field in _RESERVED_ABSENT_RECORD_FIELDS)",ABANDONED_REFUSES)
+gate('V05-helper-start-fields','settle_creating_member',"attempt if worker else {}",ABANDONED_REFUSES,'attempt')
+text_gate('V05-helper-void',C+'scripts/placement.py',"    if worker:\n        void_start_intent(","    if True:\n        void_start_intent(",P+ABANDONED_REFUSES)
+gate('V05-helper-lineage','unsaved_start_intent_only',"member['role'] == 'worker'",ABANDONED_REFUSES,'True')
+gate('V06-tab-label','allocation_objects',"tab.get('label') == member['label']",ABANDONED_REFUSES)
+gate('V06-unreceipted-tab','allocation_objects',"wid == group['workspace_id'] and tab['tab_id'] not in receipted",ABANDONED_REFUSES)
+gate('V06-agent-name','allocation_objects',"item.get('name') == member['agent_name']",ABANDONED_REFUSES)
 
 gate('H01-reserved-allowed','transfer_supervision',"unstarted_reserved_placement(root, task, attempt, registry=registry)",HANDOFF_RESERVED,'False')
 gate('H02-receipt-validate','transfer_supervision',"validate_record(root, receipt_adapter(member['target']), member)",HANDOFF_RECEIPT,'None')
