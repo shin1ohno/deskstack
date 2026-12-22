@@ -4,9 +4,10 @@ name: cos
 # DynamoDB Local with the invariant mutations, and the placement and quota/agy mutation gates.
 #
 # Many of these tests read files that live beside the skill in the setup repository and stay there (the deploy
-# recipe, the distribution test, the vendored pstack, the hooks, the worker floor). Each job therefore checks out
-# setup at SETUP_SHA, puts this repository's skills/chief-of-staff in place of setup's copy, and runs the commands
-# setup's own CI ran for these jobs. SETUP_SHA is the setup commit this tree was imported from.
+# recipe, the distribution test, the hooks, the worker floor). Each job therefore checks out setup at SETUP_SHA, puts
+# this repository's skills/chief-of-staff and vendor/pstack in place of setup's copies, and runs the commands setup's
+# own CI ran for these jobs. SETUP_SHA is the setup commit this tree was imported from. The tests read pstack at
+# cookbooks/pstack/files, and the step creates that directory when setup no longer has it.
 
 on:
   push:
@@ -19,6 +20,7 @@ permissions:
 env:
   SETUP_SHA: 3c98e2cdf4910db69acd8d3e8052cb883c27be43
   SKILL_IN_SETUP: cookbooks/claude-code/files/skills/chief-of-staff
+  PSTACK_IN_SETUP: cookbooks/pstack/files
 
 jobs:
   cos-ledger-tests:
@@ -140,10 +142,12 @@ jobs:
               sys.exit(f'retro format: {len(problems)} problem(s)')
           print(f'retro format: {skill_path} and {agent_path} OK')
           PY
-      - name: Put this skill tree in place of setup's copy
+      - name: Put this skill tree and pstack in place of setup's copies
         run: |
-          rm -rf "setup/$SKILL_IN_SETUP"
+          rm -rf "setup/$SKILL_IN_SETUP" "setup/$PSTACK_IN_SETUP"
+          mkdir -p "$(dirname "setup/$PSTACK_IN_SETUP")"
           cp -a deskstack/skills/chief-of-staff "setup/$SKILL_IN_SETUP"
+          cp -a deskstack/vendor/pstack "setup/$PSTACK_IN_SETUP"
       - name: Chief of Staff task ledger regression suite
         working-directory: setup
         run: |
@@ -178,10 +182,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Put this skill tree in place of setup's copy
+      - name: Put this skill tree and pstack in place of setup's copies
         run: |
-          rm -rf "setup/$SKILL_IN_SETUP"
+          rm -rf "setup/$SKILL_IN_SETUP" "setup/$PSTACK_IN_SETUP"
+          mkdir -p "$(dirname "setup/$PSTACK_IN_SETUP")"
           cp -a deskstack/skills/chief-of-staff "setup/$SKILL_IN_SETUP"
+          cp -a deskstack/vendor/pstack "setup/$PSTACK_IN_SETUP"
       - name: Wait for DynamoDB Local
         run: |
           for _ in $(seq 1 60); do
@@ -246,10 +252,12 @@ jobs:
         uses: ruby/setup-ruby@78c62f2208e480ce3d5ae4dfd9b9e181acf48b63 # v1.344.0
         with:
           ruby-version: "4.0"
-      - name: Put this skill tree in place of setup's copy
+      - name: Put this skill tree and pstack in place of setup's copies
         run: |
-          rm -rf "setup/$SKILL_IN_SETUP"
+          rm -rf "setup/$SKILL_IN_SETUP" "setup/$PSTACK_IN_SETUP"
+          mkdir -p "$(dirname "setup/$PSTACK_IN_SETUP")"
           cp -a deskstack/skills/chief-of-staff "setup/$SKILL_IN_SETUP"
+          cp -a deskstack/vendor/pstack "setup/$PSTACK_IN_SETUP"
       - name: Download mitamae binary
         working-directory: setup
         run: |
