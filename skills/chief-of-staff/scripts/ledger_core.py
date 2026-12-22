@@ -543,6 +543,12 @@ def _linear_ops(cmd, snap, before, after, add):
     if not new or old.get("child") == new.get("child"):
         return
     child, parent = new["child"], new["parent"]
+    owner_of_child, parent_as_child, child_as_parent = snap.need(
+        [model.linear_child_key(child), model.linear_child_key(parent), model.linear_parent_key(child)])
+    if owner_of_child is not None and owner_of_child.get("task") != cmd.task_id:
+        raise Rejected("Linear child already belongs to a task")
+    if parent_as_child is not None or child_as_parent is not None:
+        raise Rejected("Linear parent and child roles must not overlap")
     for key in (model.linear_child_key(parent), model.linear_parent_key(child)):
         add("sentinel", Check(key, Absent()))
     key = model.linear_parent_key(parent)
