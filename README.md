@@ -18,6 +18,17 @@ code path that sends anything.
 /plugin install deskstack --marketplace shin1ohno/deskstack
 ```
 
+## First use of a work type
+
+1. Run the two install commands above in Claude Code, and start a new session.
+2. Type a request in your own words, for example 「林さんに解約理由の集計を頼む文を書いて。木曜まで」.
+3. The matching skill answers with a draft. To choose one yourself, type `/deskstack:b2-request-letter` and the request.
+4. To let the secretary choose and keep a record, type `/secretary` and the request.
+
+The skills are listed in `config/skill-index.json`.
+
+## Status board
+
 The status board reads the Chief of Staff task records only through the Agent
 Board's JSON export. To show them, set the path of the Agent Board's
 `board.rb` as `cos.board_rb` in `config.json` under the state directory
