@@ -3731,6 +3731,81 @@ class PlacementTest(unittest.TestCase):
                 '--plan', str(plan_file), '--reason', 'fixture']), self.root)
         return task['id']
 
+    def auto_codex_task(self, route='herdr1'):
+        """An auto-v1 Codex task through real new/quota/attempt/launch-command, with an inert native codex binary.
+
+        `self.codex_install` is what the installation reads as; a test changes it to replace the installation.
+        """
+        import agy
+        import placement
+        patch.object(Path, 'home', return_value=self.home).start()
+        self.addCleanup(patch.stopall)
+        package, fixture_bin = self.home / 'codex-package', self.home / 'bin'
+        executable = package / 'codex'
+        for directory in (package, fixture_bin):
+            directory.mkdir(mode=0o700, exist_ok=True)
+        if not executable.exists():
+            shutil.copy2(NATIVE, executable)
+            (fixture_bin / 'codex').symlink_to(executable)
+        self.codex_install = {'native_executable': str(executable), 'native_executable_stat': agy.executable_stat(executable),
+                              'launcher': str(package / 'codex.js'), 'launcher_version': '1.2.3'}
+        patch.object(placement, 'inspect_installed_codex', lambda *_args, **_kwargs: dict(self.codex_install)).start()
+        patch.dict(os.environ, {'PATH': str(fixture_bin) + os.pathsep + os.environ['PATH']}).start()
+        profile_home = self.home / '.agents/codex-homes/dev'
+        table = '[projects.%s]\ntrust_level = "trusted"\n' % json.dumps(str(self.repo))
+        for directory in (self.home / '.codex', profile_home):
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / 'config.toml').write_text(table)
+        setup = self.managed / 'setup'
+        for repository in (self.repo, setup):
+            subprocess.run(['git', 'init', '-q', str(repository)], check=True)
+        sources = setup / 'cookbooks/claude-code/files/instructions/generated'
+        sources.mkdir(parents=True, exist_ok=True)
+        (sources / 'common.codex.md').write_text('common fixture')
+        (sources / 'dev.codex.md').write_text('dev fixture')
+        rendered = b'common fixture\ndev fixture'
+        (profile_home / 'AGENTS.md').write_bytes(rendered)
+        origin = legacy_new_args(self.root, self.owner)
+        origin[origin.index('--quota-policy') + 1] = 'auto-v1'
+        pos = origin.index('--legacy-reason')
+        del origin[pos:pos + 2]
+        task = self.must_run('new', '--owner', self.owner, '--topic', 'codex fixture', '--cwd', self.repo,
+                             '--scope', 'task-local', '--acceptance', 'fixture', '--linear-waiver', 'fixture',
+                             *origin, '--workspace-mode', 'repository_read')['task']
+        directory = self.root / task['id']
+        model, effort = 'gpt-6.1-sol', 'high'
+        catalog = directory / 'codex-catalog.json'
+        catalog.write_text(json.dumps({'models': [{'slug': model, 'supported_reasoning_levels': [{'effort': effort}]}]}))
+        plan = {'harness': 'codex', 'profile': 'dev', 'route': route, 'model': model, 'effort': effort,
+                'cwd': str(self.repo), 'launch_ready': True, 'task_id': task['id'],
+                'owner_epoch': placement.owner_epoch(task), 'origin_receipt_sha256': task['origin']['receipt_sha256'],
+                'profile_file': str(profile_home / 'AGENTS.md'), 'codex_home': str(profile_home),
+                'source_root': str(sources), 'instruction_bytes': len(rendered),
+                'instruction_sha256': hashlib.sha256(rendered).hexdigest(),
+                'codex_trust': placement.codex_trust_evidence(self.repo, self.home, profile_home / 'config.toml'),
+                'catalog_path': str(catalog), 'catalog_sha256': hashlib.sha256(catalog.read_bytes()).hexdigest(),
+                'installed_codex': dict(self.codex_install), 'native_executable': str(executable),
+                'native_executable_stat': self.codex_install['native_executable_stat'],
+                'argv': ['codex', '--no-daemon', '-C', str(self.repo), '-m', model,
+                         '-c', 'model_reasoning_effort="' + effort + '"', '-c', 'project_doc_max_bytes=0'],
+                'env_set': {'CODEX_HOME': str(profile_home)},
+                'env_unset': ['CLAUDE_CODE_EFFORT_LEVEL', 'OPENAI_API_KEY', 'CODEX_API_KEY']}
+        plan_file = directory / 'plan.json'
+        plan_file.write_text(json.dumps(plan))
+        (directory / 'selection.json').write_text(json.dumps({'schema': 'quota-selection-request-v1', 'task_id': task['id'],
+            'owner_epoch': placement.owner_epoch(task), 'origin_receipt_sha256': task['origin']['receipt_sha256'],
+            'work_type': 'Operations, infrastructure changes', 'stage': None, 'review_author': None,
+            'failed_check': False, 'long_work': False, 'base_models': None, 'profile': 'dev', 'route': route,
+            'allowed_harnesses': ['codex'], 'required_tools': [],
+            'plans': {'codex': {'path': str(plan_file), 'sha256': hashlib.sha256(plan_file.read_bytes()).hexdigest()}}}))
+        self.renew_selection(task['id'])
+        self.must_run('attempt', task['id'], '--owner', self.owner, '--kind', 'codex', '--model', model,
+                      '--effort', effort, '--profile', 'dev', '--route', route, '--plan', plan_file, '--reason', 'fixture')
+        brief = directory / 'brief-1.md'
+        brief.write_text('fixture brief')
+        self.fixture_prompts = {task['id']: 'Read ' + str(brief)}
+        return task['id'], executable
+
     AGY_LABELS = {'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)', 'gemini-4-hydrogen-medium': 'Gemini 4 Hydrogen (Medium)',
                   'gemini-4-hydrogen-high': 'Gemini 4 Hydrogen (High)', 'gemini-4-neon-high': 'Gemini 4 Neon (High)',
                   'gemini-4-neon-xhigh': 'Gemini 4 Neon (XHigh)'}
@@ -3802,7 +3877,7 @@ class PlacementTest(unittest.TestCase):
         path.write_text(json.dumps(launch))
         return launch, path
 
-    def agy_native(self, world, launch, kind='agy'):
+    def agy_native(self, world, launch, kind='agy', executable=NATIVE):
         """Wrap NativeWorld: agent start spawns an inert process whose foreground argv the test controls."""
         import placement
         shell = subprocess.Popen(['/bin/sh', '-c', 'read value'], stdin=subprocess.PIPE,
@@ -3828,11 +3903,7 @@ class PlacementTest(unittest.TestCase):
                 state['starts'] += 1
                 self.assertEqual(args[args.index('--') + 1:], launch['argv'][1:])
                 time.sleep(.03)
-                child = subprocess.Popen([str(NATIVE), '60'],
-                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, start_new_session=True)
-                self.addCleanup(child.wait)
-                self.addCleanup(child.terminate)
+                child = self.inert_process(executable)
                 state['process'] = child
                 world.panes[-1].update(agent=kind, name=args[2], agent_status='working', pid=child.pid)
                 if state['lose_reply']:
@@ -6340,12 +6411,16 @@ for line in sys.stdin:
         with self.assertRaisesRegex(ValueError, message):
             tasks.run(tasks.parser().parse_args([str(item) for item in argv]), self.root)
 
-    def hc_claude_launch(self):
-        """A reserved auto-v1 Claude attempt on hc; each worker `hc run` spawns one inert process."""
+    def hc_claude_launch(self, kind='claude'):
+        """A reserved auto-v1 attempt on hc; each worker `hc run` spawns one inert process."""
         import placement
         world = self.world('hc')
-        task = self.auto_claude_task(route='hc')
-        launch = self.must_run('launch-command', task, '--owner', self.owner, '--prompt', 'fixture prompt')
+        if kind == 'codex':
+            task, executable = self.auto_codex_task(route='hc')
+            prompt = self.fixture_prompts[task]
+        else:
+            task, executable, prompt = self.auto_claude_task(route='hc'), NATIVE, 'fixture prompt'
+        launch = self.must_run('launch-command', task, '--owner', self.owner, '--prompt', prompt)
         path = self.root / task / 'launch.json'
         path.write_text(json.dumps(launch))
         state = {'processes': [], 'argv': list(launch['argv']), 'lose_reply': False}
@@ -6354,7 +6429,7 @@ for line in sys.stdin:
             result = original(argv, **kwargs)
             if argv[:2] == ['hc', 'run'] and '--' in argv:
                 time.sleep(.03)
-                child = self.inert_process()
+                child = self.inert_process(executable)
                 state['processes'].append(child)
                 world.terminals[result['address']].update(created_ms=int(time.time() * 1000), pid=child.pid,
                     foreground={'pid': child.pid, 'argv': list(launch['argv'])})
@@ -6561,10 +6636,11 @@ for line in sys.stdin:
         self.assertEqual(accepted['state'], 'accepted')
 
     def start_files(self, task):
-        return sorted(path.name for path in (self.root / task).glob('placement-1/*'))
+        """Every file of the task directory, so that a receipt left by a refusal shows."""
+        return sorted(str(path.relative_to(self.root / task)) for path in (self.root / task).rglob('*'))
 
     def assert_start_refused(self, task, pattern):
-        """recover-start refuses with `pattern` and changes neither the ledger nor the placement files."""
+        """recover-start refuses with `pattern`, changes no ledger record and leaves no new file."""
         def state():
             return ((self.root / task / 'task.json').read_bytes(), (self.root / 'worker-spaces.json').read_bytes(),
                     self.start_files(task))
@@ -6578,11 +6654,15 @@ for line in sys.stdin:
             world, task, launch, _path, state = self.agy_bound()
         else:
             world = self.world('herdr1')
-            task = self.auto_claude_task()
-            launch = self.must_run('launch-command', task, '--owner', self.owner, '--prompt', 'fixture prompt')
+            if kind == 'codex':
+                task, executable = self.auto_codex_task()
+                prompt = self.fixture_prompts[task]
+            else:
+                task, executable, prompt = self.auto_claude_task(), NATIVE, 'fixture prompt'
+            launch = self.must_run('launch-command', task, '--owner', self.owner, '--prompt', prompt)
             path = self.root / task / 'launch.json'
             path.write_text(json.dumps(launch))
-            state = self.agy_native(world, launch, kind='claude')
+            state = self.agy_native(world, launch, kind=kind, executable=executable)
             opened = self.must_run('worker-open', task, '--owner', self.owner, '--herdr-session', 'fixture',
                                    '--launch-file', path)['placement']
             self.must_run('bind', task, '--owner', self.owner, '--pane', opened['pane'],
@@ -6657,6 +6737,60 @@ for line in sys.stdin:
         self.accept_recovered(task, attempt, finish)
         self.assertEqual(state['starts'], 1)
 
+    def test_herdr1_recover_start_adopts_a_codex_worker_only_from_its_own_installation(self):
+        import placement
+        _world, task, _launch, state, _early = self.herdr1_lost_start('codex')
+        installed = dict(self.codex_install)
+        for field, value in (('launcher', '/another/codex.js'), ('launcher_version', '9.9.9')):
+            self.codex_install[field] = value
+            with self.subTest(changed=field):
+                self.assert_start_refused(task, 'recovery Codex launcher installation changed')
+            self.codex_install = dict(installed)
+        self.renew_selection(task)
+        result = self.must_run('recover-start', task, '--owner', self.owner)
+        self.assertEqual((result['recovery']['outcome'], result['recovery']['process']['pid'], state['starts']),
+                         ('started', state['process'].pid, 1))
+        saved = tasks.read_task(self.root, task)
+        self.assertTrue(placement.verify_started_attempt(self.root, saved, saved['attempts'][-1]))
+        self.assertEqual(self.must_run('update', task, '--owner', self.owner, '--state', 'running', '--note', 'x',
+                                       '--evidence', 'x')['task']['state'], 'running')
+
+    def test_herdr1_recover_start_refuses_a_moved_pane(self):
+        world, task, _launch, _state, _early = self.herdr1_lost_start('agy')
+        pane, tabs = world.panes[-1], world.tabs
+        home = pane['tab_id']
+        # Herdr closes a tab whose last pane moved away; the pane keeps its ID and terminal.
+        world.tabs = copy.deepcopy(tabs)
+        world.tabs[pane['workspace_id']] = [item for item in tabs[pane['workspace_id']] if item['tab_id'] != home]
+        pane['tab_id'] = world.tabs[pane['workspace_id']][0]['tab_id']
+        self.assert_start_refused(task, 'moved or disappeared')
+        pane['tab_id'], world.tabs = home, tabs
+        self.assertEqual(self.must_run('recover-start', task, '--owner', self.owner)['recovery']['outcome'], 'started')
+
+    def test_herdr1_recover_start_refuses_a_displaced_group(self):
+        import placement
+        _world, task, _launch, _state, _early = self.herdr1_lost_start('agy')
+        registry = placement.read_registry(self.root)
+        key = tasks.read_task(self.root, task)['attempts'][-1]['placement']['group_key']
+        displaced = copy.deepcopy(registry)
+        displaced['groups'][key]['state'] = 'displaced'
+        placement.save_registry(self.root, displaced)
+        self.assert_start_refused(task, 'allocation group is displaced')
+        placement.save_registry(self.root, registry)
+        self.assertEqual(self.must_run('recover-start', task, '--owner', self.owner)['recovery']['outcome'], 'started')
+
+    def test_herdr1_recover_start_refuses_a_reused_shell_pid(self):
+        # The pane shell ended and its PID now belongs to another process: same number, later start time.
+        import placement
+        _world, task, _launch, _state, _early = self.herdr1_lost_start('agy')
+        shell = tasks.read_task(self.root, task)['attempts'][-1]['placement']['unused_shell']
+        real = placement.procid.start_identity
+        def reused(pid):
+            return str(int(real(pid)) + 1) if pid == shell['pid'] else real(pid)
+        with patch.object(placement.procid, 'start_identity', reused):
+            self.assert_start_refused(task, 'shell is not the one')
+        self.assertEqual(self.must_run('recover-start', task, '--owner', self.owner)['recovery']['outcome'], 'started')
+
     def test_herdr1_recover_start_refuses_another_scope_or_journal(self):
         _world, task, _launch, _state, _early = self.herdr1_lost_start('agy')
         original = tasks.read_task(self.root, task)
@@ -6724,9 +6858,9 @@ for line in sys.stdin:
         self.assertTrue(result['task']['attempts'][-1]['start_unknown'])
         self.assertNotIn('native_started', result['task']['attempts'][-1])
 
-    def hc_lost_creation(self):
+    def hc_lost_creation(self, kind='claude'):
         """hc worker-open whose `hc run` answer is lost after the terminal and its worker exist."""
-        world, task, argv, state = self.hc_claude_launch()
+        world, task, argv, state = self.hc_claude_launch(kind)
         early = self.inert_process()
         time.sleep(.05)
         state['lose_reply'] = True
@@ -6756,18 +6890,22 @@ for line in sys.stdin:
         worker = state['processes'][0]
         time.sleep(.03)
         twin = self.inert_process()
+        other = self.inert_process(self.copied_native('other-binary-' + task))
         def foreground(pid, argv=state['argv']):
             return {'foreground': {'pid': pid, 'argv': list(argv)}}
         false_workers = [
             ('predates or cannot bind the intent', {'created_ms': terminal['created_ms'] - 3600000}),
             ('another process than the one hc started', foreground(twin.pid)),
             ('predates intent', dict(foreground(early.pid), pid=early.pid)),
+            ('executable differs from the prepared binary', dict(foreground(other.pid), pid=other.pid)),
             ('argv differs from the frozen recipe', foreground(worker.pid, state['argv'] + ['--print'])),
             ('identity/labels/notification differs', {'name': 'another-name'}),
             ('identity/labels/notification differs', {'cwd': '/another'}),
             ('identity/labels/notification differs', {'argv': ['/usr/bin/env', 'claude']}),
             ('exactly one hc terminal', {'labels': dict(terminal['labels'], **{'cos.allocation': 'f' * 32})}),
             ('not live', {'state': 'finished'}),
+            ('idle, done or working', {'status': {'state': 'blocked'}}),
+            ('idle, done or working', {'status': None}),
         ]
         for pattern, change in false_workers:
             terminal.update(copy.deepcopy(change))
@@ -6825,6 +6963,69 @@ for line in sys.stdin:
         member = original['attempts'][-1]['placement']
         (self.root / task / 'placement-1' / (member['allocation_id'] + '.json')).write_text('{"foreign": true}\n')
         self.assert_start_refused(task, 'left a different receipt')
+
+    def test_hc_lost_receipt_recovery_refuses_a_changed_launch_before_it_writes(self):
+        _world, task, state, _early, _terminal = self.hc_lost_creation()
+        launch = self.root / task / 'launch.json'
+        original = launch.read_bytes()
+        # The same recipe in other bytes: only the hash of the file tells.
+        launch.write_bytes(original + b'\n')
+        self.assert_start_refused(task, 'launch file changed')
+        launch.write_bytes(original)
+        # The launch file is unchanged, but the recipe takes PATH from the caller.
+        with patch.dict(os.environ, {'PATH': os.environ['PATH'] + os.pathsep + '/another'}):
+            self.assert_start_refused(task, 'recipe changed')
+        recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
+        self.assertEqual((recovery['outcome'], recovery['process']['pid']), ('started', state['processes'][0].pid))
+
+    def test_hc_lost_receipt_recovery_adopts_a_codex_worker_only_from_its_own_installation(self):
+        _world, task, state, _early, _terminal = self.hc_lost_creation('codex')
+        installed = dict(self.codex_install)
+        for field, value in (('launcher', '/another/codex.js'), ('launcher_version', '9.9.9')):
+            self.codex_install[field] = value
+            with self.subTest(changed=field):
+                self.assert_start_refused(task, 'reconciliation Codex launcher changed')
+            self.codex_install = dict(installed)
+        recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
+        self.assertEqual((recovery['outcome'], recovery['creation'], recovery['process']['pid']),
+                         ('started', 'attested', state['processes'][0].pid))
+
+    def test_hc_lost_receipt_recovery_refuses_a_placed_or_controller_terminal_before_it_writes(self):
+        import placement
+        world, task, _state, _early, terminal = self.hc_lost_creation()
+        empty = copy.deepcopy(world.doc)
+        self.place_leaf(world, 0, 'elsewhere', terminal['address'])
+        self.assert_start_refused(task, 'already in the document')
+        world.doc = empty
+        original = tasks.read_task(self.root, task)
+        space = placement.read_registry(self.root)['groups'][original['attempts'][-1]['placement']['group_key']]['workspace_id']
+        with patch.object(placement, 'controller_spaces', return_value={space}):
+            self.assert_start_refused(task, 'controller space is forbidden')
+        drifted = copy.deepcopy(original)
+        drifted['attempts'][-1]['placement_drift'] = {'pane': 'elsewhere'}
+        tasks.save_task(self.root, drifted)
+        self.assert_start_refused(task, 'different placement drift')
+        tasks.save_task(self.root, original)
+        self.assertEqual(self.must_run('recover-start', task, '--owner', self.owner)['recovery']['outcome'], 'started')
+
+    def test_hc_lost_receipt_recovery_continues_without_a_tab_after_a_lost_publication(self):
+        world, task, state, _early, _terminal = self.hc_lost_creation()
+        original = world.rpc
+        def rpc(method, params):
+            if method == 'doc.set':
+                raise TimeoutError('layout write lost')
+            return original(method, params)
+        with patch.object(world, 'rpc', rpc):
+            self.assert_refused('publication timeout', lambda: self.recover(task))
+        attempt = tasks.read_task(self.root, task)['attempts'][-1]
+        self.assertTrue(attempt['start_unknown'])
+        self.assertTrue(attempt['placement']['creation_receipt'] and attempt['placement']['hc_process_proof'])
+        self.assertFalse(any(name.endswith('.start.json') for name in self.start_files(task)))
+        document = copy.deepcopy(world.doc)
+        recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
+        self.assertEqual((recovery['outcome'], recovery['creation'], recovery['layout'], recovery['process']['pid']),
+                         ('started', 'receipted', 'absent', state['processes'][0].pid))
+        self.assertEqual((world.doc, len(state['processes'])), (document, 1))
 
     def test_hc_lost_receipt_recovery_finishes_after_a_stop_at_any_save(self):
         import placement
