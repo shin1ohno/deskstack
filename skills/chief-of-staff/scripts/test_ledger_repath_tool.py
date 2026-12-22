@@ -145,6 +145,17 @@ class ToolCase(unittest.TestCase):
         box = ledger_client.Outbox(self.state / "outbox")
         return len(box.names()), len(box.parked())
 
+    def clear_parked(self):
+        """What an operator does once the parked requests have been looked at."""
+        box = ledger_client.Outbox(self.state / "outbox")
+        for name in box.parked():
+            (box.parked_dir / name).unlink()
+
+    def forget(self, task_id):
+        """The service no longer has the task."""
+        self.store.connection.execute("DELETE FROM items WHERE pk || sk || body LIKE ?", (f"%{task_id}%",))
+        self.assertIsNone(self.held(task_id))
+
     # --- the tool and tasks.py ---
 
     def run_tool(self, *argv):
@@ -240,8 +251,7 @@ class ApplyTests(ToolCase):
         self.assertTrue(saved[0][1])
 
     def test_a_task_the_service_lacks_is_sent_whole(self):
-        self.store.connection.execute("DELETE FROM items WHERE pk || sk || body LIKE ?", (f"%{DONE}%",))
-        self.assertIsNone(self.held(DONE))
+        self.forget(DONE)
         self.apply()
         self.assert_at(DONE=self.new[DONE], MIXED=self.new[MIXED])
 
@@ -350,6 +360,28 @@ class ApplyTests(ToolCase):
         with mock.patch.object(ledger_store.FileStore, "lock", after_another):
             self.assertEqual(self.apply()["moved"], 2)
         self.assert_both_changes(MIXED)
+
+    def test_a_run_is_refused_unless_both_places_are_the_ledger(self):
+        # A rewritten path must lead to the file that the old one led to, and so must a restored one.
+        run = self.apply("--limit", "1")["run"]
+        old_place, files, moved = self.home / OLD[1:], self.files(), self.base / "moved"
+
+        def another_ledger():      # both places are one directory, but the ledger in use is not that one
+            self.root.rename(moved)
+            self.root.mkdir(mode=0o700)
+            old_place.symlink_to("deskstack/ledger")
+            self.config.write_text(json.dumps({**json.loads(self.config.read_text()), "ledger_root": str(moved)}))
+            os.environ["COS_STATE_DIR"] = str(moved)
+        for case, change in {"no old place": old_place.unlink, "another ledger": another_ledger}.items():
+            change()
+            for argv in (("--apply",), ("--rollback", run)):
+                with self.subTest(case=case, argv=argv[0]):
+                    asked = len(self.asked)
+                    code, report, err = self.run_tool(*argv)
+                    self.assertEqual((code, report), (2, None))
+                    self.assertIn("same directory", err)
+                    self.assertEqual(self.asked[asked:], [])
+        self.assertEqual({task_id: (moved / task_id / "task.json").read_bytes() for task_id in files}, files)
 
     def test_apply_refuses_while_the_import_timer_is_active(self):
         for unit, state in (("cos-ledger-import.timer", "active"), ("cos-ledger-import.service", "activating"),
@@ -474,16 +506,72 @@ class KillTests(ToolCase):
                 self.assert_at(DONE=self.old[DONE], MIXED=self.old[MIXED])
                 self.assertEqual(self.outbox(), (0, 0))
 
-    def test_a_write_after_a_kill_before_the_request_is_reported_and_left(self):
-        # The save after the kill cannot reach the service, which lacks the rewrite before it: its request is parked.
-        shutil.rmtree(self.root / MIXED)
-        self.killed_at(ledger_store.FileStore, "save_task", True, "--apply")
+    def split(self, *argv):
+        """Kill a run of argv between the save and the request, and save the task again. The service cannot take that
+        write, because it lacks the rewrite before it. Returns the bytes of the file."""
+        self.killed_at(ledger_store.FileStore, "save_task", True, *argv)
         self.reported(DONE)
-        saved = self.path(DONE).read_bytes()
         self.assertEqual(self.outbox(), (0, 1))
+        return self.path(DONE).read_bytes()
+
+    def test_a_write_after_a_kill_before_the_request_is_healed_once_its_parked_request_is_gone(self):
+        for back in (False, True):
+            with self.subTest(back=back):
+                self.setUp()
+                shutil.rmtree(self.root / MIXED)
+                argv = ("--rollback", self.apply()["run"]) if back else ("--apply",)
+                held = self.held(DONE)
+                saved = self.split(*argv)
+                code, report, _err = self.run_tool(*argv)
+                self.assertEqual((code, report["unfinished"], self.outbox()), (1, [DONE], (0, 1)))
+                self.assertEqual((self.path(DONE).read_bytes(), self.held(DONE)), (saved, held))
+                self.clear_parked()
+                code, report, err = self.run_tool(*argv)
+                self.assertEqual((code, report and report["finished"]), (0, [DONE]), (report, err))
+                self.assert_at(DONE=saved)
+                self.assertEqual(self.outbox(), (0, 0))
+                self.assertEqual(self.run_tool(*argv)[1]["finished"], [])
+                self.reported(DONE)      # and the next write reaches the service as usual
+                self.assert_at(DONE=self.path(DONE).read_bytes())
+
+    def test_a_kill_while_a_split_task_is_healed_is_completed_by_the_next_run(self):
+        for step, (target, name) in {"between the two requests": (ledger_client.Outbox, "put"),
+                                     "after they were sent": (ledger_client, "drain")}.items():
+            with self.subTest(step=step):
+                self.setUp()
+                shutil.rmtree(self.root / MIXED)
+                saved = self.split("--apply")
+                self.clear_parked()
+                self.killed_at(target, name, True, "--apply")
+                self.assertEqual(self.apply()["finished"], [DONE])
+                self.assert_at(DONE=saved)
+                self.assertEqual(self.outbox(), (0, 0))
+
+    def test_a_split_task_the_service_lacks_is_sent_whole(self):
+        shutil.rmtree(self.root / MIXED)
+        saved = self.split("--apply")
+        self.clear_parked()
+        self.forget(DONE)
+        self.assertEqual(self.apply()["finished"], [DONE])
+        self.assert_at(DONE=saved)
+
+    def test_a_split_task_whose_history_does_not_go_on_from_the_rewrite_is_left(self):
+        shutil.rmtree(self.root / MIXED)
+        saved = json.loads(self.split("--apply"))
+        self.clear_parked()
+        saved["history"][0]["note"] = "Changed by hand"
+        self.path(DONE).write_bytes(model.render_task(saved))
         code, report, _err = self.run_tool("--apply")
-        self.assertEqual((code, report["unfinished"]), (1, [DONE]))
-        self.assertEqual((self.path(DONE).read_bytes(), self.held(DONE)), (saved, self.old[DONE]))
+        self.assertEqual((code, report["unfinished"], report["stopped"]), (1, [DONE], None))
+        self.assertEqual((self.held(DONE), self.outbox()), (self.old[DONE], (0, 0)))
+
+    def test_a_task_that_is_gone_is_reported_and_the_others_go_on(self):
+        self.killed_at(ledger_store.FileStore, "save_task", True, "--apply")
+        gone = next(task_id for task_id in (DONE, MIXED) if self.path(task_id).read_bytes() == self.new[task_id])
+        shutil.rmtree(self.root / gone)
+        code, report, err = self.run_tool("--apply")
+        self.assertEqual((code, report and report["unfinished"], report and report["moved"]), (1, [gone], 1), err)
+        self.assertIsNone(report["stopped"])
 
 
 class RollbackTests(ToolCase):
@@ -505,6 +593,58 @@ class RollbackTests(ToolCase):
         code, report, _err = self.run_tool("--rollback", run)
         self.assertEqual((code, report["moved"], report["left"]), (1, 1, {"saved since": [DONE]}))
         self.assert_at(DONE=saved, MIXED=self.old[MIXED])
+
+    def refused(self):
+        """The ID of a run whose rewrite of DONE the service refused; the file holds the new bytes."""
+        shutil.rmtree(self.root / MIXED)
+
+        def refuses_a_change(body):
+            payload = body["command"]["payload"]
+            return lambda_handler.response(422, {"error": "rejected", "detail": "no"}) \
+                if payload["before_sha256"] != payload["after_sha256"] else None
+        self.answers["repath"] = refuses_a_change
+        code, report, _err = self.run_tool("--apply")
+        self.assertEqual((code, self.outbox(), self.path(DONE).read_bytes()), (2, (0, 1), self.new[DONE]))
+        # From here on the service does not know the command at all, as after a deploy of an older version.
+        self.answers["repath"] = lambda _body: lambda_handler.response(
+            422, {"error": "rejected", "detail": "unknown command: 'repath'"})
+        return report["run"]
+
+    def test_rollback_restores_a_refused_rewrite(self):
+        for lacking in (False, True):
+            with self.subTest(lacking=lacking):
+                self.setUp()
+                run = self.refused()
+                code, report, _err = self.run_tool("--rollback", run)      # its request could still be put back
+                self.assertEqual((code, self.path(DONE).read_bytes()), (2, self.new[DONE]))
+                self.clear_parked()
+                if lacking:
+                    self.forget(DONE)
+                code, report, err = self.run_tool("--rollback", run)
+                self.assertEqual((code, report and report["restored"]), (0, [DONE]), (report, err))
+                self.assertEqual(self.path(DONE).read_bytes(), self.old[DONE])
+                self.assertEqual((self.held(DONE), self.outbox()), (None if lacking else self.old[DONE], (0, 0)))
+                del self.answers["repath"]
+                self.assertEqual(self.apply()["moved"], 1)
+                self.assert_at(DONE=self.new[DONE])
+
+    def test_rollback_keeps_a_write_made_after_a_refused_rewrite(self):
+        run = self.refused()
+        self.reported(DONE)
+        saved = self.path(DONE).read_bytes()
+        self.clear_parked()
+        del self.answers["repath"]
+        self.run_tool("--rollback", run)
+        self.assert_at(DONE=saved)
+
+    def test_rollback_and_verify_name_a_task_that_is_gone(self):
+        run = self.apply()["run"]
+        shutil.rmtree(self.root / DONE)
+        code, report, err = self.run_tool("--verify", run)
+        self.assertEqual((code, report and list(report["failed"])), (1, [DONE]), err)
+        code, report, err = self.run_tool("--rollback", run)
+        self.assertEqual((code, report and report["left"]), (1, {"missing": [DONE]}), err)
+        self.assert_at(MIXED=self.old[MIXED])
 
     def test_an_unknown_run_is_refused(self):
         for run in ("20261223T000000Z-0000", "../outbox"):
