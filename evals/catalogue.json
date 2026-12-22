@@ -54,22 +54,24 @@
       "id": "U2-1",
       "group": "U",
       "owner": "C",
-      "scope": "later",
+      "scope": "first",
       "tiers": [
+        "unit",
         "agent"
       ],
       "fixtures": [
         7
       ],
-      "judge": "judge",
+      "judge": "auto+judge",
       "real_run": false
     },
     {
       "id": "U2-2",
       "group": "U",
       "owner": "C",
-      "scope": "later",
+      "scope": "first",
       "tiers": [
+        "unit",
         "agent"
       ],
       "fixtures": [

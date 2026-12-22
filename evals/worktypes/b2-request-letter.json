@@ -1,0 +1,58 @@
+{
+  "v": 1,
+  "skill": "b2-request-letter",
+  "examples": [
+    {
+      "kind": "match",
+      "request": "林さんに、解約理由の集計を頼む文を書いて。Excel のピボットで理由ごとに分けてもらって、木曜の夕方までに欲しい。",
+      "context": "今日は 1/12（火）。1/14（木）の夜に、どの理由から手を打つかを決める。対象は 12月に解約した契約。解約データは 1/5 時点のものがある。",
+      "work_type": "write",
+      "tags": [
+        "request_letter"
+      ],
+      "skills": [
+        "b2-request-letter"
+      ],
+      "rules": [
+        "1行目だけで、何をいつまでに頼むのかが分かる",
+        "頼む項目に番号が付いている",
+        "何の判断に使うかを書いている",
+        "相手に任せる範囲を書いている",
+        "Excel やピボットなどのやり方を指示していない",
+        "母数、基準日、期間、欲しい数字がそろっている"
+      ]
+    },
+    {
+      "kind": "incomplete",
+      "request": "森さんに、Kite の仕様書の確認をお願いする文を書いて。",
+      "context": "仕様書は「Kite 仕様書」。期限はまだ決めていない。",
+      "work_type": "write",
+      "tags": [
+        "request_letter"
+      ],
+      "skills": [
+        "b2-request-letter"
+      ],
+      "rules": [
+        "1行目だけで、何を頼むのかが分かる",
+        "期限が決まっていないことを、要確認などと明記し、勝手な日付を書いていない",
+        "確認の目的か、使い道に触れている",
+        "相手に任せる範囲を書いている"
+      ]
+    },
+    {
+      "kind": "no_match",
+      "request": "明日の見積り打ち合わせの準備をして。",
+      "work_type": "dig",
+      "tags": [
+        "meeting_prep"
+      ],
+      "skills": [
+        "meeting-prep",
+        "p1-decider",
+        "p3-numbers",
+        "p4-reversibility"
+      ]
+    }
+  ]
+}
