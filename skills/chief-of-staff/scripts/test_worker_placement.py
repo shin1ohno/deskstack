@@ -209,7 +209,9 @@ class NativeWorld:
                 if args[0] == 'workspace':
                     self.spaces.append(dict(workspace_id=wid, label=args[args.index('--label')+1]))
                     self.tabs[wid] = []
-                self.tabs[wid].append(dict(tab_id=tid))
+                # Herdr reports a tab's own label, or its number when nobody named it.
+                label = args[args.index('--label')+1] if args[0] == 'tab' and '--label' in args else '1'
+                self.tabs[wid].append(dict(tab_id=tid, label=label))
                 pane = dict(workspace_id=wid, tab_id=tid, pane_id=pid,
                             terminal_id='term'+str(self.next), agent=None, agent_status='unknown')
                 self.panes.append(pane)
@@ -2384,6 +2386,339 @@ class PlacementTest(unittest.TestCase):
             args.evidence = evidence
         # Positive control: the untouched record settles.
         self.assertTrue(tasks.run(args, self.root)['settled'])
+
+    def herdr1_claude_open(self):
+        """An auto-v1 herdr1 worker with its launch file, and a pane shell that really runs."""
+        world = self.world('herdr1')
+        task = self.auto_claude_task(route='herdr1')
+        launch, path = self.agy_launch(task)
+        self.agy_native(world, launch)
+        return world, task, ['worker-open', task, '--owner', self.owner, '--herdr-session', 'fixture',
+                             '--launch-file', str(path)]
+
+    def member_creates(self, world):
+        return [c for c in world.calls if c[3:5] == ['tab', 'create'] or c[:2] == ['hc', 'run']]
+
+    def only_group(self):
+        groups = list(tasks.placement.read_registry(self.root)['groups'].values())
+        self.assertEqual(len(groups), 1)
+        return groups[0]
+
+    def succeeds(self, message, call):
+        try:
+            return call()
+        except ValueError as error:
+            self.fail(message + ': ' + str(error))
+
+    def test_herdr1_reserved_allocation_renews_quota_and_pre_dispatch_failure_releases_creating(self):
+        import placement
+        from datetime import datetime as real_datetime, timedelta
+        world, task, argv = self.herdr1_claude_open()
+        opening = tasks.parser().parse_args(argv)
+        with patch.object(placement, 'new_group', side_effect=ValueError('fixture group refusal')):
+            with self.assertRaisesRegex(ValueError, 'fixture group refusal'):
+                tasks.run(opening, self.root)
+        saved = tasks.read_task(self.root, task)
+        attempt = saved['attempts'][-1]
+        member = attempt['placement']
+        self.assertEqual((member['state'], member['generation']), ('reserved', None))
+
+        class Clock(real_datetime):
+            skew = 61
+
+            @classmethod
+            def now(cls, tz=None):
+                return real_datetime.now(tz) + timedelta(seconds=cls.skew)
+
+        patch.object(tasks, 'datetime', Clock).start()
+        with self.assertRaisesRegex(ValueError, 'lease expired'):
+            tasks.run(tasks.parser().parse_args(argv), self.root)
+        # A trace of a creation keeps the renewal refused.
+        stray = self.root / task / 'placement-1' / (member['allocation_id'] + '.json')
+        stray.parent.mkdir(exist_ok=True)
+        stray.write_text('{}')
+        with self.assertRaises(ValueError):
+            self.renew_selection(task)
+        self.assertFalse(placement.unstarted_reserved_placement(self.root, saved, attempt))
+        stray.unlink()
+        renewed = self.succeeds('a reserved herdr1 allocation that never started blocked its renewal',
+                                lambda: self.renew_selection(task))
+        self.assertEqual(renewed['selection']['reservation'], {'attempt': 1, 'nonce': attempt['nonce']})
+        self.assertTrue(placement.unstarted_reserved_placement(self.root, saved, attempt))
+
+        # The lease ends at the last check before `tab create`: nothing was sent, so nothing stays 'creating'.
+        original = placement.recheck_dispatch
+
+        def recheck(*args):
+            if any(m['state'] == 'creating' for g in placement.read_registry(self.root)['groups'].values()
+                   for m in g['members']):
+                Clock.skew = 200
+            return original(*args)
+
+        with patch.object(placement, 'recheck_dispatch', recheck):
+            with self.assertRaisesRegex(ValueError, 'lease expired'):
+                tasks.run(tasks.parser().parse_args(argv), self.root)
+        self.assertEqual(self.member_creates(world), [])
+        group = self.only_group()
+        self.assertEqual((group['state'], group['members']), ('ready', []))
+        released = tasks.read_task(self.root, task)['attempts'][-1]['placement']
+        self.assertEqual((released['state'], released['generation'], released['allocation_id']),
+                         ('reserved', None, member['allocation_id']))
+        self.assertNotIn('workspace_id', released)
+        self.succeeds('the released herdr1 allocation blocked its renewal', lambda: self.renew_selection(task))
+        opened = self.succeeds('the released herdr1 allocation did not open again',
+                               lambda: tasks.run(tasks.parser().parse_args(argv), self.root))['placement']
+        self.assertEqual((opened['state'], opened['allocation_id']), ('ready', member['allocation_id']))
+        self.assertEqual(len(self.member_creates(world)), 1)
+        # A placed worker is not an unstarted reservation.
+        saved = tasks.read_task(self.root, task)
+        self.assertFalse(placement.unstarted_hc_reservation(self.root, saved, saved['attempts'][-1]))
+        self.assertFalse(placement.unstarted_reserved_placement(self.root, saved, saved['attempts'][-1]))
+
+    def test_pre_dispatch_refusal_releases_a_helper_on_both_routes(self):
+        import placement
+        for route in ('herdr1', 'hc'):
+            with self.subTest(route=route):
+                world, task, _ = self.fresh_worker('helper-refusal-' + route, route)
+                world.proof = world.worker_proof
+                backend = placement.Hc if route == 'hc' else placement.Herdr
+                before = len(self.member_creates(world))
+                with patch.object(backend, 'before_mutation', side_effect=ValueError('caller changed before dispatch')):
+                    self.assertIn('caller changed', self.helper_call(task, route).get('refused', ''))
+                self.assertEqual(len(self.member_creates(world)), before)
+                self.assertEqual([m['role'] for m in self.only_group()['members']], ['worker'])
+                helper = tasks.read_task(self.root, task)['attempts'][-1]['helpers'][0]['placement']
+                self.assertEqual((helper['state'], helper['generation']), ('reserved', None))
+                retried = self.helper_call(task, route)
+                self.assertNotIn('refused', retried)
+                self.assertEqual((retried['placement']['state'], retried['placement']['allocation_id']),
+                                 ('ready', helper['allocation_id']))
+                self.assertEqual(len(self.member_creates(world)), before + 1)
+
+    def test_herdr1_create_without_an_answer_stays_creating(self):
+        world = self.world()
+        task = self.task()
+        world.fail_after = 'tab'
+        with self.assertRaisesRegex(ValueError, 'response lost'):
+            self.open(task)
+        self.assertEqual([m['state'] for m in self.only_group()['members']], ['creating'])
+
+    ABANDONED = ('auto herdr1 worker', 'legacy herdr1 worker', 'herdr1 helper', 'hc helper')
+
+    def abandoned_creation(self, case):
+        """An open killed after its 'creating' member was saved and before any native call or answer.
+
+        Returns the context a settlement needs; `retry` repeats the killed open.
+        """
+        import placement
+        from types import SimpleNamespace
+
+        class Killed(BaseException):
+            pass
+        patch.stopall()
+        self.root = Path(self.tmp.name) / case.replace(' ', '-')
+        self.root.mkdir(mode=0o700)
+        route = 'hc' if case.startswith('hc') else 'herdr1'
+        if case.endswith('helper'):
+            world, task, _ = self.live_worker(route)
+            extra = ['helper-open', task, '--owner', self.owner, '--hc-session' if route == 'hc' else '--herdr-session',
+                     'fixture', '--attempt', '1', '--nonce', tasks.read_task(self.root, task)['attempts'][-1]['nonce'],
+                     '--ordinal', '1']
+
+            def retry():
+                world.proof = world.worker_proof
+                try:
+                    return tasks.run(tasks.parser().parse_args(extra), self.root)['placement']
+                finally:
+                    world.proof = world.controller_proof
+        elif case.startswith('auto'):
+            world, task, argv = self.herdr1_claude_open()
+
+            def retry():
+                self.renew_selection(task)
+                return tasks.run(tasks.parser().parse_args(argv), self.root)['placement']
+        else:
+            world = self.world(route)
+            task = self.task(route)
+
+            def retry():
+                return self.open(task, route)['placement']
+        with patch.object(placement.Hc if route == 'hc' else placement.Herdr, 'create_member', side_effect=Killed()):
+            with self.assertRaises(Killed):
+                retry()
+        creating = [m for m in self.only_group()['members'] if m['state'] == 'creating']
+        self.assertEqual([m['role'] for m in creating], [case.split()[-1]])
+        evidence = self.root / task / 'settle-evidence.txt'
+        evidence.write_text('checked')
+        args = tasks.parser().parse_args(['group-settle', '--owner', self.owner,
+            '--hc-session' if route == 'hc' else '--herdr-session', 'fixture', '--group-key', creating[0]['group_key'],
+            '--generation', '1', '--allocation-id', creating[0]['allocation_id'], '--evidence', str(evidence)])
+        return SimpleNamespace(route=route, world=world, task=task, retry=retry, member=creating[0], args=args)
+
+    def age_creation(self, seconds=60):
+        """Move the abandoned creation into the past, beyond the wait for a late native answer."""
+        import placement
+        registry = placement.read_registry(self.root)
+        for group in registry['groups'].values():
+            for member in group['members']:
+                if member['state'] == 'creating' and 'creating_at' in member:
+                    member['creating_at'] -= seconds
+        placement.save_registry(self.root, registry)
+
+    def abandoned_record(self, saved, case):
+        attempt = saved['attempts'][-1]
+        return attempt['helpers'][0] if case.endswith('helper') else attempt
+
+    def test_group_settle_allocation_clears_abandoned_herdr1_and_helper_creating_member(self):
+        for case in self.ABANDONED:
+            with self.subTest(case=case):
+                context = self.abandoned_creation(case)
+                world, task = context.world, context.task
+                other = self.task(context.route)
+                with self.assertRaisesRegex(ValueError, 'ambiguous member creation intent'):
+                    self.open(other, context.route)
+                before = tasks.read_task(self.root, task)['attempts'][-1]
+                creates = len(self.creates(world))
+                self.age_creation()
+                result = self.succeeds('no controller command settles an abandoned ' + case,
+                                       lambda: tasks.run(context.args, self.root))
+                self.assertEqual((result['settled'], result['allocation_id']), (True, context.member['allocation_id']))
+                self.assertEqual(len(self.creates(world)), creates)
+                self.assertNotIn(context.member['allocation_id'],
+                                 [m['allocation_id'] for m in self.only_group()['members']])
+                saved = tasks.read_task(self.root, task)
+                released = self.abandoned_record(saved, case)['placement']
+                self.assertEqual((released['state'], released['generation']), ('reserved', None))
+                if case.endswith('helper'):
+                    # The worker that opened the helper keeps its own record.
+                    self.assertEqual({k: v for k, v in saved['attempts'][-1].items() if k != 'helpers'},
+                                     {k: v for k, v in before.items() if k != 'helpers'})
+                audit = json.loads(Path(result['rejected']['path']).read_text())
+                self.assertEqual(audit['member']['state'], 'creating')
+                self.assertEqual(self.succeeds('the group stayed blocked after the settlement',
+                    lambda: self.open(other, context.route))['placement']['state'], 'ready')
+                again = self.succeeds('the settled allocation did not open again', context.retry)
+                self.assertEqual((again['state'], again['allocation_id']), ('ready', context.member['allocation_id']))
+
+    def test_group_settle_refuses_a_herdr1_or_helper_creation_that_may_have_happened(self):
+        import placement
+        for case in self.ABANDONED:
+            context = self.abandoned_creation(case)
+            world, task, args, member = context.world, context.task, context.args, context.member
+            directory = self.root / task / 'placement-1'
+            helper = case.endswith('helper')
+
+            def refused(reason):
+                before = placement.read_registry(self.root), tasks.read_task(self.root, task)
+                try:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        tasks.run(args, self.root)
+                    self.assertEqual((placement.read_registry(self.root), tasks.read_task(self.root, task)), before)
+                finally:
+                    # A guard that lets one case through must not turn the later cases into errors.
+                    placement.save_registry(self.root, before[0])
+                    tasks.save_task(self.root, before[1])
+
+            with self.subTest(case=case, check='a late native answer may still land'):
+                refused('late native creation')
+            self.age_creation()
+            pristine_task = copy.deepcopy(tasks.read_task(self.root, task))
+            for suffix in ('.json', '.intent.json', '.native.json', '.start.json', '.process.json'):
+                with self.subTest(case=case, file=suffix):
+                    path = directory / (member['allocation_id'] + suffix)
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text('{}')
+                    try:
+                        refused('may have happened')
+                    finally:
+                        path.unlink()
+            changes = [('receipt', lambda r: r['placement'].update(creation_receipt='/x')),
+                       ('terminal', lambda r: r['placement'].update(terminal_id='t9')),
+                       ('record pane', lambda r: r.update(pane='w9:p9'))]
+            if not helper:
+                changes += [('native start', lambda r: r.update(native_start={'state': 'intent'})),
+                            ('started', lambda r: r.update(native_started=True)),
+                            ('unknown start', lambda r: r.update(start_unknown=True))]
+            for name, change in changes:
+                with self.subTest(case=case, record=name):
+                    changed = copy.deepcopy(pristine_task)
+                    change(self.abandoned_record(changed, case))
+                    tasks.save_task(self.root, changed)
+                    refused('may have happened')
+                    tasks.save_task(self.root, pristine_task)
+            with self.subTest(case=case, record='allocation of another record'):
+                changed = copy.deepcopy(pristine_task)
+                self.abandoned_record(changed, case)['placement']['allocation_id'] = '0' * 32
+                tasks.save_task(self.root, changed)
+                refused('can be settled')
+                tasks.save_task(self.root, pristine_task)
+            with self.subTest(case=case, journal='start of this allocation'):
+                index = tasks.read_lineage_index(self.root, pristine_task['origin'])
+                forged = dict(index, entries=index['entries'] + [{'kind': 'start', 'task_id': task, 'attempt': 1,
+                              'allocation_id': member['allocation_id']}], heads=index['heads'] + ['f' * 64])
+                with patch.object(tasks, 'read_lineage_index', lambda *a: forged):
+                    refused('may have happened')
+            if context.route == 'hc':
+                for name, terminal in (('allocation label', dict(labels={'cos.allocation': member['allocation_id']})),
+                                       ('agent name', dict(labels={}, name=member['agent_name']))):
+                    with self.subTest(case=case, native=name):
+                        world.terminals['t99'] = world.terminal('t99', terminal.pop('labels'), state='finished', **terminal)
+                        try:
+                            refused('native readback')
+                        finally:
+                            del world.terminals['t99']
+            else:
+                # Without a receipt only the label and the place identify the tab, and the owner can rename or move it.
+                for name, space, label, agent in (
+                        ('labelled tab', member['workspace_id'], member['label'], None),
+                        ('labelled tab moved to another space', 'w1', member['label'], None),
+                        ('renamed tab in the worker space', member['workspace_id'], 'renamed', None),
+                        ('agent name', 'w1', 'renamed', member['agent_name'])):
+                    with self.subTest(case=case, native=name):
+                        world.tabs[space].append(dict(tab_id=space + ':t99', label=label))
+                        world.panes.append(dict(workspace_id=space, tab_id=space + ':t99', pane_id=space + ':p99',
+                                                terminal_id='term99', agent=None, name=agent))
+                        try:
+                            refused('native readback')
+                        finally:
+                            world.tabs[space].pop()
+                            world.panes.pop()
+            with self.subTest(case=case, check='positive control'):
+                if helper:
+                    # The worker's own start says nothing about its helper, and the settlement keeps it.
+                    begun = dict(native_started=True, native_start={'state': 'started'})
+                    changed = copy.deepcopy(pristine_task)
+                    changed['attempts'][-1].update(begun)
+                    tasks.save_task(self.root, changed)
+                    index = tasks.read_lineage_index(self.root, pristine_task['origin'])
+                    worker = pristine_task['attempts'][-1]['placement']['allocation_id']
+                    started = dict(index, entries=index['entries'] + [{'kind': 'start', 'task_id': task, 'attempt': 1,
+                                   'allocation_id': worker}], heads=index['heads'] + ['f' * 64])
+                    with patch.object(tasks, 'read_lineage_index', lambda *a: started):
+                        self.assertTrue(self.succeeds('the start of the worker blocked its helper',
+                                                      lambda: tasks.run(args, self.root))['settled'])
+                    attempt = tasks.read_task(self.root, task)['attempts'][-1]
+                    self.assertEqual({key: attempt.get(key) for key in begun}, begun)
+                else:
+                    self.assertTrue(self.succeeds('the untouched record did not settle',
+                                                  lambda: tasks.run(args, self.root))['settled'])
+
+    def test_group_settle_refuses_a_legacy_hc_worker(self):
+        import placement
+
+        class Killed(BaseException):
+            pass
+        self.world('hc')
+        task = self.task('hc')
+        with patch.object(placement.Hc, 'create_member', side_effect=Killed()):
+            with self.assertRaises(Killed):
+                self.open(task, 'hc')
+        self.age_creation()
+        evidence = self.root / task / 'settle-evidence.txt'
+        evidence.write_text('checked')
+        with self.assertRaisesRegex(ValueError, 'can be settled'):
+            tasks.run(self.member_settle_args(task, evidence), self.root)
+        self.assertEqual([m['state'] for m in self.only_group()['members']], ['creating'])
 
     def test_hc_observe_accepts_checkout_subdirectory_and_refuses_outside_cwd(self):
         from datetime import timezone
