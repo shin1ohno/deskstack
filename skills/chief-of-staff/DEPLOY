@@ -30,6 +30,7 @@ skills/chief-of-staff/scripts/ledger_import.py
 skills/chief-of-staff/scripts/ledger_import_unknown.py
 skills/chief-of-staff/scripts/ledger_model.py
 skills/chief-of-staff/scripts/ledger_move.py
+skills/chief-of-staff/scripts/ledger_repath.py
 skills/chief-of-staff/scripts/ledger_store.py
 skills/chief-of-staff/scripts/ledger_store.rb
 skills/chief-of-staff/scripts/m9-suite-exemptions.json

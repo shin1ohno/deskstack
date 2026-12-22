@@ -70,7 +70,7 @@ calls no network. Record a PR when the worker's envelope, its inbox or a
 `<state-dir>/journal/<YYYY-MM-DD>.md` (local date), one `- HH:MM <text>` line
 per call, at most 300 bytes after cleaning.
 
-Ledger pitfalls (2026-11-16, about 15 wasted calls):
+Ledger pitfalls:
 
 - `observe --launch-prompt` takes the prompt text, not a path.
 - A criterion's status is only `pass`, `fail` or `unverified`; `blocked` is an
@@ -169,7 +169,8 @@ The default `list` includes unreported terminal results; call `reported` (it
 clears `report_pending`) only after delivering the update. Earlier status
 updates do not hide a later accepted result.
 
-`list --owner` opens only that owner's task files while `<state-dir>/.owner-index` (a disposable index that `list` makes and every task save extends) matches an `lstat` of every `task.json`; otherwise it reads the whole ledger.
+`list --owner` opens only that owner's task files while the disposable
+`<state-dir>/.owner-index` matches every `task.json`, else the whole ledger.
 
 `list --brief` prints only `id`, `topic`, `state`, `owner`, `linear`,
 `updated_at`, `report_pending`, `waiting_on` and `max_attempts` of each task, in
@@ -310,10 +311,18 @@ under its first name (taken first by its source tree, if also going; errors
 say where a tree was left) and kept while a repository borrows from its old
 path. A half-removed checkout is not repaired.
 
+### Rewriting the old ledger place
+
+`scripts/ledger_repath.py` (read its `--help` first) makes finished tasks name
+`~/.local/state/deskstack/ledger`, in the files and in the service. Send a
+`repath` only with this tool: the kernel does not check that a task is finished,
+and it knows a late snapshot only by a state it once held. So the tool skips
+live tasks and those with a queued or parked request. Undo a run only with
+`--rollback`: after a hand copy the service refuses the task's later writes.
+
 ## Writing an independent check
 
-Apply these rules to every check recorded with `tasks.py check` (without them,
-the controller's own checks gave false results at least 8 times in one session).
+Apply these rules to every check recorded with `tasks.py check`.
 
 1. Never replace `HOME` in a check (that breaks mise shims); to isolate state,
    set only the tool's own variable (for example `CODEX_HOME` or `COS_STATE_DIR`).
@@ -360,9 +369,8 @@ it with `--merge-mode owner` and send the URL.
 Owner-gated work stays a branch until its gate says go.
 
 A merge command that fails or times out merged nothing. Cleanup, apply and every
-deployed-at or accepted record come only after the PR reads `MERGED` (2026-11-15:
-a refused merge was followed by an apply of the old main). Put this first in
-whatever runs after a merge:
+deployed-at or accepted record come only after the PR reads `MERGED`. Put this
+first in whatever runs after a merge:
 
 ```text
 [ "$(gh pr view <PR> --json state --jq .state)" = MERGED ] || exit 1
@@ -384,15 +392,12 @@ commit. A merged PR without a matching record counts as a worker merge.
 When one CI job fails on 2 or more PRs, do not rerun it PR by PR. Start one
 read-only diagnosis across its runs: the failure classes, each class's rate and
 log signature. Rerun a PR at most 2 times. The owner decides whether a classified
-known failure blocks merges; ask once, with the classes and rates (2026-11-16:
-simulator-smoke passed 64 of 104 runs; a 30-minute diagnosis, started only at
-06:55, found 5 classes and that a known-class merge rule would unblock the PRs).
+known failure blocks merges; ask once, with the classes and rates.
 
 ## Worker inbox and file-aware watches
 
-On the Agent route, a background worker whose own watch expired can stay idle
-(2026-12-06: 88 minutes after its CI finished, 24 minutes after its fleet
-converge). For such a worker the controller's watch therefore also prints, each
+On the Agent route, a background worker whose own watch expired can stay idle.
+For such a worker the controller's watch therefore also prints, each
 pass, the age since last change of
 `~/.claude/projects/<cwd-slug>/<controller-session>/subagents/agent-<agent-id>.jsonl`.
 When it is older than 15 minutes (longer than the worker's 10-minute re-check)
