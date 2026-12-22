@@ -675,6 +675,84 @@ class RecordTest(Base):
         self.report(missing_entry)
         self.assertEqual(run("record", "--task-dir", str(self.dir), "--attempt", "1", *self.args()).returncode, 1)
 
+    # --- the synced bucket name may change while the worker runs ---------------
+
+    def synced_skill(self, bucket, name):
+        """The path of a skill the Claude app synced into this fixture's home, under one bucket."""
+        path = self.home / ".claude" / "skills" / "synced" / bucket / name / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("---\nname: %s\ndescription: fixture\n---\n" % name, encoding="utf-8")
+        return str(path)
+
+    def synced_brief(self, **line):
+        """A brief that names the synced skill pdf in bucket-old, which is then renamed to bucket-new.
+        Returns (the path on the line, the path on the host now, the entries of every other named file)."""
+        old = self.synced_skill("bucket-old", "pdf")
+        self.ov = self.overlay()
+        _, self.line = self.brief(self.dir, ["bug-fix"] + line.pop("events", []), **line)
+        others = [{"skill": name, "path": path, "named": how, "event": None, "fired": "start", "status": "used"}
+                  for path, (how, name) in st.line_roles(self.line, self.ov).items() if path != old]
+        synced = self.home / ".claude" / "skills" / "synced"
+        (synced / "bucket-old").rename(synced / "bucket-new")
+        self.ov = self.overlay()
+        return old, str(synced / "bucket-new" / "pdf" / "SKILL.md"), others
+
+    def synced_entry(self, path, named, **change):
+        return dict({"skill": "pdf", "path": path, "named": named, "event": None, "fired": "start",
+                     "status": "used"}, **change)
+
+    def test_a_synced_entry_matches_after_the_bucket_was_renamed(self):
+        """The path on the line and the path the worker read both stand for the skill, in its own role"""
+        for named, line in (("now", {"events": ["pdf-file"]}), ("owner", {"owner": ["pdf"]}),
+                            ("also", {"also": [("pdf", "fixture")]})):
+            self.dir = self.task("synced-" + named)
+            old, new, others = self.synced_brief(**line)
+            for path in (old, new):
+                with self.subTest(named=named, path=path):
+                    self.assertEqual(self.report(others + [self.synced_entry(path, named)])[1], [])
+            wrong = "owner" if named == "now" else "now"
+            with self.subTest(named=named, recorded_as=wrong):
+                self.assertEqual(len(self.report(others + [self.synced_entry(new, wrong)])[1]), 1)
+            result = run("record", "--task-dir", str(self.dir), "--attempt", "1", *self.args())
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.report(others + [self.synced_entry(new, named)])
+            result = run("record", "--task-dir", str(self.dir), "--attempt", "1", *self.args())
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            shutil.rmtree(self.home / ".claude" / "skills" / "synced")
+
+    def test_two_entries_for_one_synced_skill_in_two_buckets_are_refused(self):
+        old, new, others = self.synced_brief(events=["pdf-file"])
+        _, violations = self.report(others + [self.synced_entry(old, "now"), self.synced_entry(new, "now")])
+        self.assertEqual(violations, ["%s has 2 entries, not 1" % old])
+
+    def test_a_synced_path_with_another_skill_name_is_refused(self):
+        old, new, others = self.synced_brief(events=["pdf-file"])
+        docx = self.synced_skill("bucket-new", "docx")
+        for skill, path in (("docx", old), ("docx", new), ("pdf", docx), ("principle-prove-it-works", new)):
+            with self.subTest(skill=skill, path=path):
+                _, violations = self.report(others + [self.synced_entry(path, "now", skill=skill)])
+                self.assertEqual(len(violations), 2, violations)
+                self.assertTrue(violations[0].startswith("entry %d: " % len(others)), violations)
+                self.assertEqual(violations[1], "%s has 0 entries, not 1" % old)
+
+    def test_a_pstack_path_still_needs_an_exact_match(self):
+        """Only synced paths match by name: a pstack or owner file read from another place is not the named one"""
+        path, self.line = self.brief(self.dir, ["bug-fix", "before-commit"])
+        entries = [{"skill": name, "path": p, "named": how, "event": None, "fired": "start", "status": "used"}
+                   for p, (how, name) in st.line_roles(self.line, self.ov).items()]
+        self.assertEqual(self.report(entries)[1], [])
+        version = self.ov.version_dir.name
+        for skill, there, elsewhere in (("principle-prove-it-works", version, "0123456789ab-r42"),
+                                        ("verify", "/.agents/skills/", "/.claude/skills/")):
+            with self.subTest(skill=skill):
+                named = next(e["path"] for e in entries if e["skill"] == skill)
+                moved = named.replace(there, elsewhere)
+                self.assertNotEqual(moved, named)
+                _, violations = self.report([dict(e, path=moved) if e["skill"] == skill else e for e in entries])
+                self.assertEqual(len(violations), 2, violations)
+                self.assertIn("the line does not name %s" % moved, violations[0])
+                self.assertEqual(violations[1], "%s has 0 entries, not 1" % named)
+
 
 class KitTest(Base):
     """kits ride the same events, index and report (design section 7)."""
