@@ -1,7 +1,8 @@
 """Notice log and pending-digest queue (principle 25, contracts/schemas/notice.schema.json).
 
 Gate GT03: a notice whose subject key and state hash equal the last notice
-recorded for that key is not sent again.
+recorded for that key is not sent again. `claim` keeps this true when several
+processes hold the same notice.
 """
 
 from __future__ import annotations
@@ -38,6 +39,19 @@ def record(loop: str, subject_key: str, state_hash_value: str, channel: str, lin
         "subject_key": subject_key, "state_hash": state_hash_value,
         "channel": channel, "line": line,
     })
+
+
+def claim(loop: str, subject_key: str, state_hash_value: str, channel: str, line: str) -> dict | None:
+    """Record the notice and return it, or return None when it was already told.
+
+    The check and the record happen under one lock, so of several processes
+    claiming the same notice exactly one gets it. Show the line only after a
+    claim returned it. A process that dies between the two loses the line.
+    """
+    with store.lock("notices"):
+        if not should_notify(subject_key, state_hash_value):
+            return None
+        return record(loop, subject_key, state_hash_value, channel, line)
 
 
 def enqueue(loop: str, subject_key: str, state_hash_value: str, channel: str, line: str,
