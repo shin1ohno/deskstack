@@ -71,7 +71,13 @@ ALLOWED = ["https://" + "github.com/sample-co/x", "http://" + LOOPBACK_IPV4 + ":
 VENDORED = ["https://" + "api2.cursor.sh/automations/webhook/<id>",
             "https://" + "tailscale.com/install.sh", "https://" + "pele.run/api",
             f"`{ANY_IPV4}:<port>`", "http://" + ANY_IPV4 + ":8000/",
-            PLACEHOLDER_HOME, f"`{PLACEHOLDER_HOME}/proj`", f'"{PLACEHOLDER_HOME}"']
+            PLACEHOLDER_HOME, f"`{PLACEHOLDER_HOME}/proj`", f'"{PLACEHOLDER_HOME}"',
+            # What may follow a host: a port, a path, a query, a fragment or a closing delimiter.
+            "https://" + "pele.run", "https://" + "pele.run:443/x", "https://" + "pele.run?a=1",
+            "https://" + "pele.run#a", "(" + "https://" + "pele.run).", "<" + "https://" + "pele.run>",
+            '"' + "https://" + 'pele.run", then', "https://" + "pele.run, then",
+            # Dots in a name below the placeholder home do not leave it.
+            PLACEHOLDER_HOME + "/a..b/...", PLACEHOLDER_HOME + "/..cache"]
 # Near misses that the check must still find, with the kinds of finding each one gives.
 REJECTED = {
     "https://" + "api.github.com/x": ["url"],
@@ -87,8 +93,17 @@ VENDORED_NEAR_MISSES = {
     "https://" + "login.tailscale.com/x": ["url"],
     "https://" + "tailscale.com.corp.test/x": ["url"],
     "https://" + "docs.pele.run/x": ["url"],
+    # The host goes on after the allowed name: an encoded dot, an underscore,
+    # an ideographic full stop, or text glued to a port or a comma.
+    "https://" + "tailscale.com%2ecorp.test/": ["url"],
+    "https://" + "tailscale.com_corp.test/": ["url"],
+    "https://" + "tailscale.com\u3002corp.test/": ["url"],
+    "https://" + "tailscale.com:443corp.test/": ["url"],
+    "https://" + "tailscale.com,corp.test/": ["url"],
     ".".join(["0", "0", "0", "1"]): ["ipv4"],
     ".".join(["100", "64", "0", "7"]): ["ipv4"],
+    ".".join(["10", "0", "0", "0"]): ["ipv4"],
+    "http://" + ".".join(["10", "0", "0", "0"]) + "/": ["ipv4", "url"],
     "http://" + ".".join(["0", "0", "0", "1"]) + "/": ["ipv4", "url"],
     USERS + "someone/proj": ["home-path"],
     USERS + "youssef/proj": ["home-path"],
@@ -99,6 +114,11 @@ VENDORED_NEAR_MISSES = {
     USERS + "you+x/proj": ["home-path"],
     "/" + "home" + "/you/proj": ["home-path"],
     PLACEHOLDER_HOME + USERS + "someone": ["home-path"],
+    # A parent segment can lead to another person's home.
+    PLACEHOLDER_HOME + "/../someone": ["home-path"],
+    PLACEHOLDER_HOME + "/proj/../../someone": ["home-path"],
+    PLACEHOLDER_HOME + "/%2e%2e/someone": ["home-path"],
+    f"`{PLACEHOLDER_HOME}/..`": ["home-path"],
 }
 
 
@@ -233,6 +253,15 @@ class CommitCheckTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(f"commit {head[:12]} message:3: {kind}", result.stdout)
                 self.assertNotIn(leak, result.stdout)
+
+    def test_a_deny_list_term_in_a_commit_message_is_detected_without_printing_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            head = pull_request_checkout(tmp, head_message="subject\n\nfor Project Nightjar")
+            result = subprocess.run([sys.executable, str(SCRIPT), "--root", tmp, "--commits", "HEAD"],
+                                    capture_output=True, text=True,
+                                    env={**os.environ, "DESKSTACK_PRIVATE_DENYLIST": "other\nnightjar"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout.splitlines(), [f"commit {head[:12]} message:3: denylist term #2"])
 
     def test_each_kind_of_leak_in_a_committed_file_is_detected(self):
         for kind, leak in LEAKS.items():
