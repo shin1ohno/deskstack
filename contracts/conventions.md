@@ -72,8 +72,9 @@ validates the object additionally against the mapped definition.
 - The repository is public. No real person, company, customer, host name,
   e-mail address, IP address, home path or verbatim copy of a private document
   may be committed, except the exact values listed below. Fixture people,
-  companies and numbers are fictional; URLs and addresses use `sample.example` (RFC 2606). `tools/check_privacy.py`
-  enforces the generic patterns in CI; a local, uncommitted deny-list
+  companies and numbers are fictional; URLs and addresses use
+  `sample.example` (RFC 2606). `tools/check_privacy.py` enforces the
+  generic patterns in CI; a local, uncommitted deny-list
   (`DESKSTACK_PRIVATE_DENYLIST`, one literal per line) adds personal terms in
   the pre-push run.
 - `tools/check_privacy.py` lets through only the values in its constants, in
@@ -88,5 +89,5 @@ validates the object additionally against the mapped definition.
 
   A subdomain, another address or another home path stays a finding.
 - In commit messages only, the check also lets through a GitHub no-reply
-  address: `<digits>+<login>` or `<login>` at exactly `users.noreply.github.com`. A
-  squash merge writes this form into its `Co-authored-by` trailer.
+  address: `<digits>+<login>` or `<login>` at exactly
+  `users.noreply.github.com`. A squash merge writes this form into its `Co-authored-by` trailer.
