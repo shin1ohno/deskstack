@@ -103,7 +103,10 @@ in `cos/WORKER.md` "Record") before its final report.
   unnamed entry on an event that does not fire its skill, a used never-class
   skill, `missing` without `situation`, or a `line_sha` that is not the brief's
   line. `receive` refuses the envelope on a violation;
-  ask the worker to correct its record.
+  ask the worker to correct its record. The Claude app can rename the
+  `synced/<bucket>/` directory while the worker runs, so an entry for a synced
+  skill matches the line by the skill name in its path. A pstack or owner
+  entry needs the exact path on the line.
 - `skill_triggers.py stats [--since <date>]` aggregates every task: per skill
   named, used, skipped by reason, unnamed-fired, stale; per event; `also=`
   uses; `missing` situations; gate waivers; `briefs_without_line` (no

@@ -2,7 +2,7 @@
 """Name every skill whose trigger holds for a task: the brief's Skills: line.
 
 Two overlays classify every skill a worker might read. cos/CONTROLLER.md in
-the deployed pstack version (cookbooks/pstack) holds the vendored pstack rows;
+the deployed pstack version (under --pstack-root) holds the vendored pstack rows;
 references/skills.md next to this script holds the events; the site reference
 (--site-reference, default ~/.config/deskstack/skills-site.md, written by the
 host's setup) holds the owner's and the synced rows. Without a site reference
@@ -145,7 +145,7 @@ class Overlay:
         if version is None:
             current = root / "CURRENT"
             if not current.is_file():
-                raise Refusal("%s is missing: the pstack cookbook is not applied" % current)
+                raise Refusal("%s is missing: pstack is not deployed on this host" % current)
             version = current.read_text(encoding="utf-8").strip()
             if not re.fullmatch(VERSION_RE, version):
                 raise Refusal("%s does not hold a version directory name" % current)
@@ -579,6 +579,13 @@ def brief_line(task_dir, attempt):
     return lines[0]
 
 
+def synced_name(ov, path):
+    """The skill a path under ~/.claude/skills/synced/<bucket>/ names, or None for any other path."""
+    root = re.escape(str(ov.home / ".claude" / "skills" / "synced"))
+    found = re.fullmatch(root + r"/[^/]+/([^/]+)/SKILL\.md", str(path))
+    return found.group(1) if found else None
+
+
 def line_roles(line, ov):
     """{path: (how it was named, skill name)} for every skill path the line names."""
     fields = parse_line(line)
@@ -586,15 +593,31 @@ def line_roles(line, ov):
         raise Refusal("the brief's Skills: line does not parse")
     match = re.search(r"Before you start, read: (.*?)\. When its event comes, read: (.*?)\. Record each in ", line)
     by_path = {str(row["path"]): name for name, row in ov.rows.items()}
+
+    def skill_at(path):
+        return by_path.get(path) or synced_name(ov, path)
+
     owner, also = set(fields["owner"]), {n for n, _ in fields["also"]}
     roles = {}
     for path in [p for p in match.group(1).split(", ") if p and p != str(ov.worker)]:
-        name = by_path.get(path)
+        name = skill_at(path)
         roles[path] = ("owner" if name in owner else "also" if name in also else "now", name)
     for item in [i for i in match.group(2).split(", ") if " " in i]:
         path = item.split(" ", 1)[1]
-        roles[path] = ("later", by_path.get(path))
+        roles[path] = ("later", skill_at(path))
     return roles
+
+
+def named_path(ov, roles, skill, path):
+    """The path on the line that an entry for `skill` at `path` records, or None. The Claude app can rename
+    the bucket directory of a synced skill while the worker runs, so a synced path matches by skill name.
+    Every other path matches exactly."""
+    name = synced_name(ov, path)
+    if name is None and ov.rows[skill]["source"] != "synced":
+        return path if path in roles else None
+    if name != skill:
+        return None
+    return next((p for p in roles if synced_name(ov, p) == skill), None)
 
 
 def validate_report(task_dir, attempt, ov):
@@ -653,12 +676,14 @@ def validate_report(task_dir, attempt, ov):
                 v.append("%s: an unnamed entry needs an event that fires %s" % (where, skill))
             if e["status"] == "used":
                 counts["unnamed-fired"] += 1
-        elif path in roles:
-            covered.setdefault(path, []).append(i)
-            if roles[path][0] != named:
-                v.append("%s: named %r, but the line names it as %r" % (where, named, roles[path][0]))
         else:
-            v.append("%s: named %r but the line does not name %s" % (where, named, path))
+            on_line = named_path(ov, roles, skill, path)
+            if on_line is None:
+                v.append("%s: named %r but the line does not name %s for %s" % (where, named, path, skill))
+            else:
+                covered.setdefault(on_line, []).append(i)
+                if roles[on_line][0] != named:
+                    v.append("%s: named %r, but the line names it as %r" % (where, named, roles[on_line][0]))
         if e["status"] == "skipped":
             reason = str(e.get("reason") or "")
             if reason not in SKIP_REASONS and not (reason.startswith(SKIP_PREFIXES) and reason.split(":", 1)[1]):
