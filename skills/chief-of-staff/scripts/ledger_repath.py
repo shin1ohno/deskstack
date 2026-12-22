@@ -23,19 +23,25 @@ free, in the outbox's order. A task the service lacks is sent whole (`mirror`). 
                         state that the service held, so no write of the task may still be on its way (review of PR-1)
     too many items      the change needs more operations than one transaction may have
     saved since         (--rollback) another command saved the task after the run; the new place is real, so it may stay
+    missing             the task's directory went away during the run, or (--rollback) after it
     another session, not in the save format, unreadable, backup damaged, refused by the kernel
 Live tasks wait until they are finished: a command of several steps may be in the middle of one. The kernel does not
 check that, only this tool does.
 
 A run lives in <client state>/repath/<run>/: <task>.json, the bytes before the rewrite, and manifest.jsonl, one line per
-step of a task. The next --apply or --rollback first finishes what a stopped run began. It reports as "unfinished" what
-it cannot finish: a request that is parked, or a task saved by another command before its request was queued. Look at
-the parked requests (ledger_client.py status); once the cause is gone and the request removed, run again. Never copy a
-backup over a task.json: the service would then refuse every later write of the task.
+step of a task. The next --apply or --rollback first finishes what a stopped run began. When another command saved the
+task before the request of the rewrite was queued, the service parks that write. Once the parked request is removed,
+the next run sends the rewrite and then the file as it is now. "unfinished" are the tasks that cannot be finished yet:
+one with a parked request, one whose directory is gone, or one whose file does not go on from the rewrite. Look at the
+parked requests (ledger_client.py status), remove them once the cause is gone, and run again. When the service refuses
+a rewrite for good, remove its parked request and use --rollback: only the file has the change, so only the file goes
+back (reported as "restored"). Never copy a backup over a task.json: the service would then refuse every later write of
+the task.
 
-It refuses to run while cos-ledger-import.timer or its service is active: both write the import manifest, in which
-this tool replaces the digest of each task.json that it rewrites. It asks the service first whether it knows `repath`.
-Once one task holds a repath event, never deploy an older service: it cannot read that task.
+It refuses to run unless both places are the same directory as the ledger in use, and while cos-ledger-import.timer or
+its service is active: both write the import manifest, in which this tool replaces the digest of each task.json that it
+rewrites. It asks the service first whether it knows `repath`. Once one task holds a repath event, never deploy an
+older service: it cannot read that task.
 
 Standard library only. Exit status: 0 done, 1 some tasks were left alone, unfinished or failed the check, 2 the run was
 refused or stopped early (the report says why; run it again).
@@ -86,6 +92,17 @@ class Left(Exception):
 
 def file_digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def refuse_unless_one_ledger(root, home):
+    """Both places must lead to root: a rewritten path then leads to the file that the old one led to, and back."""
+    for place in (home + model.REPATH_OLD, home + model.REPATH_NEW):
+        try:
+            same = os.path.samefile(place, root)
+        except OSError:
+            same = False
+        if not same:
+            raise Refused(f"{place} is not the same directory as the ledger {root} (ledger_move.py --check)")
 
 
 def refuse_while_importing():
@@ -204,6 +221,7 @@ class Tool:
         self.folder = state / "repath"
         self.outbox = client.Outbox(state / "outbox")
         self.breaker = client.Breaker(state / "breaker.json")
+        self.knows_repath = False
         self.legacy_session = client.site_module().value("legacy_session")
         self.lock_ms, self.service_ms = [], []
 
@@ -226,6 +244,13 @@ class Tool:
         return self.runs[name]
 
     # --- one task, without the service ---
+
+    def read(self, task_id):
+        """The bytes of the task.json, or None when the task is gone."""
+        try:
+            return self.store.read_task_bytes(task_id)
+        except FileNotFoundError:
+            return None
 
     def forward(self, task_id, raw):
         """(move, new bytes) of the rewrite of one task, None when it names no old place, or Left."""
@@ -301,7 +326,9 @@ class Tool:
         found = {"ready": [], "live": 0, "clean": 0, "left": {}, "kept": 0}
         order = {}
         for task_id in sorted(ledger_store.task_dir_names(self.root)):
-            raw = self.store.read_task_bytes(task_id)
+            raw = self.read(task_id)
+            if raw is None:
+                continue      # it went away since the listing
             try:
                 prepared = self.forward(task_id, raw)
             except Left as left:
@@ -320,25 +347,34 @@ class Tool:
 
     # --- one task, with the service ---
 
-    def require_repath(self, task_id):
+    def require_repath(self, task_ids):
         """Refused unless the service knows `repath`: a repath of a task to itself, which writes nothing. An answer
-        about the task (it lacks it, or holds another state) comes from a kernel that knows the command too."""
-        task = self.store.read_task(task_id)
+        about the task (it lacks it, or holds another state) comes from a kernel that knows the command too. Asked
+        once, of the first of task_ids that is still there."""
+        if self.knows_repath:
+            return
+        raw = next((raw for task_id in task_ids if (raw := self.read(task_id)) is not None), None)
+        if raw is None:
+            return
+        task = json.loads(raw)
         digest = model.task_digest(task)
-        move = {"task": task_id, "owner": task["owner"], "home": self.home, "direction": FORWARD, "skip": [],
+        move = {"task": task["id"], "owner": task["owner"], "home": self.home, "direction": FORWARD, "skip": [],
                 "before_sha256": digest, "after_sha256": digest, "request_id": client.new_request_id("repath")}
         try:
             self.service.remote.submit(repath_command(move), time.monotonic() + REQUEST_SECONDS)
         except model.Conflict:
-            return
+            pass
         except model.Rejected as error:
             if "unknown task" not in str(error):
                 raise Refused(f"the service does not take a repath: {error}") from None
+        self.knows_repath = True
 
     def carry(self, run, task_id, prepare):
         """Move one task: prepare(task id, bytes) gives the move. False when there is nothing to do; Left, Stopped."""
         for _try in range(TRIES):
-            raw = self.store.read_task_bytes(task_id)
+            raw = self.read(task_id)
+            if raw is None:
+                raise Left("missing")
             prepared = prepare(task_id, raw)
             if prepared is None:
                 return False
@@ -356,7 +392,7 @@ class Tool:
                 run.back_up(task_id, raw)
             with self.store.lock():
                 started = time.monotonic()
-                if self.store.read_task_bytes(task_id) != raw:
+                if self.read(task_id) != raw:
                     continue
                 if self.queued(task_id):
                     raise Left("outbox")
@@ -368,21 +404,29 @@ class Tool:
             return True
         raise Left("diverged")
 
-    def deliver(self, run, move):
-        """Send what the outbox holds, in its order, and settle the move. Stopped when a request stays or is parked."""
+    def send(self, run, move, *later):
+        """Send what the outbox holds, in its order. Stopped when the request of the move, or one of the request IDs
+        in later, stays or is parked. Returns whether another request was parked."""
         parked = set(self.outbox.parked())
         started = time.monotonic()
         summary = client.drain(self.outbox, self.service.remote, self.breaker, blocking=True)
         took = (time.monotonic() - started) * 1000
-        where, entry = self.request(move["request_id"])
-        if where == "queued":
-            raise Stopped(f"the request of {move['task']} is still queued: {summary['stopped']}")
-        if where == "parked":
-            run.note("refused", move, why=entry.get("parked"))
-            raise Stopped(f"the request of {move['task']} was parked: {entry.get('parked')}")
+        for request_id in (move["request_id"], *later):
+            where, entry = self.request(request_id)
+            if where == "queued":
+                raise Stopped(f"a request of {move['task']} is still queued: {summary['stopped']}")
+            if where == "parked":
+                if request_id == move["request_id"]:
+                    run.note("refused", move, why=entry.get("parked"))
+                raise Stopped(f"a request of {move['task']} was parked: {entry.get('parked')}")
         self.service_ms.append(took)
+        return bool(set(self.outbox.parked()) - parked)
+
+    def deliver(self, run, move, *later):
+        """Send the requests of a move and settle it."""
+        others = self.send(run, move, *later)
         self.settle(run, move)
-        if set(self.outbox.parked()) - parked:
+        if others:
             raise Stopped("a request of another task was parked")
 
     def settle(self, run, move):
@@ -396,49 +440,98 @@ class Tool:
         came: the file is saved before the request is queued, and the request leaves the outbox once it is applied."""
         task_id = move["task"]
         where, _entry = self.request(move["request_id"])
-        if where == "queued":
-            self.deliver(run, move)
-            return True
         if where == "parked":
             return False
-        raw = self.store.read_task_bytes(task_id)
-        if file_digest(raw) == move["from_file"]:
+        if where == "queued" and self.send(run, move):
+            raise Stopped("a request of another task was parked")
+        raw = self.read(task_id)
+        if raw is None:
+            return False
+        held = self.service.task(task_id)
+        state = held and model.task_digest(held)
+        if file_digest(raw) == move["from_file"] and state in (None, move["before_sha256"]):
             run.note("void", move)      # nothing was saved
             return True
-        held = self.service.task(task_id)
-        if held is not None and model.task_digest(held) == model.task_digest(json.loads(raw)):
+        if state == model.task_digest(json.loads(raw)):
             self.settle(run, move)
             return True
-        behind = held is None or model.task_digest(held) == move["before_sha256"]
-        if file_digest(raw) != move["to_file"] or not behind:
+        try:
+            entries = self.missing_requests(move, raw, held, state)
+        except Left:
             return False
         with self.store.lock():
-            if self.store.read_task_bytes(task_id) != raw or self.queued(task_id):
+            if self.read(task_id) != raw or self.queued(task_id):
                 return False
-            self.outbox.put(request_for(move, raw, held is not None))
-        self.deliver(run, move)
+            for entry in entries:
+                self.outbox.put(entry)
+        self.deliver(run, move, *(entry["request_id"] for entry in entries))
+        return True
+
+    def missing_requests(self, move, raw, held, state):
+        """What the service (held, with the digest state) lacks of a file that has the change: the repath, and the
+        writes that other commands made after it. Left when the file does not go on from the change."""
+        if held is None:
+            entry = request_for(move, raw, False)
+            self._fits(entry["arguments"]["command"])
+            return [entry]
+        entries, changed = [], held
+        if state == move["before_sha256"]:
+            entries.append(request_for(move, raw, True))
+            changed, _inverse = model.repath_task(held, move["home"], move["direction"], move["skip"])
+        if model.task_digest(changed) != move["after_sha256"]:
+            raise Left("diverged")
+        target = model.render_task(changed)
+        if target != raw:
+            entries.append(client.mirror_request(target, raw, "repath"))
+            self._fits(entries[-1]["arguments"]["command"], held_items(changed, target))
+        return entries
+
+    def restore(self, run, move):
+        """--rollback of a rewrite that the service refused: only the file has it, so only the file goes back. False
+        when that is not so, or while a request of the task may still reach the service."""
+        task_id = move["task"]
+        raw = self.read(task_id)
+        if raw is None or file_digest(raw) != move["to_file"]:
+            return False
+        held = self.service.task(task_id)
+        first = run.backup(task_id).read_bytes()
+        if held is not None and model.task_digest(held) != move["before_sha256"] or \
+                file_digest(first) != move["from_file"]:
+            return False
+        with self.store.lock():
+            if self.read(task_id) != raw or self.queued(task_id):
+                return False
+            self.store.save_task(json.loads(first))
+        run.note("void", move)
         return True
 
     # --- runs ---
 
-    def change(self, act, limit):
-        """--apply and --rollback: finish what earlier runs began, then move the tasks of act, up to limit. act() gives
-        (run, prepare, task ids, more of the report); it is asked last, because finishing changes the answer."""
+    def change(self, act, limit, back=None):
+        """--apply and --rollback (of the run back): finish what earlier runs began, then move the tasks of act, up to
+        limit. act() gives (run, prepare, task ids, more of the report); it is asked last, because finishing changes
+        the answer. The refused rewrites of the run back are restored first, which needs no repath."""
+        refuse_unless_one_ledger(self.root, self.home)
         refuse_while_importing()
         with client.directory_lock(self.folder, blocking=False) as alone:
             if not alone:
                 raise Refused("another run of this tool is going on")
             began = [(earlier, move) for earlier in self.runs.values() for move in earlier.unfinished()]
             report = {"run": None, "moved": 0, "finished": [], "unfinished": [], "left": {}, "stopped": None}
+            if back:
+                report["restored"] = []
             try:
-                if began:
-                    self.require_repath(began[0][1]["task"])
+                for earlier, move in list(began) if back else ():
+                    if earlier is back and (move["direction"], move["step"]) == (FORWARD, "refused") and \
+                            self.restore(earlier, move):
+                        report["restored"].append(move["task"])
+                        began.remove((earlier, move))
+                self.require_repath([move["task"] for _run, move in began])
                 for earlier, move in began:
                     report["finished" if self.finish(earlier, move) else "unfinished"].append(move["task"])
                 run, prepare, tasks, more = act()
                 report.update(run=run.id, **more)
-                if tasks and not began:
-                    self.require_repath(tasks[0])
+                self.require_repath(tasks)
                 for task_id in tasks:
                     if limit is not None and report["moved"] >= limit:
                         break
@@ -450,7 +543,7 @@ class Tool:
             except (Stopped, model.LedgerError, client.Forbidden, OSError) as error:
                 report["stopped"] = str(error)
             except Refused as error:
-                if not report["moved"] and not report["finished"]:
+                if not any(report.get(done) for done in ("moved", "finished", "restored")):
                     raise
                 report["stopped"] = str(error)
         report.update(lock_ms=spread(self.lock_ms), service_ms=spread(self.service_ms))
@@ -470,7 +563,7 @@ class Tool:
             tasks = [task_id for task_id in run.moves
                      if (move := run.last(task_id)) and (move["direction"], move["step"]) == (FORWARD, "done")]
             return run, functools.partial(self.reverse, run), tasks, {}
-        return self.change(act, limit)
+        return self.change(act, limit, run)
 
     def plan(self):
         found = self.survey()
@@ -497,7 +590,9 @@ class Tool:
     def _verified(self, run, task_id, move, report):
         if move["step"] != "done":
             return [f"unfinished: {move['step']}"]
-        first, raw = run.backup(task_id).read_bytes(), self.store.read_task_bytes(task_id)
+        first, raw = run.backup(task_id).read_bytes(), self.read(task_id)
+        if raw is None:
+            return ["the task is gone"]
         back = move["direction"] == REVERSE
         if file_digest(first) != move["to_file" if back else "from_file"]:
             return ["the backup is not the task before the run"]
