@@ -213,7 +213,7 @@ def message(args):
     }
 
 
-def open_task_dir(task_dir, task_id):
+def open_task_dir(task_dir, task_id, attempt=None):
     """Open the task directory without following a final symlink."""
     path = Path(task_dir)
     if not path.is_absolute():
@@ -225,13 +225,35 @@ def open_task_dir(task_dir, task_id):
     except OSError as error:
         raise Refused(f"--task-dir is not a directory: {error.strerror}") from None
     try:
-        # The ledger record must exist; it is only checked, never opened.
-        info = os.stat("task.json", dir_fd=directory, follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode):
+        if os.environ.get("COS_LEDGER_MODE") == "work":
+            candidates = ([f"brief-{int(attempt)}.md", f"evidence-roots-{int(attempt)}.json"]
+                          if attempt is not None else []) + ["task.json"]
+            for candidate in candidates:
+                try:
+                    info = os.stat(candidate, dir_fd=directory, follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode):
+                        return directory
+                except FileNotFoundError:
+                    continue
             raise Refused("--task-dir has no ledger task.json")
-    except FileNotFoundError:
-        os.close(directory)
-        raise Refused("--task-dir has no ledger task.json") from None
+        store = ledger_store_module()
+        try:
+            opened = store.open(path.parent)
+        except store.ConfigError as error:
+            raise Refused(str(error)) from None
+        if type(opened) is store.FileStore:
+            # The ledger record must exist; it is only checked, never opened.
+            try:
+                info = os.stat("task.json", dir_fd=directory, follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode):
+                    raise Refused("--task-dir has no ledger task.json")
+            except FileNotFoundError:
+                raise Refused("--task-dir has no ledger task.json") from None
+        else:
+            try:
+                opened.read_task(task_id)
+            except (FileNotFoundError, OSError, ValueError):
+                raise Refused("--task-dir has no ledger task.json") from None
     except BaseException:
         os.close(directory)
         raise
@@ -243,7 +265,7 @@ def post(args):
     data = (json.dumps(body, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     if len(data) > FILE_LIMIT:
         raise Refused(f"message exceeds {FILE_LIMIT} bytes")
-    directory = open_task_dir(args.task_dir, args.task_id)
+    directory = open_task_dir(args.task_dir, args.task_id, args.attempt)
     try:
         try:
             os.mkdir("inbox", mode=0o700, dir_fd=directory)
@@ -312,29 +334,64 @@ def worker_blob_store(args, store, config):
 TASK_RECORD_LIMIT = 16 * 1024 * 1024
 
 
-def attempt_roots(directory, args):
-    """The roots a blob source may lie in (review B2), as tasks.py attempt_evidence_roots names them: the task
-    directory, the live attempt's recorded execution cwd (or its placement/launch cwd when both agree, for older
-    attempts) and its work root. The attempt and nonce must be the live attempt's."""
+def _read_dir_json(directory, filename, missing_message):
     try:
-        descriptor = os.open("task.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        descriptor = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                              dir_fd=directory)
     except OSError:
-        raise Refused("--task-dir has no readable ledger task.json") from None
+        raise Refused(missing_message) from None
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_size > TASK_RECORD_LIMIT:
-            raise Refused("--task-dir has no readable ledger task.json")
+            raise Refused(missing_message)
         chunks = []
         while chunk := os.read(descriptor, 1 << 20):
             chunks.append(chunk)
     finally:
         os.close(descriptor)
     try:
-        task = json.loads(b"".join(chunks))
+        return json.loads(b"".join(chunks))
+    except ValueError:
+        raise Refused(missing_message) from None
+
+
+def attempt_roots(directory, args):
+    """The roots a blob source may lie in (review B2), as tasks.py attempt_evidence_roots names them: the task
+    directory, the live attempt's recorded execution cwd (or its placement/launch cwd when both agree, for older
+    attempts) and its work root. The attempt and nonce must be the live attempt's."""
+    if os.environ.get("COS_LEDGER_MODE") == "work":
+        filename = f"evidence-roots-{int(args.attempt)}.json"
+        doc = _read_dir_json(directory, filename, f"--task-dir has no readable {filename}")
+        if (not isinstance(doc, dict) or doc.get("task_id") != args.task_id
+                or doc.get("attempt") != int(args.attempt) or doc.get("nonce") != args.nonce
+                or not isinstance(doc.get("roots"), list)):
+            raise Refused("--attempt and --nonce must name the task's live attempt")
+        roots = [Path(args.task_dir).resolve()]
+        for value in doc["roots"]:
+            if isinstance(value, str) and Path(value).is_absolute():
+                try:
+                    resolved = Path(value).resolve(strict=True)
+                    if resolved not in roots:
+                        roots.append(resolved)
+                except OSError:
+                    pass
+        return roots
+    store = ledger_store_module()
+    try:
+        opened = store.open(Path(args.task_dir).resolve().parent)
+    except store.ConfigError as error:
+        raise Refused(str(error)) from None
+    if type(opened) is store.FileStore:
+        task = _read_dir_json(directory, "task.json", "--task-dir has no readable ledger task.json")
+    else:
+        try:
+            task = opened.read_task(args.task_id)
+        except (FileNotFoundError, OSError, ValueError):
+            raise Refused("--task-dir has no readable ledger task.json") from None
+    try:
         attempts = task["attempts"]
         attempt = attempts[-1]
-    except (ValueError, KeyError, IndexError, TypeError):
+    except (KeyError, IndexError, TypeError):
         raise Refused("--task-dir has no readable ledger task.json") from None
     if not isinstance(attempt, dict) or len(attempts) != int(args.attempt) or attempt.get("nonce") != args.nonce:
         raise Refused("--attempt and --nonce must name the task's live attempt")
@@ -358,7 +415,7 @@ def store_blob(args):
     identity(args)
     if not Path(args.file).is_absolute():
         raise Refused("--file must be an absolute path")
-    directory = open_task_dir(args.task_dir, args.task_id)
+    directory = open_task_dir(args.task_dir, args.task_id, args.attempt)
     try:
         return store_blob_in(args, directory)
     finally:

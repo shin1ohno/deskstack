@@ -226,6 +226,13 @@ def armed_entries(store, remote=False, owner=None):
     cannot, and a task it does not know is read from its file). Every task is considered, not only those of
     the PR#OPEN index, so a task the service lacks can never hide an overdue pull request from the sweep.
     owner only spares that read the parsing of other controllers' tasks; some of theirs may still be returned."""
+    if getattr(store, "backend", None) == "remote":
+        try:
+            tasks = store.live_tasks(owner) if owner is not None else store.iter_tasks(skip_unreadable=True)
+            return [(task, entry) for task in tasks if isinstance(task, dict) for entry in task.get("pr") or []
+                    if isinstance(entry, dict) and entry.get("deadline_at") and entry.get("head")]
+        except (OSError, ValueError):
+            pass
     reads = ledger_store.remote_reads(store.root) if remote and type(store) is ledger_store.FileStore else None
     if reads is not None:
         needles = [b'"deadline_at"'] + ([owner_text(owner)] if owner is not None else [])
@@ -262,6 +269,14 @@ def armed_entries(store, remote=False, owner=None):
 
 def open_entries(store):
     """(task, entry) for every ledger pull request with neither a merge nor a close record."""
+    if getattr(store, "backend", None) == "remote":
+        try:
+            return [(task, entry) for task in store.iter_tasks(skip_unreadable=True)
+                    if isinstance(task, dict) and task.get("state") not in ("accepted", "cancelled")
+                    for entry in task.get("pr") or []
+                    if isinstance(entry, dict) and "merge" not in entry and "closed" not in entry]
+        except (OSError, ValueError):
+            pass
     found = []
     try:
         names = store.task_names()

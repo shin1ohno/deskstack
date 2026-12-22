@@ -72,6 +72,7 @@ retirement} and skips status's own scan for unguarded attempts; the retirement S
 (hooks/warn-cos-retirement-due.rb) uses it.
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -205,6 +206,24 @@ def scan(store):
     return found
 
 
+def known_envelope_digests(task, attempt):
+    """SHA-256 digests of envelopes already received or invalidated for this attempt."""
+    digests = set()
+    if isinstance(task.get("envelope_sha256"), str):
+        digests.add(task["envelope_sha256"])
+    for key in ("envelope_sha256", "previous_envelope_sha256", "invalidated_envelope_sha256"):
+        value = attempt.get(key)
+        if isinstance(value, str):
+            digests.add(value)
+    for entry in task.get("history") or ():
+        if isinstance(entry, dict) and entry.get("attempt") in (None, attempt.get("number")):
+            for key in ("envelope_sha256", "previous_envelope_sha256", "invalidated_envelope_sha256"):
+                value = entry.get(key)
+                if isinstance(value, str):
+                    digests.add(value)
+    return frozenset(digests)
+
+
 def live_item(task, name):
     """The watch item of a task in a live state whose latest attempt has not ended, else None."""
     if not isinstance(task, dict):
@@ -222,7 +241,8 @@ def live_item(task, name):
             "owner": task.get("owner"),
             "count": len(attempts),
             "nonce": last.get("nonce"),
-            "ledger_state": ledger_state(last)}
+            "ledger_state": ledger_state(last),
+            "known_envelopes": known_envelope_digests(task, last)}
 
 
 def ledger_state(attempt):
@@ -235,7 +255,14 @@ def ledger_state(attempt):
 
 
 def file_item(store, name):
-    """live_item of one task.json, read as scan() reads it."""
+    """live_item of one task, from the authoritative store on RemoteStore else as scan() reads it."""
+    if getattr(store, "backend", None) == "remote":
+        try:
+            return live_item(store.read_task(name), name)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            pass
     try:
         task = json.loads(store.read_task_bytes(name))
     except (OSError, ValueError):
@@ -249,7 +276,8 @@ def live_attempts(store, owner):
 
 
 def watched_attempts(store, owner):
-    """live_attempts for `run`. When the client config selects remote reads for this root (design 13 M7 and
+    """live_attempts for `run`. On RemoteStore, reads through store.live_tasks(owner) with export fallback.
+    When the client config selects remote reads for a FileStore root (design 13 M7 and
     7.2), the task records come from the read function through the read cache that the change feed keeps
     current (one `changes` request per poll when nothing changed), only owner's are parsed
     (pr_gate.matching_tasks), and feed-<controller>.json in the client state records the source, with stale: true
@@ -257,6 +285,13 @@ def watched_attempts(store, owner):
     (the sweep reports that after the wake line), the files are scanned as before. `status` never calls this: the
     hooks run it and must not wait on the network. A client config that turns unreadable or invalid while the
     watcher runs leaves it on the files, as before M7 (the other commands report the bad config)."""
+    if getattr(store, "backend", None) == "remote":
+        try:
+            rows = store.live_tasks(owner)
+        except (OSError, ValueError):
+            return live_attempts(store, owner)
+        return [item for item in (live_item(task, task.get("id")) for task in rows)
+                if item is not None and item["owner"] == owner]
     try:
         reads = ledger_store.remote_reads(store.root) if type(store) is ledger_store.FileStore else None
     except (ledger_store.ConfigError, OSError):
@@ -375,18 +410,36 @@ def inbox_wake(store, item, seen, box):
     return None
 
 
+def has_new_envelope(store, item):
+    """Whether item has an envelope-<attempt>.json whose SHA-256 is not already received or invalidated."""
+    name = "envelope-%s.json" % item["attempt"]
+    if not store.has_artifact(item["task"], name):
+        return False
+    known = item.get("known_envelopes")
+    if not known:
+        return True
+    root = getattr(store, "root", None)
+    if root is None:
+        return True
+    try:
+        digest = hashlib.sha256((root / item["task"] / name).read_bytes()).hexdigest()
+    except OSError:
+        return False
+    return digest not in known
+
+
 def file_wake(store, item, seen, box):
     """The wake text for item's envelope, else for its first unseen waking message, else None."""
     label = "%s attempt %s" % (item["task"], item["attempt"])
-    if store.has_artifact(item["task"], "envelope-%s.json" % item["attempt"]):
+    if has_new_envelope(store, item):
         return "envelope " + label
     kind = inbox_wake(store, item, seen, box)
     return "%s from %s" % (kind, label) if kind else None
 
 
 def has_new_file(store, item, seen):
-    """Whether file_wake has anything to judge: an envelope, or an inbox entry not yet in seen."""
-    if store.has_artifact(item["task"], "envelope-%s.json" % item["attempt"]):
+    """Whether file_wake has anything to judge: a new envelope, or an inbox entry not yet in seen."""
+    if has_new_envelope(store, item):
         return True
     try:
         return any(name not in seen for name in store.inbox_names(item["task"]))
