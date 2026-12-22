@@ -421,7 +421,7 @@ class HandlerCases:
         self.new()
         secret = [{"status": "missing", "situation": "token " + SECRET}]
         for body in ({"op": "skills_record", "controller": OWNER}, {**self.skills(), "record": "text"},
-                     {"op": "skills_record", "record": skills_record(TASK)}, self.skills(path="/home/someone"),
+                     {"op": "skills_record", "record": skills_record(TASK)}, self.skills(path="/srv/someone"),
                      self.skills(entries=secret), self.skills(entries=[{"status": ["used"]}]),
                      self.skills(waivers=[{"at": {}, "command": 1, "reason": None}])):
             with self.subTest(body=sorted(body)):

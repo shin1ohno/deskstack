@@ -1332,9 +1332,9 @@ class ConformanceCases:
         self.new(task_id)
         good = skills_record(task_id)
         entry, waiver = good["entries"][0], good["waivers"][0]
-        for name, bad in (("entry", {"entries": [{**entry, "path": "/home/someone/SKILL.md"}]}),
-                          ("record", {"path": "/home/someone"}),
-                          ("waiver", {"waivers": [{**waiver, "refused": ["/home/someone/brief-1.md"]}]})):
+        for name, bad in (("entry", {"entries": [{**entry, "path": "/srv/someone/SKILL.md"}]}),
+                          ("record", {"path": "/srv/someone"}),
+                          ("waiver", {"waivers": [{**waiver, "refused": ["/srv/someone/brief-1.md"]}]})):
             with self.subTest(name), self.assertRaises(Rejected):
                 self.ledger.skills_record(OWNER, {**good, **bad})
         self.assertEqual(self.records(), [])
@@ -1349,7 +1349,7 @@ class ConformanceCases:
             {"schema": "skills-record-v2"}, {"task_id": task_id.upper() + "x"}, {"attempt": 0}, {"attempt": True},
             {"attempt": 10000}, {"attempt_created_at": "2026-13-01T00:00:00+00:00"}, {"attempt_created_at": "2026-12"},
             {"received_at": "2026-12-02T00:00:00"}, {"received_at": None}, {"line_sha": "short"}, {"host": ""},
-            {"host": "/home/someone"}, {"gate": "open"}, {"gate": []}, {"waivers": None}, {"waivers": ["w"]},
+            {"host": "/srv/someone"}, {"gate": "open"}, {"gate": []}, {"waivers": None}, {"waivers": ["w"]},
             {"counts": {"used": 1}}, {"counts": {**good["counts"], "used": -1}}, {"counts": {**good["counts"], "used": True}},
             {"entries": {}}, {"entries": ["e"]}, {"entries": [{"skill": "tdd"}]}, {"entries": [{"status": "done"}]},
             {"entries": [{"status": "used", "reason": 1}]}, {"entries": [{"status": "used", "reason": "x" * 20000}]})]
