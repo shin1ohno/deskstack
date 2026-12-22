@@ -8,7 +8,8 @@ appends carry their entries between seq 1 and the history (ledger_model.snapshot
 Inbox, checklist, hook state and events, digest and envelope files become W# items; check evidence files
 inside the task directory become local blobs with a FILE# reference; lineage chains are copied line for
 line into LIN#; linear-*.json become REC#linear; journal days become J# lines; the item records
-(<root>/items/events.jsonl) become ITEM# events in their line order (local mode only).
+(<root>/items/events.jsonl) become ITEM# events in their line order (local mode only); the skills records
+(<root>/skills-records/<month>.jsonl) become SKR# items.
 
 Every item key is derived from what it imports ((task, history index), (task, file name), (origin, line)),
 every write is a conditional put-if-absent, and a task's HEAD is written last. A second run therefore adds
@@ -52,6 +53,8 @@ import sigv4
 from item_store import Absent, Cancelled, MAX_OPERATIONS, Put, SqliteItemStore, item_size, validate_item
 
 ITEMS_DIR, ITEM_LOG = "items", "events.jsonl"   # ledger_store.ITEMS_DIR and ITEM_LOG (the Lambda bundle has no ledger_store)
+
+SKILLS_DIR = "skills-records"   # <month>.jsonl: the skills records as ledger_export writes them
 
 TASK_DIR = re.compile(r"[a-f0-9]{16}")
 WORKER_FILES = {
@@ -493,6 +496,23 @@ class Importer:
             self.put(model.item_head_key(item_id), {"item": item_id, "seq": seq}, "item-head")
         self.flush()
 
+    def skills_records(self, root):
+        """<root>/skills-records/<month>.jsonl: each line as its SKR# item. A file that the export would not write
+        (a torn line, a record that is refused, out of order or of another month) is an error and imports nothing."""
+        for path in sorted((root / SKILLS_DIR).glob("*.jsonl")):
+            raw = path.read_bytes()
+            try:
+                # Split at "\n" alone: a JSON string may hold the other characters str.splitlines splits at.
+                items = [model.skills_record_item(json.loads(line)) for line in raw.decode("utf-8").split("\n")[:-1]]
+                if raw != skills_file(items) or {item["pk"] for item in items} != {model.skills_month_pk(path.stem)}:
+                    raise model.Rejected("not in the form that the export writes")
+            except (ValueError, model.Rejected) as error:
+                self.errors.append({"skills_records": str(path.relative_to(root)), "error": str(error)})
+                continue
+            for item in items:
+                self.put((item["pk"], item["sk"]), {"doc": item["doc"], "ver": item["ver"]}, "skills-record")
+            self.put(model.index_key("SKR", path.stem), {"month": path.stem}, "index")
+
     def records(self, root):
         for name, key in RECORDS.items():
             path = root / name
@@ -547,6 +567,7 @@ class Importer:
             self.records(root)
             self.journal(root)
             self.items(root)
+            self.skills_records(root)
         self.flush()
         return self.receipt(len(tasks))
 
@@ -557,6 +578,12 @@ class Importer:
                 "conflicts": self.conflicts, "errors": self.errors,
                 "skipped_live": len(self.skipped_live), "changed_after_import": self.changed,
                 "skipped_error": self.skipped_error, "already_imported": self.passed}
+
+
+def skills_file(items):
+    """The bytes of skills-records/<month>.jsonl: the month's SKR# items by key, one stored doc per line."""
+    docs = {item["sk"]: item["doc"] for item in items}
+    return "".join(docs[key] + "\n" for key in sorted(docs)).encode("utf-8")
 
 
 def model_state_kinds():
