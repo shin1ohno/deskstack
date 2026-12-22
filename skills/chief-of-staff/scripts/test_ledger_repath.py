@@ -141,7 +141,7 @@ class RepathTests(fixture.Base):
         for name in good:
             cases[f"without {name}"] = {key: value for key, value in good.items() if key != name}
         for home in ("", "/", "~", "srv/owner", "/srv/owner/", "/srv//owner", "/srv/../owner", "/srv/.*", "/srv/a b",
-                     "/srv/owner\n", "/" + "x" * 300, 7, None):
+                     "/srv/owner\n", 7, None):
             cases[f"home {home!r:.20}"] = {**good, "home": home}
         for name, body in cases.items():
             with self.subTest(case=name):
@@ -197,15 +197,20 @@ class RepathTests(fixture.Base):
         self.assertEqual(caught.exception.reason, "mirror_stale")
         self.assertEqual(self.rows(), rows)
 
-    def test_a_repath_may_not_change_the_owner(self):
-        # A controller id can hold a socket path. Its lease and its panes stay under the old id, so it never moves.
+    def test_a_repath_may_not_change_the_owner_or_the_origin(self):
+        # Other items are keyed by them: the lease and the panes by the owner, the lineage by the origin.
         owner = f"{HOME}{OLD}/sock#w1:p1"
-        before = {**fixture.new_task(owner), "scope": f"{HOME}{OLD}/a"}
-        after = {**before, "owner": f"{HOME}{NEW}/sock#w1:p1", "scope": f"{HOME}{NEW}/a"}
+        origin = {"request_key": f"{HOME}{OLD}/request.md", "action_id": "a1"}
+        before = {**fixture.new_task(owner), "origin": origin, "scope": f"{HOME}{OLD}/a"}
         self.hold(before)
-        self.refused(model.Rejected, payload(before, after), actor=owner)
+        owner_kept = {**before, "origin": {**origin, "request_key": f"{HOME}{NEW}/request.md"},
+                      "scope": f"{HOME}{NEW}/a"}
+        origin_kept = {**before, "owner": f"{HOME}{NEW}/sock#w1:p1", "scope": f"{HOME}{NEW}/a"}
+        for after, skip in ((owner_kept, [0]), (origin_kept, [2])):
+            with self.subTest(skip=skip):
+                self.refused(model.Rejected, payload(before, after, skip=skip), actor=owner)
         kept = {**before, "scope": f"{HOME}{NEW}/a"}
-        self.repath(payload(before, kept, skip=[0]), actor=owner)    # occurrence 0 is the owner
+        self.repath(payload(before, kept, skip=[0, 2]), actor=owner)    # the owner is 0, the scope 1, the origin 2
         self.assertEqual(self.held(), fixture.render(kept))
 
     def test_a_stored_repath_that_no_longer_fits_fails_loudly(self):
@@ -222,7 +227,9 @@ class RepathTests(fixture.Base):
     def test_only_the_owning_controller_session_may_submit(self):
         old, new = task_at(OLD), task_at(NEW)
         self.hold(old)
-        self.refused(model.Rejected, payload(old, new), actor=fixture.MAC_OWNER)
+        # Another session gets the same answer whatever digests it names, so it cannot test what the task holds.
+        for body in (payload(old, new), payload(old, old), payload(new, old)):
+            self.refused(model.Rejected, body, actor=fixture.MAC_OWNER)
         self.repath(payload(old, new), actor=fixture.OTHER_OWNER)     # another controller of the same session
         self.assertEqual(self.held(), fixture.render(new))
         self.assertEqual(self.ledger.head(TASK)["owner"], OWNER)

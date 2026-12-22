@@ -23,6 +23,9 @@ Rejected (422), never an internal error.
 save (plan_save, M9) commits the same files write where the service, not the files, is authoritative. It carries
 the mirror's payload but always needs the lease, the owner as its actor, the seq it was computed from and an
 allowed state transition. mirror stays as it is for dual mode.
+
+repath (plan_repath) moves a task record from the ledger's old place to its new one, or back. It rewrites the paths
+in the whole record, history included, which no other command may do.
 """
 
 from dataclasses import dataclass, field
@@ -615,6 +618,8 @@ def plan(cmd, snap, ctx):
         return plan_mirror(cmd, snap, ctx)
     if cmd.type == "save":
         return plan_save(cmd, snap, ctx)
+    if cmd.type == "repath":
+        return plan_repath(cmd, snap, ctx)
     head = snap.head(cmd.task_id)
     event_type = "created" if cmd.type == "new" else cmd.type
     if cmd.type == "new":
@@ -765,6 +770,24 @@ def plan_save(cmd, snap, ctx):
     return _fitting(_plan_save, cmd, snap, ctx)
 
 
+def plan_repath(cmd, snap, ctx):
+    """The ledger's move applied to one task record: every path below the old place names the new one, or back.
+
+    This is the one command that rewrites history, so it carries no text to write. The payload names the home, the
+    direction, the occurrences to skip and the digests of the task before and after (model.repath_problem), and the
+    kernel computes the result from its own two constants (model.repath_task). What binds it:
+    - authority: as for a mirror, the actor and the task's owner belong to the same session, and no lease is needed.
+      Unlike a mirror, a repath never changes the owner, and it never changes the origin. When one of them holds the
+      old place, skip leaves it: other items are keyed by it (leases and panes, the lineage) and would stay behind;
+    - concurrency: before_sha256 must name the service's task, else Conflict "repath_diverged"; expected_seq is
+      honoured, and HEAD is written under Eq(seq);
+    - content: the result must be the task named by after_sha256, else Rejected.
+    A task that already is the one named by after_sha256 is answered without a write ("applied": false). A caller can
+    therefore send a repath from a task to itself to learn whether the service knows the command.
+    An older snapshot that arrives later is "mirror_stale": the event log holds the state before the repath."""
+    return _fitting(_plan_repath, cmd, snap, ctx)
+
+
 def _fitting(planner, cmd, snap, ctx):
     try:
         return planner(cmd, snap, ctx)
@@ -911,6 +934,35 @@ def _plan_mirror(cmd, snap, ctx):
     return _mirror_writes(cmd, snap, ctx, head, current, after, events, seq, new_seq, response)
 
 
+def _plan_repath(cmd, snap, ctx):
+    change, head = cmd.payload, snap.head(cmd.task_id)
+    problem = model.repath_problem(change)
+    if problem:
+        raise Rejected(problem)
+    if head is None:
+        raise Rejected("unknown task")
+    if model.controller_session(head["owner"]) != model.controller_session(cmd.actor):
+        raise Rejected("mutation requires this task's verified controller owner")
+    seq = head["seq"]
+    if cmd.expected_seq is not None and cmd.expected_seq != seq:
+        raise Conflict(seq)
+    current = snap.projection(cmd.task_id)
+    current_sha = model.task_digest(current)
+    response = {"task_id": cmd.task_id, "seq": seq, "type": "repath", "applied": False}
+    if current_sha == change["after_sha256"]:
+        return WriteSet([], response, noop=True)
+    if current_sha != change["before_sha256"]:
+        raise Conflict(seq, "repath_diverged")
+    event = model.make_event("repath", cmd.task_id, seq + 1, request_id=cmd.request_id, actor=cmd.actor, at=ctx.at,
+                             repath=change)
+    after = _written_task(cmd, current, [event], change["after_sha256"])
+    for name in ("owner", "origin"):
+        if current.get(name) != after.get(name):
+            raise Rejected(f"a repath may not change the task's {name}")
+    response = {**response, "seq": seq + 1, "applied": True}
+    return _mirror_writes(cmd, snap, ctx, head, current, after, [event], seq, seq + 1, response)
+
+
 def _states_held(events):
     """{digest: seq} of every state the task's event log passed through before its current (last) one."""
     projection, held = {}, {}
@@ -921,7 +973,7 @@ def _states_held(events):
 
 
 def _mirror_writes(cmd, snap, ctx, head, current, after, events, seq, new_seq, response):
-    """The WriteSet of a checked mirror or save: HEAD, its events, REQ#, the owned indices, sentinels and the feed."""
+    """The WriteSet of a checked mirror, save or repath: HEAD, events, REQ#, owned indices, sentinels and the feed."""
     ops, roles = [], {}
 
     def add(role, op):
