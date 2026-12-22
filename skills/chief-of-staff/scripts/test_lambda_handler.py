@@ -379,9 +379,16 @@ class HandlerCases:
     def skills(self, controller=OWNER, **fields):
         return {"op": "skills_record", "controller": controller, "record": skills_record(TASK, **fields)}
 
+    def attempted(self, attempts=2):
+        """TASK as an imported task that has made these attempts."""
+        attempts = [{"number": n, "nonce": f"{n:016x}", "pane": f"w2:p{n}"} for n in range(1, attempts + 1)]
+        root = self.base / "attempted"
+        (root / TASK).mkdir(parents=True)
+        (root / TASK / "task.json").write_bytes(model.render_task(self.task_json("needs-user", attempts=attempts)))
+        self.assertEqual(Importer(self.store).run(root)["errors"], [])
+
     def test_control_stores_a_skills_record_and_read_lists_the_month(self):
-        self.lease()
-        self.new()
+        self.attempted()
         first = self.ok("control", CONTROLLER_ARN, self.skills())
         self.assertEqual((first["existing"], first["applied"]), (False, True))
         self.assertEqual((self.logs[-1]["op"], self.logs[-1]["task_id"]), ("skills_record", TASK))
@@ -410,15 +417,13 @@ class HandlerCases:
         self.assertEqual(self.ok("read", READER_ARN, {"op": "skills_records", "month": "2026-12"})["records"], [])
 
     def test_a_session_writes_a_skills_record_only_for_its_own_controllers(self):
-        self.lease()
-        self.new()
+        self.attempted()
         self.assertEqual(self.call("control", MAC_ARN, self.skills())[0], 403)
         self.assertEqual(self.call("control", MAC_ARN, self.skills(controller=MAC_OWNER))[0], 422)   # not the owner
         self.assertEqual(self.ok("read", READER_ARN, {"op": "skills_records", "month": "2026-12"})["records"], [])
 
     def test_a_skills_request_outside_the_contract_is_422(self):
-        self.lease()
-        self.new()
+        self.attempted()
         secret = [{"status": "missing", "situation": "token " + SECRET}]
         for body in ({"op": "skills_record", "controller": OWNER}, {**self.skills(), "record": "text"},
                      {"op": "skills_record", "record": skills_record(TASK)}, self.skills(path="/srv/someone"),
@@ -436,8 +441,7 @@ class HandlerCases:
 
     def test_the_largest_page_fits_in_a_lambda_response(self):
         """Lambda refuses a response over 6 MB, counted after it encodes the body as a JSON string once more."""
-        self.lease()
-        self.new()
+        self.attempted(model.SKILLS_PAGE_MAX)
         records = []
         for attempt in range(1, model.SKILLS_PAGE_MAX + 1):
             record = skills_record(TASK, attempt, entries=[{"status": "missing", "situation": ""}])

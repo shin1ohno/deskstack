@@ -1258,9 +1258,12 @@ class ConformanceCases:
     def records(self, month="2026-12"):
         return self.ledger.skills_records(month)["records"]
 
+    def attempted(self, task_id, attempts=3):
+        self.seed(base_task(task_id, "needs-user", attempts=attempts))
+
     def test_skills_record_is_stored_once_per_attempt(self):
         task_id = tid(0x501)
-        self.new(task_id)
+        self.attempted(task_id)
         first = skills_record(task_id, 1)
         posted = self.ledger.skills_record(OWNER, first)
         self.assertEqual((posted.existing, posted.applied), (False, True))
@@ -1277,7 +1280,7 @@ class ConformanceCases:
 
     def test_an_older_receive_does_not_replace_a_newer_record(self):
         task_id = tid(0x502)
-        self.new(task_id)
+        self.attempted(task_id)
         newer = skills_record(task_id, 1, received_at="2026-12-02T09:00:01+00:00")
         self.ledger.skills_record(OWNER, newer)
         # The second one is later as text and earlier as a time.
@@ -1294,7 +1297,7 @@ class ConformanceCases:
         for number, seeded in ((0x503, False), (0x504, True)):
             with self.subTest(seeded=seeded):
                 task_id = tid(number)
-                self.new(task_id)
+                self.attempted(task_id)
                 if seeded:
                     self.ledger.skills_record(OWNER, skills_record(task_id, received_at="2026-12-02T00:00:00+00:00"))
                 older = skills_record(task_id, received_at="2026-12-02T00:00:01+00:00", host="older")
@@ -1306,14 +1309,14 @@ class ConformanceCases:
     def test_two_first_records_of_a_month_are_both_stored(self):
         one, two = tid(0x505), tid(0x506)
         for task_id in (one, two):
-            self.new(task_id)
+            self.attempted(task_id)
         racing = self.make_ledger(RaceStore(self.store, lambda: self.ledger.skills_record(OWNER, skills_record(two))))
         self.assertTrue(racing.skills_record(OWNER, skills_record(one)).applied)
         self.assertEqual([record["task_id"] for record in self.records()], [one, two])
 
     def test_a_record_from_another_owner_is_refused(self):
         task_id = tid(0x507)
-        self.new(task_id)
+        self.attempted(task_id)
         with self.assertRaises(Rejected):
             self.ledger.skills_record(OTHER, skills_record(task_id))
         with self.assertRaises(Rejected):
@@ -1329,7 +1332,7 @@ class ConformanceCases:
 
     def test_a_record_with_a_path_field_is_refused(self):
         task_id = tid(0x508)
-        self.new(task_id)
+        self.attempted(task_id)
         good = skills_record(task_id)
         entry, waiver = good["entries"][0], good["waivers"][0]
         for name, bad in (("entry", {"entries": [{**entry, "path": "/srv/someone/SKILL.md"}]}),
@@ -1340,9 +1343,38 @@ class ConformanceCases:
         self.assertEqual(self.records(), [])
         self.assertTrue(self.ledger.skills_record(OWNER, good).applied)
 
+    def test_a_record_of_an_attempt_the_task_does_not_have_is_refused(self):
+        task_id, untried = tid(0x50a), tid(0x50b)
+        self.attempted(task_id, 2)
+        self.new(untried)
+        for name, attempt in ((task_id, 3), (task_id, 9999), (untried, 1)):
+            with self.subTest(task=name, attempt=attempt), self.assertRaises(Rejected):
+                self.ledger.skills_record(OWNER, skills_record(name, attempt))
+        self.assertEqual(self.records(), [])
+        for attempt in (1, 2):   # the latest attempt, and an earlier one that is recorded late
+            self.assertTrue(self.ledger.skills_record(OWNER, skills_record(task_id, attempt)).applied)
+
+    def test_the_month_is_the_utc_month_of_the_attempt(self):
+        task_id = tid(0x50c)
+        self.attempted(task_id)
+        for attempt, created, month in ((1, "2026-12-01T08:59:59+09:00", "2026-11"),
+                                        (2, "2026-12-31T19:00:00-05:00", "2027-01"),
+                                        (3, "2026-12-01T00:00:00Z", "2026-12")):
+            with self.subTest(created=created):
+                record = skills_record(task_id, attempt, attempt_created_at=created)
+                self.ledger.skills_record(OWNER, record)
+                self.assertEqual(self.records(month), [record])
+        # One instant written with two offsets is one attempt: the second receive replaces the first.
+        again = skills_record(task_id, 1, attempt_created_at="2026-11-30T23:59:59+00:00",
+                              received_at="2026-12-03T00:00:00+00:00")
+        self.assertTrue(self.ledger.skills_record(OWNER, again).applied)
+        self.assertEqual(self.records("2026-11"), [again])
+        with self.assertRaises(Rejected):   # the UTC time is before year 1
+            self.ledger.skills_record(OWNER, {**again, "attempt_created_at": "0001-01-01T00:00:00+09:00"})
+
     def test_a_malformed_record_is_refused(self):
         task_id = tid(0x509)
-        self.new(task_id)
+        self.attempted(task_id, 5)
         good = skills_record(task_id)
         bad = [{key: value for key, value in good.items() if key != left} for left in good]
         bad += [{**good, **fields} for fields in (
@@ -1369,7 +1401,7 @@ class ConformanceCases:
     def test_skills_records_pages_through_a_month(self):
         ids = [tid(number) for number in (0x513, 0x511, 0x512)]
         for task_id in ids:
-            self.new(task_id)
+            self.attempted(task_id)
             for attempt in (2, 1):
                 self.ledger.skills_record(OWNER, skills_record(task_id, attempt))
         self.ledger.skills_record(OWNER, skills_record(ids[0], 3, attempt_created_at="2026-11-30T23:59:59+00:00"))
@@ -1397,7 +1429,7 @@ class ConformanceCases:
 
     def test_a_lost_answer_to_a_skills_record_is_resolved_by_the_stored_one(self):
         task_id = tid(0x521)
-        self.new(task_id)
+        self.attempted(task_id)
         lost = self.make_ledger(FaultyItemStore(self.store, [("after", Unavailable("network"))]))
         self.assertTrue(lost.skills_record(OWNER, skills_record(task_id)).existing)
         self.assertEqual(self.records(), [skills_record(task_id)])

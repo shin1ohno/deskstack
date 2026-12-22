@@ -227,7 +227,8 @@ class SqliteStoreBehaviourTest(unittest.TestCase):
             self.store.save_records("other.json", {})
 
     def test_a_skills_record_is_written_and_read_through_the_seam(self):
-        self.store.save_task(new_task(T1))
+        attempts = [{"number": n, "nonce": f"{n:016x}", "pane": None} for n in (1, 2, 3)]
+        self.store.save_task(new_task(T1, attempts=attempts))
         owner = self.store.read_task(T1)["owner"]
         first, second = skills_record(T1, 1), skills_record(T1, 2)
         self.assertTrue(self.store.skills_record(owner, first).applied)

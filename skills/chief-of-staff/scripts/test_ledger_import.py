@@ -191,6 +191,9 @@ class SkillsRecordFilesTests(unittest.TestCase):
         source = self.base / "source"
         source.mkdir(mode=0o700)
         build_ledger(source)
+        second = json.loads((source / T2 / "task.json").read_bytes())
+        second["attempts"] = [{"number": 1, "nonce": "3" * 16, "pane": "w2:p3", "created_at": second["created_at"]}]
+        write(source / T2 / "task.json", model.render_task(second))
         first = self.open("first")
         import_ledger(source, first, self.base / "blobs")
         ledger = LocalLedger(first)
