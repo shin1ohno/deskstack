@@ -102,6 +102,39 @@ class ObserveTest(unittest.TestCase):
         self.receive()
         self.accept(ok=False)
 
+    def assert_alias_accepts(self, alias, observed, effort):
+        self.start(model=alias, effort=effort)
+        path = self.transcript([self.turn(model=observed, effort=effort)])
+        result = self.mutate("observe", "--transcript", str(path))
+        self.assertEqual(result["observed"], {"model": observed, "effort": effort})
+        self.receive()
+        self.accept()
+
+    def test_opus_alias_accepts_opus_5_6(self):
+        self.assert_alias_accepts("opus", "claude-opus-5-6", "high")
+
+    def test_sonnet_alias_accepts_sonnet_5_6(self):
+        self.assert_alias_accepts("sonnet", "claude-sonnet-5-6", "medium")
+
+    def test_opus_alias_refuses_sonnet_5_6(self):
+        # Effort matches the request, so only the model family can block acceptance.
+        self.start(model="opus", effort="high")
+        self.mutate("observe", "--transcript",
+                    str(self.transcript([self.turn(model="claude-sonnet-5-6", effort="high")])))
+        self.receive()
+        self.assertIn("model/effort", self.accept(ok=False)["error"])
+
+    def test_transcript_mixing_5_5_and_5_6_turns_is_refused(self):
+        # A worker resumed across the alias switch from 5.5 to 5.6 cannot prove one model.
+        self.start(model="opus", effort="high")
+        path = self.transcript([self.turn(model="claude-opus-5-5", effort="high"),
+                                self.turn(model="claude-opus-5-6", effort="high")])
+        error = self.mutate("observe", "--transcript", str(path), ok=False)["error"]
+        self.assertIn("mixed model/effort pairs", error)
+        attempt = self.call("show", self.task)["task"]["attempts"][-1]
+        self.assertIsNone(attempt["observed_model"])
+        self.assertIsNone(attempt["observed_effort"])
+
     def test_unexpected_transcripts_are_refused(self):
         self.start()
         cases = {
