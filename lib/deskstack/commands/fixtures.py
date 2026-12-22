@@ -31,21 +31,23 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 CATALOGUE = REPO_ROOT / "evals" / "catalogue.json"
 STORE_COUNT = 15
 
-# store number -> {file: (schema, shape, counted)}. schema "record" etc. names
-# contracts/schemas/<name>.schema.json; "internal#<def>" one of its $defs;
-# "board-dump" the Agent Board export shape (contracts/board.md). shape is
-# object (one JSON value), array (JSON array of items) or jsonl.
+# store number -> {file: (schema, shape, counted)}. schema "ledger-item" etc.
+# names contracts/schemas/<name>.schema.json; "internal#<def>" one of its
+# $defs; "board-dump" the Agent Board export shape (contracts/board.md). shape
+# is object (one JSON value), array (JSON array of items) or jsonl. Source
+# records use "fixture-record", not "record": it refuses an address or link
+# outside sample.example and an issue key other than SMP-<n>.
 FILE_SPECS: dict[int, dict[str, tuple[str, str, bool]]] = {
     1: {"clock.json": ("internal#clock", "object", False),
         "environments.json": ("internal#environment", "array", True)},
     2: {"people.json": ("internal#person", "array", True),
         "meetings.json": ("internal#meeting", "array", True),
         "aliases.json": ("internal#alias", "array", True)},
-    3: {"records.jsonl": ("record", "jsonl", True)},
-    4: {"records.jsonl": ("record", "jsonl", True)},
-    5: {"records.jsonl": ("record", "jsonl", True)},
-    6: {"records.jsonl": ("record", "jsonl", True)},
-    7: {"records.jsonl": ("record", "jsonl", True)},
+    3: {"records.jsonl": ("fixture-record", "jsonl", True)},
+    4: {"records.jsonl": ("fixture-record", "jsonl", True)},
+    5: {"records.jsonl": ("fixture-record", "jsonl", True)},
+    6: {"records.jsonl": ("fixture-record", "jsonl", True)},
+    7: {"records.jsonl": ("fixture-record", "jsonl", True)},
     8: {"ledger.jsonl": ("ledger-item", "jsonl", True)},
     9: {"decisions.jsonl": ("decision", "jsonl", True), "journal.jsonl": ("journal", "jsonl", True)},
     10: {"board-dump.json": ("board-dump", "object", True), "board-dump-after.json": ("board-dump", "object", True)},
