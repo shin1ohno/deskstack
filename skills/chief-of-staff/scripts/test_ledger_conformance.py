@@ -79,6 +79,24 @@ class ReadRaceStore:
         return rows
 
 
+class CountingStore:
+    """Counts transact calls forwarded to the inner store."""
+
+    def __init__(self, inner):
+        self.inner, self.transacts = inner, 0
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def transact(self, ops, token=""):
+        self.transacts += 1
+        return self.inner.transact(ops, token)
+
+
+def linear_link(child, parent):
+    return {"child": child, "parent": parent, "state": None, "history": []}
+
+
 def tid(number):
     return f"{number:016x}"
 
@@ -164,6 +182,10 @@ class ConformanceCases:
     def save_command(self, before, after, expected, *, actor=OWNER, epoch=None, request=None):
         return Command("save", after["id"], request or f"req-{uuid.uuid4().hex[:12]}", actor,
                        self.epoch if epoch is None else epoch, expected, save_payload(before, after))
+
+    def mirror_command(self, before, after, expected=None, *, actor=OWNER, request=None):
+        return Command("mirror", after["id"], request or f"req-{uuid.uuid4().hex[:12]}", actor,
+                       None, expected, save_payload(before, after))
 
     def save(self, before, after, expected, **kwargs):
         return self.ledger.submit(self.save_command(before, after, expected, **kwargs))
@@ -1030,6 +1052,96 @@ class ConformanceCases:
         again = self.ledger.submit(command)
         self.assertEqual((again.seq, again.replayed), (seq + 1, True))
         self.assertEqual(self.held(tid(83)), (second, seq + 1))
+
+    def test_save_duplicate_linear_child_is_rejected_not_busy(self):
+        first, seq = self.saved(tid(0x420), linear=linear_link("ABC-900", "ABC-901"))
+        existing, existing_seq = self.saved(tid(0x421))
+        counted = CountingStore(self.store)
+        ledger = self.make_ledger(counted)
+
+        duplicate_commands = [
+            ("save new duplicate child",
+             self.save_command(None, base_task(tid(0x422), linear=linear_link("ABC-900", "ABC-902")), 0)),
+            ("save update duplicate child",
+             self.save_command(existing, next_state(existing, linear=linear_link("ABC-900", "ABC-902")), existing_seq)),
+            ("mirror new duplicate child",
+             self.mirror_command(None, base_task(tid(0x423), linear=linear_link("ABC-900", "ABC-902")))),
+            ("mirror update duplicate child",
+             self.mirror_command(existing, next_state(existing, linear=linear_link("ABC-900", "ABC-902")))),
+        ]
+        for label, command in duplicate_commands:
+            with self.subTest(case=label):
+                with self.assertRaises(Rejected) as caught:
+                    ledger.submit(command)
+                self.assertEqual(caught.exception.reason, "Linear child already belongs to a task")
+                self.assertEqual(counted.transacts, 0)
+
+        self.assertIsNone(self.ledger.head(tid(0x422)))
+        self.assertIsNone(self.ledger.head(tid(0x423)))
+        self.assertEqual(self.held(tid(0x421)), (existing, existing_seq))
+        self.assertEqual(self.store.get(*model.linear_child_key("ABC-900"))["task"], tid(0x420))
+
+        overlap_commands = [
+            ("save parent used as child",
+             self.save_command(None, base_task(tid(0x424), linear=linear_link("ABC-901", "ABC-909")), 0)),
+            ("mirror parent used as child",
+             self.mirror_command(None, base_task(tid(0x425), linear=linear_link("ABC-901", "ABC-909")))),
+            ("save child used as parent",
+             self.save_command(None, base_task(tid(0x426), linear=linear_link("ABC-909", "ABC-900")), 0)),
+            ("mirror child used as parent",
+             self.mirror_command(None, base_task(tid(0x427), linear=linear_link("ABC-909", "ABC-900")))),
+        ]
+        for label, command in overlap_commands:
+            with self.subTest(case=label):
+                with self.assertRaises(Rejected) as caught:
+                    ledger.submit(command)
+                self.assertEqual(caught.exception.reason, "Linear parent and child roles must not overlap")
+                self.assertEqual(counted.transacts, 0)
+
+        for number in range(0x424, 0x428):
+            self.assertIsNone(self.ledger.head(tid(number)))
+
+        updated = next_state(first, "needs-user", linear={**first["linear"], "state": "In Progress"})
+        seq = self.save(first, updated, seq).seq
+        self.assertEqual(self.held(tid(0x420)), (updated, seq))
+        synced = next_state(updated, linear={**updated["linear"], "state": "Done"})
+        seq = self.ledger.submit(self.mirror_command(updated, synced)).seq
+        self.assertEqual(self.held(tid(0x420)), (synced, seq))
+
+        sibling, _ = self.saved(tid(0x428), linear=linear_link("ABC-902", "ABC-901"))
+        self.assertEqual(self.ledger.task(tid(0x428)), sibling)
+        self.assertEqual(self.store.get(*model.linear_parent_key("ABC-901"))["tasks"], [tid(0x420), tid(0x428)])
+
+    def test_save_linear_races_reject_the_loser_not_busy(self):
+        rival = self.make_ledger(self.store)
+
+        with self.subTest(race="duplicate child"):
+            racer = self.make_ledger(RaceStore(
+                self.store,
+                lambda: rival.submit(self.save_command(None, base_task(tid(0x430), linear=linear_link("ABC-910", "ABC-911")), 0))))
+            with self.assertRaises(Rejected) as caught:
+                racer.submit(self.save_command(None, base_task(tid(0x431), linear=linear_link("ABC-910", "ABC-912")), 0))
+            self.assertEqual(caught.exception.reason, "Linear child already belongs to a task")
+            self.assertIsNone(self.ledger.head(tid(0x431)))
+            self.assertEqual(self.store.get(*model.linear_child_key("ABC-910"))["task"], tid(0x430))
+
+        with self.subTest(race="parent used as child"):
+            racer = self.make_ledger(RaceStore(
+                self.store,
+                lambda: rival.submit(self.save_command(None, base_task(tid(0x432), linear=linear_link("ABC-921", "ABC-920")), 0))))
+            with self.assertRaises(Rejected) as caught:
+                racer.submit(self.save_command(None, base_task(tid(0x433), linear=linear_link("ABC-920", "ABC-925")), 0))
+            self.assertEqual(caught.exception.reason, "Linear parent and child roles must not overlap")
+            self.assertIsNone(self.ledger.head(tid(0x433)))
+
+        with self.subTest(race="child used as parent"):
+            racer = self.make_ledger(RaceStore(
+                self.store,
+                lambda: rival.submit(self.save_command(None, base_task(tid(0x434), linear=linear_link("ABC-930", "ABC-931")), 0))))
+            with self.assertRaises(Rejected) as caught:
+                racer.submit(self.save_command(None, base_task(tid(0x435), linear=linear_link("ABC-935", "ABC-930")), 0))
+            self.assertEqual(caught.exception.reason, "Linear parent and child roles must not overlap")
+            self.assertIsNone(self.ledger.head(tid(0x435)))
 
     # ---------------------------------------------------------------------------------------------------
     # lease claims and reads (M9 plan 4.1)
