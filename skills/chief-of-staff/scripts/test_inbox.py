@@ -167,6 +167,18 @@ class InboxTest(unittest.TestCase):
         self.post(ok=False)
         (self.dir / "moved.json").rename(task_json)
 
+    def test_reports_are_delivered_with_an_invalid_client_config(self):
+        config = Path(self.tmp.name) / "client-config.json"
+        config.write_text("{not json", encoding="utf-8")
+        self.env["COS_LEDGER_CONFIG"] = str(config)
+        name = self.post(text="stuck", kind="blocked")
+        self.assertTrue((self.dir / "inbox" / name).is_file())
+        result = self.run_script(
+            INBOX, "tasks", "--task-dir", str(self.dir), "--task-id", self.task, "--attempt", "1",
+            "--nonce", self.nonce, "--items", '[{"text": "Build", "state": "failed"}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.dir / "checklist-1.json").is_file())
+
     def test_post_and_read_refuse_a_symlinked_inbox(self):
         target = Path(self.tmp.name) / "elsewhere"
         target.mkdir()

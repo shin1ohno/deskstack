@@ -835,7 +835,7 @@ class RemoteStoreAndEnvelopeTest(unittest.TestCase):
                 task = {
                     "id": tid, "owner": OWNER, "state": "running",
                     "attempts": [{"number": 1, "nonce": "a" * 16, "route": "agent",
-                                  **({field: old_sha} if field == "invalidated_envelope_sha256" else {})}],
+                                  **({field: [old_sha]} if field == "invalidated_envelope_sha256" else {})}],
                     **({field: old_sha} if field == "envelope_sha256" else {}),
                 }
                 (tdir / "task.json").write_text(json.dumps(task), encoding="utf-8")
