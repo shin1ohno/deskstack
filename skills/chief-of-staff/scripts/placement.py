@@ -3282,13 +3282,25 @@ def attest_live_process(executable, expected_stat, expected_argv, foreground, *,
     return {**proof, 'argv_sha256': hashlib.sha256(compact(first['argv']).encode()).hexdigest()}
 
 
-def hc_worker_foreground(backend, member):
-    """Read the exact registered hc terminal and its current foreground."""
-    item = backend.verify_terminal(member)
-    if item.get('state') != 'live':
-        raise ValueError('hc worker is not live')
-    foreground = item.get('foreground') or {}
-    return {'pid': foreground.get('pid'), 'argv': foreground.get('argv')}
+HC_FOREGROUND_WAIT_SECONDS = 5.0
+HC_FOREGROUND_POLL_SECONDS = 0.1
+
+
+def hc_worker_foreground(backend, member, *, wait=HC_FOREGROUND_WAIT_SECONDS, poll=HC_FOREGROUND_POLL_SECONDS):
+    """Read the exact registered hc terminal and its current foreground.
+
+    A terminal that hc has only just created reports no foreground until its program has started
+    (about 0.4 s on macOS), so an empty foreground is read again until `wait` seconds have passed.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        item = backend.verify_terminal(member)
+        if item.get('state') != 'live':
+            raise ValueError('hc worker is not live')
+        foreground = item.get('foreground') or {}
+        if foreground.get('argv') or time.monotonic() >= deadline:
+            return {'pid': foreground.get('pid'), 'argv': foreground.get('argv')}
+        time.sleep(poll)
 
 
 def hc_intent_record(root, task, attempt, member, token, ticks, at):
