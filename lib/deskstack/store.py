@@ -7,8 +7,10 @@ remove one).
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from deskstack import contracts
@@ -56,6 +58,21 @@ def append(name: str, obj: dict) -> dict:
     finally:
         os.close(fd)
     return obj
+
+
+@contextmanager
+def lock(name: str):
+    """Hold the exclusive lock of one file, so that a read and the append it decides are one step.
+
+    The lock is `<name>.lock` in the state directory. It is not reentrant. The
+    kernel releases it when the holder exits or is killed.
+    """
+    fd = os.open(path(name).with_suffix(".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def read_all(name: str) -> list[dict]:
