@@ -1084,6 +1084,27 @@ def plan_fact(fact, ctx, artifacts=()):
     return WriteSet(ops, {"key": [pk, ops[0].key[1]], "sha256": digest}, roles={0: "fact", 1: "attempt", 2: "attempt"})
 
 
+def plan_skills_record(controller, item, snap):
+    """Store one attempt's skills record (model.skills_record_item) for the task's owner, unless the stored one was
+    received at the same time or later. The first record of a month also lists the month."""
+    head_key, key = model.head_key(item["sk"].partition("#")[0]), (item["pk"], item["sk"])
+    month_key = model.index_key("SKR", item["pk"].partition("#")[2])
+    head, held, month = snap.need([head_key, key, month_key])
+    if head is None:
+        raise Rejected("unknown task")
+    if head["owner"] != controller:
+        raise Rejected("mutation requires this task's verified controller owner")
+    response = {"key": list(key)}
+    if held is not None and held["ver"] >= item["ver"]:
+        if held["ver"] == item["ver"] and held["doc"] != item["doc"]:
+            raise Conflict(None, "skills record received at one time with two bodies")
+        return WriteSet([], response, noop=True)
+    ops = [Put(item, Lt("ver", item["ver"])), Check(head_key, Eq("owner", controller))]
+    if month is None:
+        ops.append(Put({"pk": month_key[0], "sk": month_key[1], "month": month_key[1]}, Absent()))
+    return WriteSet(ops, response, roles={0: "sentinel", 1: "head", 2: "sentinel"})
+
+
 # ---------------------------------------------------------------------------------------------------------
 # LocalLedger: read -> plan -> transact
 
@@ -1306,6 +1327,13 @@ class LocalLedger:
             raise Conflict(None, "journal key reused with a different text")
         return Posted((item["pk"], item["sk"]))
 
+    def skills_record(self, controller, record):
+        """Store the skills record of one received attempt. applied is False when a record received at the same time
+        or later is already stored, so a resend and a late older receive both change nothing."""
+        item = model.skills_record_item(record)
+        writeset, held = self._run(lambda: Snapshot([]), lambda snap: plan_skills_record(controller, item, snap), "")
+        return Posted(tuple(writeset.response["key"]), existing=held, applied=not held)
+
     # Reads: strongly consistent, base table only
     def _events(self, task_id):
         events = [json.loads(item["doc"]) for item in self.store.query("T#" + task_id, prefix="EV#")]
@@ -1332,6 +1360,20 @@ class LocalLedger:
         ids = [item["sk"] for item in self.store.query(partition, start=after, limit=limit + 1)]
         page = ids[:limit]
         return {"tasks": page, "next": page[-1] if len(ids) > limit else None}
+
+    def skills_records(self, month, after=None, limit=model.SKILLS_PAGE_DEFAULT):
+        """One page of the skills records of the attempts created in month (YYYY-MM), by task and attempt. next is the
+        `after` of the next page, None on the last one."""
+        if not isinstance(month, str) or not model.MONTH.fullmatch(month):
+            raise Rejected("month is YYYY-MM")
+        if after is not None and not model.SKILLS_RECORD_SK.fullmatch(after):
+            raise Rejected("after is the next of an earlier page")
+        if type(limit) is not int or not 1 <= limit <= model.SKILLS_PAGE_MAX:
+            raise Rejected(f"limit is 1 to {model.SKILLS_PAGE_MAX}")
+        rows = self.store.query(model.skills_month_pk(month), start=after, limit=limit + 1)
+        page = rows[:limit]
+        return {"records": [json.loads(row["doc"]) for row in page],
+                "next": page[-1]["sk"] if len(rows) > limit else None}
 
     def head(self, task_id):
         return self.store.get(*model.head_key(task_id))

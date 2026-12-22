@@ -1270,3 +1270,91 @@ ITEM_DEFAULT_STATE = {
     "light_worker": "doing", "draft_pending": "needs-user", "reply_needed": "needs-user",
 }
 ITEM_DEFAULT_NEXT_ACTION = {"decision_pending": "choose", "draft_pending": "approve", "reply_needed": "reply"}
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Skills records: the main points of one attempt's skills report, written when its envelope is received.
+#
+# One item per attempt, SKR#<month the attempt was created in>/<task>#<attempt>. The month comes from the attempt,
+# so a second receive of it replaces the same item. IDX#SKR lists the months. A record names no path: the keys of the
+# record, its entries and its waivers are closed, and the report's `path` and the waiver's `refused` are not among them.
+
+SKILLS_RECORD_SCHEMA = "skills-record-v1"
+SKILLS_RECORD_LIMIT = 16 * 1024      # canonical JSON; the largest of 228 real records was 6,132 bytes
+SKILLS_PAGE_DEFAULT = 50             # about 28 RCU at the median record; the table gives 25 a second
+SKILLS_PAGE_MAX = 100                # 100 records at the limit stay under Lambda's 6 MB response
+SKILLS_RECORD_KEYS = frozenset({"schema", "task_id", "attempt", "attempt_created_at", "received_at", "line_sha", "host",
+                                "gate", "waivers", "counts", "entries"})
+SKILLS_GATES = ("pending", "passed", "waived", None)     # None: an attempt that the Skills gate does not cover
+SKILLS_WAIVER_KEYS = frozenset({"at", "command", "reason"})
+SKILLS_COUNT_KEYS = frozenset({"used", "skipped", "missing", "unnamed-fired", "stale"})
+SKILLS_STATUSES = ("used", "skipped", "missing")         # skill_triggers.STATUSES
+SKILLS_ENTRY_KEYS = frozenset({"status", "skill", "named", "event", "fired", "reason", "situation", "question", "note"})
+HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
+SKILLS_RECORD_SK = re.compile(r"[a-f0-9]{16}#[0-9]{4}")
+
+
+def _epoch_ms(stamp):
+    """A STAMP as epoch milliseconds, or None when the text is no such time."""
+    from datetime import datetime, timedelta, timezone
+    if not isinstance(stamp, str) or not STAMP.fullmatch(stamp):
+        return None
+    try:
+        return (datetime.fromisoformat(stamp) - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
+    except ValueError:
+        return None
+
+
+def skills_record_problem(record):
+    """None, or why record is not a skills-record-v1. The text names the field, never its value."""
+    if not isinstance(record, dict) or set(record) != SKILLS_RECORD_KEYS:
+        return "a skills record is {" + ", ".join(sorted(SKILLS_RECORD_KEYS)) + "}"
+    if record["schema"] != SKILLS_RECORD_SCHEMA:
+        return "a skills record's schema is " + SKILLS_RECORD_SCHEMA
+    if not isinstance(record["task_id"], str) or not TASK_ID.fullmatch(record["task_id"]):
+        return "invalid task ID"
+    if type(record["attempt"]) is not int or not 1 <= record["attempt"] <= 9999:
+        return "a skills record's attempt is 1 to 9999"
+    for name in ("attempt_created_at", "received_at"):
+        if _epoch_ms(record[name]) is None:
+            return f"a skills record's {name} is an RFC 3339 time with an offset"
+    line_sha = record["line_sha"]
+    if line_sha is not None and not (isinstance(line_sha, str) and SHA256.fullmatch(line_sha)):
+        return "a skills record's line_sha is a sha256 or null"
+    if not isinstance(record["host"], str) or not HOST_NAME.fullmatch(record["host"]):
+        return "a skills record's host is a host name"
+    if record["gate"] not in SKILLS_GATES:
+        return "a skills record's gate is pending, passed, waived or null"
+    if not isinstance(record["waivers"], list) or not all(
+            isinstance(waiver, dict) and set(waiver) == SKILLS_WAIVER_KEYS and _epoch_ms(waiver["at"]) is not None
+            and isinstance(waiver["command"], str) and isinstance(waiver["reason"], str)
+            for waiver in record["waivers"]):
+        return "a skills record's waivers are {at, command, reason}"
+    counts = record["counts"]
+    if counts is not None and not (isinstance(counts, dict) and set(counts) == SKILLS_COUNT_KEYS and all(
+            type(count) is int and count >= 0 for count in counts.values())):
+        return "a skills record's counts are {" + ", ".join(sorted(SKILLS_COUNT_KEYS)) + "} or null"
+    if not isinstance(record["entries"], list) or not all(
+            isinstance(entry, dict) and set(entry) <= SKILLS_ENTRY_KEYS and entry.get("status") in SKILLS_STATUSES
+            and all(value is None or isinstance(value, str) for value in entry.values())
+            for entry in record["entries"]):
+        return "a skills record's entries hold a status and texts of " + ", ".join(sorted(SKILLS_ENTRY_KEYS))
+    if len(canonical(record).encode("utf-8")) > SKILLS_RECORD_LIMIT:
+        return f"a skills record exceeds {SKILLS_RECORD_LIMIT} bytes"
+    return None
+
+
+def skills_month_pk(month):
+    return "SKR#" + month
+
+
+def skills_record_item(record):
+    """The item that stores record, or Rejected. `ver`, the receive time, orders the receives of one attempt."""
+    problem = skills_record_problem(record)
+    if problem:
+        raise Rejected(problem)
+    scan_secrets(record, "record")
+    return {"pk": skills_month_pk(record["attempt_created_at"][:7]),
+            "sk": f"{record['task_id']}#{record['attempt']:04d}",
+            "doc": canonical(record), "ver": _epoch_ms(record["received_at"])}
