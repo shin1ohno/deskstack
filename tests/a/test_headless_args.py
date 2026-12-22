@@ -71,7 +71,7 @@ class HeadlessArgsTest(unittest.TestCase):
 
     def test_a_deskstack_path_that_could_widen_the_rule_is_refused(self):
         for path in ("deskstack", "bin/deskstack", "/opt/*/deskstack", "/opt/a b/deskstack", "/opt/x) Bash(rm",
-                     "/opt/../tmp/deskstack", "/opt/a,b/deskstack", ""):
+                     "/opt/../tmp/deskstack", "/opt/..", "/opt/./x", "/opt/a,b/deskstack", ""):
             with self.subTest(path), self.assertRaises(ValueError):
                 settings_gen.headless_args(path)
 
@@ -197,6 +197,10 @@ class CheckHeadlessArgsTest(unittest.TestCase):
         for extra in (["--continue"], ["-c"], ["-r", "x"], ["--some-new-flag"], ["-pc"]):
             with self.subTest(extra):
                 self.refused(extra + generate())
+
+    def test_a_launcher_flag_that_would_take_the_next_flag_as_its_value_is_refused(self):
+        self.refused(["-p", "--model"] + generate())  # the CLI would read --permission-mode as the model name
+        self.refused(["-p", "--verbose=x"] + generate())
 
     def test_expected_cannot_loosen_a_required_flag(self):
         self.refused(self.changed("--permission-mode", "auto"), expected={"--permission-mode": "auto"})
