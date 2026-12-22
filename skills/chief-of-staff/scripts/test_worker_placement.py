@@ -6903,6 +6903,7 @@ for line in sys.stdin:
             ('identity/labels/notification differs', {'cwd': '/another'}),
             ('identity/labels/notification differs', {'argv': ['/usr/bin/env', 'claude']}),
             ('exactly one hc terminal', {'labels': dict(terminal['labels'], **{'cos.allocation': 'f' * 32})}),
+            ('labels differ', {'labels': dict(terminal['labels'], **{'cos.extra': 'x'})}),
             ('not live', {'state': 'finished'}),
             ('idle, done or working', {'status': {'state': 'blocked'}}),
             ('idle, done or working', {'status': None}),
@@ -6950,6 +6951,11 @@ for line in sys.stdin:
             ('differs from its registry record', group(lambda item: item['members'][-1].update(label='foreign'))),
             ('differs from its registry record', group(lambda item: item['members'].pop())),
             ('intent scope changed', lambda record, _spaces: record['attempts'][-1]['native_start'].update(intent_boot_ticks=1)),
+            ('intent scope changed',
+             lambda record, _spaces: record['attempts'][-1]['native_start'].update(selection_source_sha256='f' * 64)),
+            ('already records a native start', lambda record, _spaces: record['attempts'][-1].update(native_started=True)),
+            ('already records a native start',
+             lambda record, _spaces: record['attempts'][-1]['native_start'].update(receipt='/another/start.json')),
         ]
         for pattern, change in cases:
             record, spaces = copy.deepcopy(original), copy.deepcopy(registry)
@@ -6961,6 +6967,12 @@ for line in sys.stdin:
             tasks.save_task(self.root, original)
             placement.save_registry(self.root, registry)
         member = original['attempts'][-1]['placement']
+        read = tasks.read_lineage_index
+        def started(root, origin):
+            index = read(root, origin)
+            return dict(index, entries=[*index['entries'], dict(index['entries'][-1], kind='start')])
+        with patch.object(tasks, 'read_lineage_index', started):
+            self.assert_start_refused(task, 'no ordered allocation and intent journal')
         (self.root / task / 'placement-1' / (member['allocation_id'] + '.json')).write_text('{"foreign": true}\n')
         self.assert_start_refused(task, 'left a different receipt')
 
@@ -6996,6 +7008,11 @@ for line in sys.stdin:
         empty = copy.deepcopy(world.doc)
         self.place_leaf(world, 0, 'elsewhere', terminal['address'])
         self.assert_start_refused(task, 'already in the document')
+        world.doc = copy.deepcopy(empty)
+        # Another terminal in the worker space: the tab write would refuse this document.
+        owned = next(index for index, item in enumerate(world.doc['spaces']) if item['id'] != 'owner')
+        self.place_leaf(world, owned, 'foreign', 't99')
+        self.assert_start_refused(task, 'foreign/unreceipted terminal in owned space')
         world.doc = empty
         original = tasks.read_task(self.root, task)
         space = placement.read_registry(self.root)['groups'][original['attempts'][-1]['placement']['group_key']]['workspace_id']

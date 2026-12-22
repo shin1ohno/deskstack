@@ -3559,7 +3559,8 @@ def unknown_hc_start_intent(root, task, attempt):
               'nonce': attempt['nonce'], 'owner': task['owner'], 'owner_epoch': owner_epoch(task),
               'allocation_id': member['allocation_id'], 'target': target, 'labels': member['labels'],
               'intent_token_sha256': start.get('intent_token_sha256'), 'intent_boot_ticks': start.get('intent_boot_ticks'),
-              'intent_at': start.get('intent_at'), 'recipe_sha256': (member.get('launch_binding') or {}).get('recipe_sha256')}
+              'intent_at': start.get('intent_at'), 'recipe_sha256': (member.get('launch_binding') or {}).get('recipe_sha256'),
+              'selection_source_sha256': start.get('selection_source_sha256')}
     if any(intent.get(key) != value for key, value in wanted.items()):
         raise ValueError('unknown hc start intent scope changed')
     entries = tasks.read_lineage_index(root, task['origin'])['entries']
@@ -3570,7 +3571,8 @@ def unknown_hc_start_intent(root, task, attempt):
     intents = [item for item in relevant if item.get('kind') == 'start_intent'
                and item.get('intent_receipt_sha256') == reference['sha256']]
     unknowns = [item for item in relevant if item.get('kind') == 'ambiguous_start']
-    if (len(allocations) != 1 or len(intents) != 1 or len(unknowns) != 1
+    starts = [item for item in entries if item.get('kind') == 'start' and item.get('allocation_id') == member['allocation_id']]
+    if (len(allocations) != 1 or len(intents) != 1 or starts or len(unknowns) != 1
             or hashlib.sha256(compact(allocations[0]).encode()).hexdigest() != intent.get('allocation_sha256')
             or not entries.index(allocations[0]) < entries.index(intents[0]) < entries.index(unknowns[0])):
         raise ValueError('unknown hc start has no ordered allocation and intent journal')
@@ -3611,6 +3613,8 @@ def attest_lost_hc_terminal(root, task, attempt, intent, backend, args, item):
     recipe = launch_recipe(root, task, attempt, args)
     if hashlib.sha256(compact(recipe).encode()).hexdigest() != intent['recipe_sha256']:
         raise ValueError('hc reconciliation recipe changed')
+    if hashlib.sha256(read_bytes(args.launch_file, limit=1024 * 1024)).hexdigest() != member['launch_binding'].get('sha256'):
+        raise ValueError('hc reconciliation launch file changed')
     launcher = None
     if attempt['kind'] == 'codex':
         installed = (attempt.get('launch_plan') or {}).get('installed_codex')
@@ -3666,9 +3670,9 @@ def same_receipt(path, document):
 def adopt_lost_hc_creation(root, task):
     """Save what worker-open would have saved had the `hc run` answer arrived: creation receipt and process proof.
 
-    Everything is proved from the live terminal first (attest_lost_hc_terminal), so a refusal writes
-    nothing. The files have fixed names and contents, so a run that stopped between the writes is
-    finished by the next one.
+    Everything is proved from the live terminal first (attest_lost_hc_terminal), and every later refusal
+    of recover_hc_start that can be known now is made here, so a refusal writes nothing. The files have
+    fixed names and contents, so a run that stopped between the writes is finished by the next one.
     """
     import tasks
     attempt = task['attempts'][-1]
@@ -3677,18 +3681,35 @@ def adopt_lost_hc_creation(root, task):
     registry = read_registry(root)
     group = registry['groups'].get(member.get('group_key'))
     if (group is None or group.get('generation') != member.get('generation') or group.get('state') != 'ready'
-            or group.get('reconciliation')):
+            or group.get('reconciliation') or group.get('drift')):
         raise ValueError('a lost creation receipt needs the current ready generation of its group')
     places = [index for index, item in enumerate(group['members']) if item.get('allocation_id') == member['allocation_id']]
     # A run that stopped after the registry save left the adopted fields there and not yet in the task.
     if len(places) != 1 or any(group['members'][places[0]].get(key) != value
                                for key, value in member.items() if key != 'state'):
         raise ValueError('lost creation differs from its registry record')
+    if attempt.get('placement_drift'):
+        raise ValueError('attempt records a different placement drift')
+    if (member.get('role') != 'worker' or member.get('task_id') != task['id'] or member.get('attempt') != attempt['number']
+            or member['target'].get('machine_id') or attempt.get('native_started') or attempt['native_start'].get('receipt')):
+        raise ValueError('lost creation is not a local worker allocation, or already records a native start')
     backend, args, matches = labelled_hc_terminals(task, member)
     if len(matches) != 1:
         raise ValueError('a lost hc response needs exactly one hc terminal with this allocation')
     item = matches[0]
     process = attest_lost_hc_terminal(root, task, attempt, intent, backend, args, item)
+    if allocator_labels(item['labels']) != member['labels']:
+        raise ValueError('hc terminal labels differ from this allocation')
+    inventory = backend.inventory()
+    if group['workspace_id'] in controller_spaces(root, backend, inventory):
+        raise ValueError('controller space is forbidden')
+    if item['address'] in inventory['panes']:
+        raise ValueError('an unpublished recovery terminal is already in the document')
+    # The tab write runs after the receipts are saved. Compute it now, so a document it would refuse stops here.
+    backend.intent(inventory['document'], group, {**member, 'pane': item['address']})
+    status = (backend.call('get', '--json', item['address']).get('status') or {}).get('state')
+    if status not in RECOVERABLE_HC_STATUS:
+        raise ValueError('recovery requires a live worker whose hc status is idle, done or working')
     response = {key: item[key] for key in ('address', 'name', 'cwd', 'state')}
     member['creation_receipt'], member['creation_sha256'] = same_receipt(creation_path(root, member),
         {'schema': 'hc-creation-v1', 'intent_sha256': member['hc_start_intent']['sha256'],
