@@ -389,7 +389,7 @@ gate('G42-unpublished-is-published','recover_hc_start',"publication == 'started'
 LOST='test_hc_recover_start_accepts_working_status_and_attested_lost_receipt'
 LOST_SCOPE='test_hc_lost_receipt_recovery_refuses_a_changed_allocation_or_group'
 text_gate('S01-working-accepted',C+'scripts/placement.py',"frozenset({'idle', 'done', 'working'})","frozenset({'idle', 'done'})",P+LOST)
-gate('S02-lost-one-terminal','attest_lost_hc_terminal',"len(matches) != 1",LOST)
+gate('S02-lost-one-terminal','adopt_lost_hc_creation',"len(matches) != 1",LOST)
 gate('S02-lost-created','attest_lost_hc_terminal',"item['created_ms'] < int(started.timestamp() * 1000)",LOST)
 gate('S02-lost-predates','attest_lost_hc_terminal',"int(process['start_identity']) <= intent['intent_boot_ticks']",LOST)
 gate('S02-lost-first-process','attest_lost_hc_terminal',"process['pid'] != item.get('pid')",LOST)

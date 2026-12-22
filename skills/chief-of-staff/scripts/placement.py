@@ -3577,28 +3577,30 @@ def unknown_hc_start_intent(root, task, attempt):
     return intent
 
 
-def attest_lost_hc_terminal(root, task, attempt, intent, evidence):
-    """Prove which terminal this intent's `hc run` created and that it still runs its first process.
-
-    Exactly one terminal, live or finished, may carry the allocation's labels; `evidence` receives the
-    count. hc reports as `pid` the process it started in the terminal, and `env` keeps that PID when it
-    executes the worker. So a foreground with the same PID is that worker, not a later process with the
-    same binary and arguments.
-    """
+def labelled_hc_terminals(task, member):
+    """(backend, its arguments, the terminals, live or finished, that carry this allocation's labels)."""
     from types import SimpleNamespace
-    member = attempt['placement']
     target = member['target']
     args = SimpleNamespace(hc_session=target['session'], herdr_session=None, machine=None,
                            launch_file=Path(member['launch_binding']['path']))
     backend = adapter(task['owner'], args)
     if backend.target != target:
         raise ValueError('hc target changed')
-    matches = [item for item in backend.inventory()['terminals'].values()
-               if all(item.get('labels', {}).get(key) == value for key, value in member['labels'].items())]
-    evidence['matching_terminals'] = len(matches)
-    if len(matches) != 1:
-        raise ValueError('a lost hc response needs exactly one hc terminal with this allocation')
-    item = matches[0]
+    return backend, args, [item for item in backend.inventory()['terminals'].values()
+                           if all(item.get('labels', {}).get(key) == value for key, value in member['labels'].items())]
+
+
+def attest_lost_hc_terminal(root, task, attempt, intent, backend, args, item):
+    """Prove that this intent's `hc run` created the terminal and that it still runs its first process.
+
+    hc reports as `pid` the process it started in the terminal, and `env` keeps that PID when it
+    executes the worker. So a foreground with the same PID is that worker, not a later process with the
+    same binary and arguments.
+    """
+    member = attempt['placement']
+    target = member['target']
+    if backend.target != target:
+        raise ValueError('hc target changed')
     started = datetime.fromisoformat(intent['intent_at'])
     if (started.tzinfo is None or type(item.get('created_ms')) is not int
             or item['created_ms'] < int(started.timestamp() * 1000)):
@@ -3623,7 +3625,7 @@ def attest_lost_hc_terminal(root, task, attempt, intent, evidence):
         raise ValueError('hc reconciliation process predates intent')
     if process['pid'] != item.get('pid'):
         raise ValueError('hc terminal runs another process than the one hc started')
-    return backend, item, process
+    return process
 
 
 def inspect_hc_unknown_start(root, task, attempt):
@@ -3633,12 +3635,17 @@ def inspect_hc_unknown_start(root, task, attempt):
     result = {'status': 'needs-user', 'reason': 'missing_hc_run_receipt', 'intent_sha256': member['hc_start_intent']['sha256'],
               'task': task['id'], 'attempt': attempt['number'], 'allocation_id': member['allocation_id']}
     try:
-        _backend, item, process = attest_lost_hc_terminal(root, task, attempt, intent, result)
-        result.update(terminal_id=item['address'], created_ms=item['created_ms'], process=process,
-                      reason='matched_process_but_missing_hc_run_receipt')
+        backend, args, matches = labelled_hc_terminals(task, member)
+        result['matching_terminals'] = len(matches)
+        if len(matches) != 1:
+            result['reason'] = 'ambiguous_hc_terminal_inventory'
+        else:
+            item = matches[0]
+            process = attest_lost_hc_terminal(root, task, attempt, intent, backend, args, item)
+            result.update(terminal_id=item['address'], created_ms=item['created_ms'], process=process,
+                          reason='matched_process_but_missing_hc_run_receipt')
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        result['reason'] = ('hc_reconciliation_unverified' if result.get('matching_terminals', 1) == 1
-                            else 'ambiguous_hc_terminal_inventory')
+        result['reason'] = 'hc_reconciliation_unverified'
         result['detail'] = str(error)[:400]
     result['at'] = datetime.now(timezone.utc).isoformat()
     receipt_path = Path(root) / task['id'] / ('hc-reconciliation-' + secrets.token_hex(16) + '.json')
@@ -3677,7 +3684,11 @@ def adopt_lost_hc_creation(root, task):
     if len(places) != 1 or any(group['members'][places[0]].get(key) != value
                                for key, value in member.items() if key != 'state'):
         raise ValueError('lost creation differs from its registry record')
-    backend, item, process = attest_lost_hc_terminal(root, task, attempt, intent, {})
+    backend, args, matches = labelled_hc_terminals(task, member)
+    if len(matches) != 1:
+        raise ValueError('a lost hc response needs exactly one hc terminal with this allocation')
+    item = matches[0]
+    process = attest_lost_hc_terminal(root, task, attempt, intent, backend, args, item)
     response = {key: item[key] for key in ('address', 'name', 'cwd', 'state')}
     member['creation_receipt'], member['creation_sha256'] = same_receipt(creation_path(root, member),
         {'schema': 'hc-creation-v1', 'intent_sha256': member['hc_start_intent']['sha256'],
