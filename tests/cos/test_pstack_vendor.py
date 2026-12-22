@@ -20,7 +20,8 @@ from tests import REPO_ROOT
 from tests.cos.test_deploy_list import entries
 
 VENDOR = "vendor/pstack"
-# version -> content_digest() of its tree. Add a line for each new version. Never change a line.
+# version -> content_digest() of its tree. Add a line at the end for each new version. Never change a line. The last
+# line is the version that vendor/pstack/ holds.
 PINNED = {
     "a0ddd1a6e4d5-r6": "ae2833f8b7e06818498eadc3f140fa3db04923bde7dcbf1a85bc8bd46fa25b56",
 }
@@ -195,7 +196,7 @@ def retire(tree, version):
 
 TDD = "upstream/skills/tdd/SKILL.md"
 CONTROLLER = "cos/CONTROLLER.md"
-CURRENT = next(iter(PINNED))
+CURRENT = list(PINNED)[-1]
 # (what is wrong, the problem it must cause, the change to a good tree)
 CONTROLS = (
     ("a byte is added to an upstream file", r"tdd/SKILL\.md: blob SHA", lambda t: append(t / TDD, "x")),
