@@ -55,6 +55,18 @@ def _owned_native():
 NATIVE = _owned_native()
 
 
+def owned_codex_copy(target):
+    """Copy `bash` to target, for a plan that needs a native file named `codex`.
+
+    A copy of `sleep` cannot take that name: on Ubuntu 26.04 it is uutils, which picks its program by
+    the name of the file and exits at once under any other name. `inert_process` keeps this copy waiting.
+    """
+    shutil.copy(Path(shutil.which('bash')).resolve(), target)
+    os.chmod(target, 0o700)
+    if procid.darwin():   # as owned_native_copy: macOS kills a copied platform binary
+        subprocess.run(['codesign', '--force', '--sign', '-', str(target)], check=True, capture_output=True)
+
+
 # What a read of a reaped process raises: ESRCH from /proc on Linux, procid.Gone on macOS.
 REAPED = 'Gone' if procid.darwin() else 'ProcessLookupError'
 # procid's per-process macOS reads that stand for /proc/<pid>/<leaf>.
@@ -3745,7 +3757,7 @@ class PlacementTest(unittest.TestCase):
         for directory in (package, fixture_bin):
             directory.mkdir(mode=0o700, exist_ok=True)
         if not executable.exists():
-            shutil.copy2(NATIVE, executable)
+            owned_codex_copy(executable)
             (fixture_bin / 'codex').symlink_to(executable)
         self.codex_install = {'native_executable': str(executable), 'native_executable_stat': agy.executable_stat(executable),
                               'launcher': str(package / 'codex.js'), 'launcher_version': '1.2.3'}
@@ -6441,8 +6453,13 @@ for line in sys.stdin:
                              '--launch-file', str(path)], state
 
     def inert_process(self, executable=NATIVE):
-        child = subprocess.Popen([str(executable), '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        """Start a copy of `sleep` or of owned_codex_copy; either does nothing until the test ends."""
+        codex = Path(executable).name == 'codex'
+        child = subprocess.Popen([str(executable), *(['-c', 'read -r -t 60 _'] if codex else ['60'])],
+                                 stdin=subprocess.PIPE if codex else subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)
+        if codex:   # `read` waits as long as this end of its input stays open
+            self.addCleanup(child.stdin.close)
         self.addCleanup(child.wait)
         self.addCleanup(child.terminate)
         return child
