@@ -31,7 +31,7 @@ import ledger_store  # noqa: E402
 import sqlite_store  # noqa: E402
 import test_ledger_store_contract as contract  # noqa: E402
 from item_store import SqliteItemStore  # noqa: E402
-from test_ledger_import import OWNER, T1, T2, build_ledger  # noqa: E402
+from test_ledger_import import OWNER, T1, T2, build_ledger, skills_record  # noqa: E402
 
 T3 = "3333333333333333"
 ARN = "arn:aws:iam::123456789012:role/cos-ledger-controller"
@@ -225,6 +225,24 @@ class SqliteStoreBehaviourTest(unittest.TestCase):
         self.assertEqual(self.store.read_records("linear-parents.json"), {"ABC-1": {"note": "é"}})
         with self.assertRaises(sqlite_store.Unsupported):
             self.store.save_records("other.json", {})
+
+    def test_a_skills_record_is_written_and_read_through_the_seam(self):
+        self.store.save_task(new_task(T1))
+        owner = self.store.read_task(T1)["owner"]
+        first, second = skills_record(T1, 1), skills_record(T1, 2)
+        self.assertTrue(self.store.skills_record(owner, first).applied)
+        self.assertFalse(self.store.skills_record(owner, first).applied)
+        self.store.skills_record(owner, second)
+        page = self.store.skills_records("2026-12", limit=1)
+        self.assertEqual(page["records"], [first])
+        self.assertEqual(self.store.skills_records("2026-12", page["next"]), {"records": [second], "next": None})
+        for controller, record in ((owner + "9", skills_record(T1, 3)), (owner, skills_record(T1, 3, path="/p")),
+                                   (owner, {**first, "host": "other"})):
+            with self.subTest(controller=controller), self.assertRaises(ValueError):
+                self.store.skills_record(controller, record)
+        with self.assertRaises(ValueError):
+            self.store.skills_records("December")
+        self.assertEqual(self.store.skills_records("2026-12")["records"], [first, second])
 
     def test_shared_layout_constants_match_the_importer(self):
         self.assertEqual(sqlite_store.RECORDS, ledger_import.RECORDS)
@@ -529,6 +547,7 @@ class ExportRoundTripTest(MigratedLedger, unittest.TestCase):
         self.store.append_journal("2026-12-08.md", "- 03:00 three\n")
         self.store.append_journal("2026-12-11.md", "- 09:00 on sqlite\n")
         self.store.save_records("linear-projects.json", {"P-1": {"name": "ledger"}})
+        self.store.skills_record(task["owner"], skills_record(T1, 1))
 
     def test_every_task_survives_export_and_reimport(self):
         self.write_through_the_seam()
@@ -562,6 +581,7 @@ class ExportRoundTripTest(MigratedLedger, unittest.TestCase):
                 self.assertEqual(second.read_task_bytes(task_id), self.store.read_task_bytes(task_id))
         self.assertEqual(second.inbox_names(T1), [])
         self.assertEqual(second.read_records("linear-projects.json"), {"P-1": {"name": "ledger"}})
+        self.assertEqual(second.skills_records("2026-12"), {"records": [skills_record(T1, 1)], "next": None})
         # A second export of the re-imported store is the same file tree, byte for byte.
         twice = self.base / "exported-twice"
         result = run_script(SCRIPTS / "ledger_export.py", "--from", "sqlite:" + str(again / "ledger.sqlite3"),

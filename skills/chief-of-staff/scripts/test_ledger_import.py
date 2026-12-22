@@ -86,6 +86,20 @@ def build_ledger(root):
     write(root / "journal" / "2026-12-08.md", "- 01:00 one\n- 02:00 two\n")
 
 
+def skills_record(task_id=T1, attempt=1, **fields):
+    """A skills-record-v1 of one received attempt, as the controller sends it."""
+    record = {"schema": "skills-record-v1", "task_id": task_id, "attempt": attempt,
+              "attempt_created_at": "2026-12-01T00:00:00+00:00", "received_at": "2026-12-02T00:00:00+00:00",
+              "line_sha": "e" * 64, "host": "sample-host", "gate": "passed",
+              "waivers": [{"at": "2026-12-02T00:00:00+00:00", "command": "receive", "reason": "names differ"}],
+              "counts": {"used": 1, "skipped": 1, "missing": 0, "unnamed-fired": 0, "stale": 0},
+              "entries": [{"skill": "tdd", "named": "now", "event": "bug-fix", "fired": "start", "status": "used",
+                           "reason": None},
+                          {"skill": "how", "named": "later", "event": "how-question", "fired": "end",
+                           "status": "skipped", "reason": "event-did-not-occur"}]}
+    return {**record, **fields}
+
+
 class ImportExportTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -164,6 +178,104 @@ class ImportExportTests(unittest.TestCase):
         import_ledger(self.frozen, self.store, self.blobs)
         after = {str(p): (p.stat().st_mtime_ns, p.stat().st_size) for p in self.frozen.rglob("*")}
         self.assertEqual(before, after)
+
+
+class SkillsRecordFilesTests(unittest.TestCase):
+    """The skills records of a ledger as files: skills-records/<month>.jsonl, one record per line in key order."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.base.chmod(0o700)
+        source = self.base / "source"
+        source.mkdir(mode=0o700)
+        build_ledger(source)
+        first = self.open("first")
+        import_ledger(source, first, self.base / "blobs")
+        ledger = LocalLedger(first)
+        # U+2028 and U+0085 end a line for str.splitlines, and a JSON string may hold them unescaped.
+        self.records = [skills_record(T1, 1), skills_record(T1, 2, gate="waived", counts=None, entries=[
+            {"status": "missing", "situation": "two\u2028lines\u0085here"}])]
+        self.older = skills_record(T2, 1, attempt_created_at="2026-11-01T00:00:00+00:00")
+        for record in (*self.records, self.older):
+            ledger.skills_record(OWNER, record)
+        self.frozen = self.base / "frozen"
+        self.exported = export_ledger(first, self.frozen, self.base / "blobs")
+
+    def open(self, name):
+        store = SqliteItemStore(self.base / (name + ".sqlite3"))
+        self.addCleanup(store.close)
+        return store
+
+    def imported(self):
+        store = self.open("again")
+        return store, import_ledger(self.frozen, store, self.base / "blobs")
+
+    def test_the_export_writes_one_file_per_month(self):
+        self.assertEqual(self.exported["skills_records"], 3)
+        lines = {path.name: [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n")[:-1]]
+                 for path in (self.frozen / "skills-records").iterdir()}
+        self.assertEqual(lines, {"2026-11.jsonl": [self.older], "2026-12.jsonl": self.records})
+
+    def test_an_exported_record_is_imported_and_a_second_import_adds_nothing(self):
+        store, receipt = self.imported()
+        self.assertEqual((receipt["errors"], receipt["conflicts"]), ([], []))
+        self.assertEqual(LocalLedger(store).skills_records("2026-12"), {"records": self.records, "next": None})
+        self.assertEqual(LocalLedger(store).skills_records("2026-11"), {"records": [self.older], "next": None})
+        self.assertEqual(import_ledger(self.frozen, store, self.base / "blobs")["added"], 0)
+
+    def test_a_received_record_newer_than_an_imported_one_replaces_it(self):
+        store, _receipt = self.imported()
+        newer = skills_record(T1, 1, received_at="2026-12-03T00:00:00+00:00", host="other-host")
+        self.assertTrue(LocalLedger(store).skills_record(OWNER, newer).applied)
+        self.assertEqual(LocalLedger(store).skills_records("2026-12")["records"][0], newer)
+
+    def test_a_file_that_the_export_would_not_write_is_an_error_and_imports_nothing(self):
+        path = self.frozen / "skills-records" / "2026-12.jsonl"
+        good = path.read_bytes()
+        line = good[:good.index(b"\n") + 1]
+        for name, data in (("a torn last line", good[:-1]), ("a line that is not JSON", good + b"{\n"),
+                           ("a record of another month", (self.frozen / "skills-records" / "2026-11.jsonl").read_bytes()),
+                           ("one record twice", line + line), ("a byte that is not UTF-8", good + b"\xff\n"),
+                           ("a path", line.replace(b'"event":', b'"path":"/p","event":', 1))):
+            with self.subTest(name):
+                write(path, data)
+                store = self.open(name.replace(" ", "-"))
+                receipt = import_ledger(self.frozen, store, self.base / "blobs")
+                self.assertEqual([error.get("skills_records") for error in receipt["errors"]],
+                                 ["skills-records/2026-12.jsonl"])
+                self.assertEqual(LocalLedger(store).skills_records("2026-12")["records"], [])
+                self.assertEqual(len(LocalLedger(store).skills_records("2026-11")["records"]), 1)
+
+    def test_a_freeze_copies_the_records(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            conservation.main(["--freeze", str(self.frozen), "--to", "files:" + str(self.base / "copy")])
+        self.assertEqual(conservation.tree(self.base / "copy"), conservation.tree(self.frozen))
+
+    def test_the_checks_of_a_ledger_with_records_add_c15(self):
+        store, _receipt = self.imported()
+        report = conservation.run_all(self.frozen, store, self.base / "blobs", self.base / "runs")
+        self.assertEqual({c["check"]: c["failures"] for c in report["checks"] if not c["pass"]}, {})
+        last = report["checks"][-1]
+        self.assertEqual((last["check"], last["records"], last["months"]), ("C15 skills records", 3, 2))
+
+    def test_a_lost_or_altered_record_fails_c15(self):
+        store, _receipt = self.imported()
+        controls = conservation.negative_controls(self.frozen, str(store.path), self.base / "blobs", self.base / "neg")
+        lost = [control for control in controls if control["check"] == "C15 skills records"]
+        self.assertEqual([control["failed_as_required"] for control in lost], [True])
+        self.assertIn("deleted SKR#", lost[0]["injected"])
+        for name, damage in (
+                ("lost month index", "DELETE FROM items WHERE pk = 'IDX#SKR' AND sk = '2026-11'"),
+                ("altered time", "UPDATE items SET body = json_set(body, '$.ver', 1) WHERE pk = 'SKR#2026-11'"),
+                ("altered record", "UPDATE items SET body = replace(body, 'sample-host', 'x') WHERE pk = 'SKR#2026-11'")):
+            with self.subTest(name):
+                copy = conservation.copy_store(store.path, self.base / (name.replace(" ", "-") + ".sqlite3"))
+                self.addCleanup(copy.close)
+                self.assertTrue(conservation.c15_skills_records(self.frozen, copy)["pass"])
+                self.assertEqual(copy.connection.execute(damage).rowcount, 1)
+                self.assertFalse(conservation.c15_skills_records(self.frozen, copy)["pass"])
 
 
 class FreezeTests(unittest.TestCase):

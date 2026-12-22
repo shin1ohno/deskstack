@@ -28,7 +28,7 @@ import ledger_client  # noqa: E402
 import ledger_model as model  # noqa: E402
 from item_store import DynamoItemStore, FaultyItemStore, SqliteItemStore  # noqa: E402
 from ledger_import import Forbidden, Importer, Manifest, RemoteSink, remote_import  # noqa: E402
-from test_ledger_import import T1, build_ledger  # noqa: E402
+from test_ledger_import import T1, build_ledger, skills_record  # noqa: E402
 from test_ledger_import_remote import (CALLERS, CONTROLLER, READER, REGION, URL, WORKER, FunctionUrl,  # noqa: E402
                                        Response, Static, http_error)
 
@@ -372,6 +372,85 @@ class HandlerCases:
         for role, caller in (("control", CONTROLLER_ARN), ("work", worker_arn()), ("read", worker_arn())):
             with self.subTest(role=role, caller=caller):
                 self.assertEqual(self.call(role, caller, {"op": "task_list"})[0], 403)
+
+    # ---------------------------------------------------------------------------------------------------
+    # Skills records
+
+    def skills(self, controller=OWNER, **fields):
+        return {"op": "skills_record", "controller": controller, "record": skills_record(TASK, **fields)}
+
+    def test_control_stores_a_skills_record_and_read_lists_the_month(self):
+        self.lease()
+        self.new()
+        first = self.ok("control", CONTROLLER_ARN, self.skills())
+        self.assertEqual((first["existing"], first["applied"]), (False, True))
+        self.assertEqual((self.logs[-1]["op"], self.logs[-1]["task_id"]), ("skills_record", TASK))
+        again = self.ok("control", CONTROLLER_ARN, self.skills())
+        self.assertEqual((again["existing"], again["applied"]), (True, False))
+        self.ok("control", CONTROLLER_ARN, self.skills(attempt=2))
+        for caller in (READER_ARN, CONTROLLER_ARN):
+            self.assertEqual(self.ok("read", caller, {"op": "skills_records", "month": "2026-12"}),
+                             {"records": [skills_record(TASK, 1), skills_record(TASK, 2)], "next": None})
+        page = self.ok("read", READER_ARN, {"op": "skills_records", "month": "2026-12", "limit": 1})
+        self.assertEqual(page["records"], [skills_record(TASK, 1)])
+        self.assertEqual(self.ok("read", READER_ARN, {"op": "skills_records", "month": "2026-12", "limit": 1,
+                                                      "after": page["next"]}),
+                         {"records": [skills_record(TASK, 2)], "next": None})
+
+    def test_a_worker_may_not_write_a_skills_record(self):
+        self.started()
+        for role, caller in (("control", worker_arn()), ("work", worker_arn()), ("work", CONTROLLER_ARN),
+                             ("control", READER_ARN), ("read", CONTROLLER_ARN)):
+            with self.subTest(role=role, caller=caller):
+                status, payload, _ = self.call(role, caller, self.skills())
+                self.assertEqual((status, payload["error"]), (403, "forbidden"))
+        as_controller = self.skills(controller=f"w.{TASK}.1#w1:p1")   # an id that the worker's own session owns
+        self.assertEqual(self.call("work", worker_arn(), as_controller)[0], 403)
+        self.assertEqual(self.call("read", worker_arn(), {"op": "skills_records", "month": "2026-12"})[0], 403)
+        self.assertEqual(self.ok("read", READER_ARN, {"op": "skills_records", "month": "2026-12"})["records"], [])
+
+    def test_a_session_writes_a_skills_record_only_for_its_own_controllers(self):
+        self.lease()
+        self.new()
+        self.assertEqual(self.call("control", MAC_ARN, self.skills())[0], 403)
+        self.assertEqual(self.call("control", MAC_ARN, self.skills(controller=MAC_OWNER))[0], 422)   # not the owner
+        self.assertEqual(self.ok("read", READER_ARN, {"op": "skills_records", "month": "2026-12"})["records"], [])
+
+    def test_a_skills_request_outside_the_contract_is_422(self):
+        self.lease()
+        self.new()
+        secret = [{"status": "missing", "situation": "token " + SECRET}]
+        for body in ({"op": "skills_record", "controller": OWNER}, {**self.skills(), "record": "text"},
+                     {"op": "skills_record", "record": skills_record(TASK)}, self.skills(path="/home/someone"),
+                     self.skills(entries=secret), self.skills(entries=[{"status": ["used"]}]),
+                     self.skills(waivers=[{"at": {}, "command": 1, "reason": None}])):
+            with self.subTest(body=sorted(body)):
+                self.assertEqual(self.call("control", CONTROLLER_ARN, body)[0], 422)
+        for bad in ({}, {"month": "2026-1"}, {"month": 202612}, {"month": "2026-12", "limit": 0},
+                    {"month": "2026-12", "limit": 101}, {"month": "2026-12", "limit": "5"},
+                    {"month": "2026-12", "after": "x"}):
+            with self.subTest(bad):
+                self.assertEqual(self.call("read", READER_ARN, {"op": "skills_records", **bad})[0], 422)
+        self.assertNotIn(SECRET, json.dumps(self.logs))
+        self.assertEqual(self.ok("read", READER_ARN, {"op": "skills_records", "month": "2026-12"})["records"], [])
+
+    def test_the_largest_page_fits_in_a_lambda_response(self):
+        """Lambda refuses a response over 6 MB, counted after it encodes the body as a JSON string once more."""
+        self.lease()
+        self.new()
+        records = []
+        for attempt in range(1, model.SKILLS_PAGE_MAX + 1):
+            record = skills_record(TASK, attempt, entries=[{"status": "missing", "situation": ""}])
+            room = model.SKILLS_RECORD_LIMIT - len(model.canonical(record).encode())
+            record["entries"][0]["situation"] = '"' * (room // 2)   # a quote grows most: two bytes stored, four sent
+            records.append(record)
+            self.ok("control", CONTROLLER_ARN, self.skills(attempt=attempt, entries=record["entries"]))
+        with contextlib.redirect_stdout(io.StringIO()):
+            answer = lambda_handler.lambda_handler(
+                event({"op": "skills_records", "month": "2026-12", "limit": model.SKILLS_PAGE_MAX}, READER_ARN), None,
+                environ={"ROLE": "read", **DEPLOYED}, store=self.store)
+        self.assertEqual(json.loads(answer["body"])["result"], {"records": records, "next": None})
+        self.assertLess(len(json.dumps(answer).encode()), 6 * 1024 * 1024)
 
     # ---------------------------------------------------------------------------------------------------
     # work

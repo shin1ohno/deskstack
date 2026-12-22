@@ -27,6 +27,7 @@ import sqlite_store  # noqa: E402
 from ledger_core import Command, Fact, LocalLedger, plan_fact, context  # noqa: E402
 from ledger_import import Importer  # noqa: E402
 from ledger_model import Conflict, Rejected, SecretDetected, Unavailable  # noqa: E402
+from test_ledger_import import skills_record  # noqa: E402
 from item_store import (Absent, All, Cancelled, Check, Delete, DynamoItemStore, Eq, FaultyItemStore, In,  # noqa: E402
                         Present, Put, SqliteItemStore, TooLarge)
 
@@ -1252,7 +1253,154 @@ class ConformanceCases:
         self.assertEqual([i["sk"] for i in self.store.query("Q", start="08", limit=9)], ["09", "10", "11"])
 
     # ---------------------------------------------------------------------------------------------------
+    # Skills records: one item per received attempt, listed by the month the attempt was created in
+
+    def records(self, month="2026-12"):
+        return self.ledger.skills_records(month)["records"]
+
+    def test_skills_record_is_stored_once_per_attempt(self):
+        task_id = tid(0x501)
+        self.new(task_id)
+        first = skills_record(task_id, 1)
+        posted = self.ledger.skills_record(OWNER, first)
+        self.assertEqual((posted.existing, posted.applied), (False, True))
+        again = self.ledger.skills_record(OWNER, dict(reversed(first.items())))   # a resend, its keys in another order
+        self.assertEqual((again.key, again.existing, again.applied), (posted.key, True, False))
+        self.assertEqual(self.records(), [first])
+        second = skills_record(task_id, 1, received_at="2027-01-05T00:00:00+00:00", gate="waived", counts=None)
+        self.assertTrue(self.ledger.skills_record(OWNER, second).applied)
+        self.assertEqual(self.records(), [second])   # received again a month later: the same item
+        self.assertEqual(self.records("2027-01"), [])
+        other = skills_record(task_id, 2)
+        self.ledger.skills_record(OWNER, other)
+        self.assertEqual(self.records(), [second, other])
+
+    def test_an_older_receive_does_not_replace_a_newer_record(self):
+        task_id = tid(0x502)
+        self.new(task_id)
+        newer = skills_record(task_id, 1, received_at="2026-12-02T09:00:01+00:00")
+        self.ledger.skills_record(OWNER, newer)
+        # The second one is later as text and earlier as a time.
+        for at in ("2026-12-02T09:00:00+00:00", "2026-12-02T10:00:00+09:00"):
+            with self.subTest(at=at):
+                posted = self.ledger.skills_record(OWNER, skills_record(task_id, 1, received_at=at, host="late"))
+                self.assertEqual((posted.existing, posted.applied), (True, False))
+                self.assertEqual(self.records(), [newer])
+        with self.assertRaises(Conflict):   # one time, two bodies: neither is the newer one
+            self.ledger.skills_record(OWNER, {**newer, "host": "other"})
+        self.assertEqual(self.records(), [newer])
+
+    def test_an_older_receive_that_loses_the_race_does_not_replace_the_newer_record(self):
+        for number, seeded in ((0x503, False), (0x504, True)):
+            with self.subTest(seeded=seeded):
+                task_id = tid(number)
+                self.new(task_id)
+                if seeded:
+                    self.ledger.skills_record(OWNER, skills_record(task_id, received_at="2026-12-02T00:00:00+00:00"))
+                older = skills_record(task_id, received_at="2026-12-02T00:00:01+00:00", host="older")
+                newer = skills_record(task_id, received_at="2026-12-02T00:00:02+00:00", host="newer")
+                racing = self.make_ledger(RaceStore(self.store, lambda: self.ledger.skills_record(OWNER, newer)))
+                self.assertFalse(racing.skills_record(OWNER, older).applied)
+                self.assertEqual([record for record in self.records() if record["task_id"] == task_id], [newer])
+
+    def test_two_first_records_of_a_month_are_both_stored(self):
+        one, two = tid(0x505), tid(0x506)
+        for task_id in (one, two):
+            self.new(task_id)
+        racing = self.make_ledger(RaceStore(self.store, lambda: self.ledger.skills_record(OWNER, skills_record(two))))
+        self.assertTrue(racing.skills_record(OWNER, skills_record(one)).applied)
+        self.assertEqual([record["task_id"] for record in self.records()], [one, two])
+
+    def test_a_record_from_another_owner_is_refused(self):
+        task_id = tid(0x507)
+        self.new(task_id)
+        with self.assertRaises(Rejected):
+            self.ledger.skills_record(OTHER, skills_record(task_id))
+        with self.assertRaises(Rejected):
+            self.ledger.skills_record(OWNER, skills_record(tid(0x5ff)))   # no such task
+        self.ledger.claim_lease(OTHER)
+        handoff = self.cmd("handoff", task_id, None, to=OTHER, evidence=["e"])
+        racing = self.make_ledger(RaceStore(self.store, lambda: self.ledger.submit(handoff)))
+        with self.assertRaises(Rejected):   # the task changed hands between the read and the commit
+            racing.skills_record(OWNER, skills_record(task_id))
+        self.assertEqual(self.ledger.head(task_id)["owner"], OTHER)
+        self.assertEqual(self.records(), [])
+        self.assertTrue(self.ledger.skills_record(OTHER, skills_record(task_id)).applied)
+
+    def test_a_record_with_a_path_field_is_refused(self):
+        task_id = tid(0x508)
+        self.new(task_id)
+        good = skills_record(task_id)
+        entry, waiver = good["entries"][0], good["waivers"][0]
+        for name, bad in (("entry", {"entries": [{**entry, "path": "/home/someone/SKILL.md"}]}),
+                          ("record", {"path": "/home/someone"}),
+                          ("waiver", {"waivers": [{**waiver, "refused": ["/home/someone/brief-1.md"]}]})):
+            with self.subTest(name), self.assertRaises(Rejected):
+                self.ledger.skills_record(OWNER, {**good, **bad})
+        self.assertEqual(self.records(), [])
+        self.assertTrue(self.ledger.skills_record(OWNER, good).applied)
+
+    def test_a_malformed_record_is_refused(self):
+        task_id = tid(0x509)
+        self.new(task_id)
+        good = skills_record(task_id)
+        bad = [{key: value for key, value in good.items() if key != left} for left in good]
+        bad += [{**good, **fields} for fields in (
+            {"schema": "skills-record-v2"}, {"task_id": task_id.upper() + "x"}, {"attempt": 0}, {"attempt": True},
+            {"attempt": 10000}, {"attempt_created_at": "2026-13-01T00:00:00+00:00"}, {"attempt_created_at": "2026-12"},
+            {"received_at": "2026-12-02T00:00:00"}, {"received_at": None}, {"line_sha": "short"}, {"host": ""},
+            {"host": "/home/someone"}, {"gate": "open"}, {"gate": []}, {"waivers": None}, {"waivers": ["w"]},
+            {"counts": {"used": 1}}, {"counts": {**good["counts"], "used": -1}}, {"counts": {**good["counts"], "used": True}},
+            {"entries": {}}, {"entries": ["e"]}, {"entries": [{"skill": "tdd"}]}, {"entries": [{"status": "done"}]},
+            {"entries": [{"status": "used", "reason": 1}]}, {"entries": [{"status": "used", "reason": "x" * 20000}]})]
+        for record in bad:
+            with self.subTest(record=str(record)[:200]), self.assertRaises(Rejected):
+                self.ledger.skills_record(OWNER, record)
+        with self.assertRaises(SecretDetected) as caught:
+            self.ledger.skills_record(OWNER, {**good, "entries": [
+                {"status": "missing", "situation": "AKIA" + "ABCDEFGHIJKLMNOP"}]})
+        self.assertNotIn("AKIA", str(caught.exception))
+        self.assertEqual(self.records(), [])
+        for fields in ({"line_sha": None}, {"gate": None}, {"gate": "pending"}, {"counts": None}, {"entries": []}):
+            with self.subTest(fields=fields):
+                record = {**good, **fields, "attempt": len(self.records()) + 1}
+                self.assertTrue(self.ledger.skills_record(OWNER, record).applied)
+
+    def test_skills_records_pages_through_a_month(self):
+        ids = [tid(number) for number in (0x513, 0x511, 0x512)]
+        for task_id in ids:
+            self.new(task_id)
+            for attempt in (2, 1):
+                self.ledger.skills_record(OWNER, skills_record(task_id, attempt))
+        self.ledger.skills_record(OWNER, skills_record(ids[0], 3, attempt_created_at="2026-11-30T23:59:59+00:00"))
+        want = [(task_id, attempt) for task_id in sorted(ids) for attempt in (1, 2)]
+        self.assertEqual([(r["task_id"], r["attempt"]) for r in self.records()], want)
+        self.assertEqual([r["attempt"] for r in self.records("2026-11")], [3])
+        for limit in (1, 4, 5, 6, 100):
+            with self.subTest(limit=limit):
+                found, sizes, after = [], [], None
+                while not sizes or after is not None:
+                    page = self.ledger.skills_records("2026-12", after, limit)
+                    found += [(r["task_id"], r["attempt"]) for r in page["records"]]
+                    sizes.append(len(page["records"]))
+                    after = page["next"]
+                self.assertEqual(found, want)
+                self.assertEqual(sizes, [limit] * (6 // limit) + ([6 % limit] if 6 % limit else []))
+        for month, after, limit in (("2026-13", None, 1), ("2026", None, 1), (None, None, 1), ("2026-12", "", 1),
+                                    ("2026-12", "\U0010ffff", 1), ("2026-12", None, 0), ("2026-12", None, 101),
+                                    ("2026-12", None, True)):
+            with self.subTest(month=month, after=ascii(after), limit=limit), self.assertRaises(Rejected):
+                self.ledger.skills_records(month, after, limit)
+
+    # ---------------------------------------------------------------------------------------------------
     # Faults
+
+    def test_a_lost_answer_to_a_skills_record_is_resolved_by_the_stored_one(self):
+        task_id = tid(0x521)
+        self.new(task_id)
+        lost = self.make_ledger(FaultyItemStore(self.store, [("after", Unavailable("network"))]))
+        self.assertTrue(lost.skills_record(OWNER, skills_record(task_id)).existing)
+        self.assertEqual(self.records(), [skills_record(task_id)])
 
     def test_transient_faults_are_retried_at_most_three_times(self):
         task_id = tid(60)
