@@ -1005,6 +1005,11 @@ class WorkerS3BlobTest(worker.WorkerLedgerCase):
         self.config.update(blobs={"store": "s3"}, inproc_bucket=str(self.base / "bucket"),
                            ledger_root=str(self.tasks_root))
         self.config_path.write_text(json.dumps(self.config))
+        task_dir = self.tasks_root / worker.TASK
+        (task_dir / "evidence-roots-1.json").write_text(json.dumps({
+            "schema": "evidence-roots-v1", "task_id": worker.TASK, "attempt": 1, "nonce": worker.NONCE,
+            "roots": [str(task_dir.resolve())],
+        }), encoding="utf-8")
 
     def blob(self, path, env=None):
         return self.inbox("blob", "--task-dir", str(self.tasks_root / worker.TASK), "--task-id", worker.TASK,
@@ -1035,6 +1040,171 @@ class WorkerS3BlobTest(worker.WorkerLedgerCase):
         done = self.blob(self.tasks_root / worker.TASK / "task.json", env=env)
         self.assertEqual(done.returncode, 1)
         self.assertIn("COS_LEDGER_MODE=work", done.stderr)
+
+
+class RemoteStoreInboxTest(unittest.TestCase):
+    def test_inbox_blob_and_post_handle_stale_or_sqlite_export(self):
+        import shutil
+        import test_remote_store as trs
+        tmp = Path(tempfile.mkdtemp(prefix="cos-inbox-remote-"))
+        self.addCleanup(shutil.rmtree, tmp)
+        host = trs.Host(tmp, "remote")
+        cfg = json.loads(host.config.read_text(encoding="utf-8"))
+        cfg["blobs"] = {"store": "local"}
+        host.config.write_text(json.dumps(cfg), encoding="utf-8")
+        tid = "0123456789abcdef"
+        work_root = tmp / "work-root"
+        work_root.mkdir(mode=0o700)
+        live = {
+            **trs.new_task(tid),
+            "cwd": str(work_root),
+            "attempts": [{"number": 1, "nonce": "a" * 16,
+                          "execution_context": {"work_root": str(work_root), "execution_cwd": str(work_root)}}],
+        }
+        import item_store
+        import ledger_import
+        seed = tmp / "seed"
+        (seed / tid).mkdir(parents=True)
+        (seed / tid / "task.json").write_text(json.dumps(live), encoding="utf-8")
+        service = item_store.SqliteItemStore(host.service)
+        try:
+            ledger_import.import_ledger(seed, service)
+        finally:
+            service.close()
+        tdir = host.root / tid
+        tdir.mkdir(parents=True, exist_ok=True)
+        report = work_root / "report.md"
+        report.write_bytes(b"remote report\n")
+        env = {**os.environ, "COS_LEDGER_CONFIG": str(host.config), "COS_LEDGER_STATE": str(host.state)}
+        identity = ["--task-dir", str(tdir), "--task-id", tid, "--attempt", "1", "--nonce", "a" * 16]
+        posted = subprocess.run([sys.executable, str(INBOX), "post", *identity, "--kind", "note", "--text", "hi"],
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(posted.returncode, 0, posted.stderr)
+        stored = subprocess.run([sys.executable, str(INBOX), "blob", *identity, "--file", str(report)],
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(stored.returncode, 0, stored.stderr)
+        # In COS_LEDGER_MODE=work, inbox.py blob must use evidence-roots-1.json and refuse without it
+        # even if a stale task.json exists.
+        (tdir / "task.json").write_text(json.dumps(live), encoding="utf-8")
+        work_env = {**env, "COS_LEDGER_MODE": "work"}
+        refused = subprocess.run([sys.executable, str(INBOX), "blob", *identity, "--file", str(report)],
+                                 env=work_env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn("evidence-roots-1.json", refused.stdout + refused.stderr)
+        (tdir / "evidence-roots-1.json").write_text(json.dumps({
+            "schema": "evidence-roots-v1", "task_id": tid, "attempt": 1, "nonce": "a" * 16,
+            "roots": [str(tdir.resolve()), str(work_root.resolve())],
+        }), encoding="utf-8")
+        allowed = subprocess.run([sys.executable, str(INBOX), "blob", *identity, "--file", str(report)],
+                                 env=work_env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+
+class InboxLocalRecordTest(unittest.TestCase):
+    """What inbox.py takes as proof of the task: a local record for post and tasks, the live attempt for blob."""
+
+    TASK = "0123456789abcdef"
+
+    def setUp(self):
+        import shutil
+        import test_remote_store as trs
+        self.tmp = Path(tempfile.mkdtemp(prefix="cos-inbox-local-"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.host = trs.Host(self.tmp, "remote")
+        config = json.loads(self.host.config.read_text(encoding="utf-8"))
+        config["blobs"] = {"store": "local"}
+        self.host.config.write_text(json.dumps(config), encoding="utf-8")
+        self.dir = self.host.root / self.TASK
+        self.dir.mkdir(mode=0o700)
+        self.report = self.dir / "report.md"
+        self.report.write_bytes(b"report\n")
+
+    def run_inbox(self, command, *args, attempt=1, nonce="a" * 16, mode=None):
+        env = {**os.environ, "COS_LEDGER_CONFIG": str(self.host.config), "COS_LEDGER_STATE": str(self.host.state)}
+        env.pop("COS_LEDGER_MODE", None)
+        if mode:
+            env["COS_LEDGER_MODE"] = mode
+        return subprocess.run([sys.executable, str(INBOX), command, "--task-dir", str(self.dir), "--task-id", self.TASK,
+                               "--attempt", str(attempt), "--nonce", nonce, *args],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    def post(self, **options):
+        return self.run_inbox("post", "--kind", "blocked", "--text", "stuck", **options)
+
+    def checklist(self, **options):
+        return self.run_inbox("tasks", "--items", '[{"text": "Build", "state": "doing"}]', **options)
+
+    def blob(self, **options):
+        return self.run_inbox("blob", "--file", str(self.report), **options)
+
+    def roots(self, attempt, nonce="a" * 16):
+        (self.dir / f"evidence-roots-{attempt}.json").write_text(json.dumps({
+            "schema": "evidence-roots-v1", "task_id": self.TASK, "attempt": attempt, "nonce": nonce,
+            "roots": [str(self.dir)]}), encoding="utf-8")
+
+    def assert_delivered(self, **options):
+        posted = self.post(**options)
+        self.assertEqual(posted.returncode, 0, posted.stderr)
+        self.assertTrue((self.dir / "inbox" / json.loads(posted.stdout)["posted"]).is_file())
+        recorded = self.checklist(**options)
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        self.assertEqual(json.loads((self.dir / "checklist-1.json").read_text(encoding="utf-8"))["items"],
+                         [{"text": "Build", "state": "doing"}])
+
+    def test_work_mode_reports_need_only_the_attempt_brief(self):
+        (self.dir / "brief-1.md").write_text("brief\n", encoding="utf-8")
+        self.assert_delivered(mode="work")
+        # The brief of another attempt does not vouch for this one.
+        refused = self.checklist(mode="work", attempt=2)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertFalse((self.dir / "checklist-2.json").exists())
+
+    def test_reports_are_delivered_during_a_service_outage(self):
+        self.host.down.write_text("503")
+        for name in ("task.json", "brief-1.md", "evidence-roots-1.json"):
+            with self.subTest(local_record=name):
+                (self.dir / name).write_text("{}\n", encoding="utf-8")
+                try:
+                    self.assert_delivered()
+                finally:
+                    (self.dir / name).unlink()
+
+    def test_an_outage_is_not_reported_as_a_missing_record(self):
+        missing = self.post()
+        self.assertEqual(missing.returncode, 1, missing.stdout)
+        self.assertIn("no ledger task.json", missing.stderr)
+        self.host.down.write_text("503")
+        for command in (self.post, self.checklist, self.blob):
+            with self.subTest(command=command.__name__):
+                refused = command()
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertIn("unavailable", refused.stderr)
+                self.assertNotIn("task.json", refused.stderr)
+        # blob needs the service's own record: a local file does not stand in for it.
+        (self.dir / "task.json").write_text(json.dumps({"id": self.TASK, "attempts": [
+            {"number": 1, "nonce": "a" * 16}]}), encoding="utf-8")
+        refused = self.blob()
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("unavailable", refused.stderr)
+
+    def test_work_mode_blob_refuses_an_attempt_that_is_no_longer_live(self):
+        self.roots(1)
+        stored = self.blob(mode="work")
+        self.assertEqual(stored.returncode, 0, stored.stderr)
+        for name in ("evidence-roots-2.json", "brief-2.md", "brief-10.md"):
+            with self.subTest(newer=name):
+                (self.dir / name).write_text("{}\n", encoding="utf-8")
+                try:
+                    refused = self.blob(mode="work")
+                finally:
+                    (self.dir / name).unlink()
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertIn("live attempt", refused.stderr)
+        # The newer attempt itself is not stopped by the older attempt's files.
+        (self.dir / "brief-1.md").write_text("brief\n", encoding="utf-8")
+        self.roots(2, "b" * 16)
+        stored = self.blob(mode="work", attempt=2, nonce="b" * 16)
+        self.assertEqual(stored.returncode, 0, stored.stderr)
 
 
 if __name__ == "__main__":

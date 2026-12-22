@@ -136,26 +136,77 @@ def place_line(text, line):
     return "\n".join(lines[:before[0]] + [line] + lines[before[0]:])
 
 
+def read_task(task_dir):
+    """Read the task record through ledger_store so RemoteStore and SqliteStore are authoritative."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import ledger_store
+    return ledger_store.open(task_dir.parent).read_task(task_dir.name)
+
+
+def evidence_roots_for(task_dir, attempt):
+    """The containment roots inbox.py blob accepts for this attempt."""
+    roots = [str(Path(task_dir).resolve())]
+    context = attempt.get("execution_context") or {}
+    cwd = context.get("execution_cwd")
+    if cwd is None:
+        placement = (attempt.get("placement") or {}).get("cwd")
+        launch = (attempt.get("launch_plan") or {}).get("cwd")
+        cwd = None if placement and launch and placement != launch else placement or launch
+    for value in (cwd, context.get("work_root")):
+        if isinstance(value, str) and Path(value).is_absolute():
+            resolved = str(Path(value).resolve())
+            if resolved not in roots:
+                roots.append(resolved)
+    return roots
+
+
+def write_evidence_roots(task_dir, task, attempt):
+    """Write the attempt-scoped evidence-roots file for remote work-mode workers."""
+    path = task_dir / ("evidence-roots-%d.json" % attempt["number"])
+    doc = {
+        "schema": "evidence-roots-v1",
+        "task_id": task["id"],
+        "attempt": attempt["number"],
+        "nonce": attempt["nonce"],
+        "roots": evidence_roots_for(task_dir, attempt),
+    }
+    path.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def write(ov, task_dir, number, events, fields=None, replace=False, **line_args):
     """Write the brief and its index; return (brief path, failed gates)."""
     brief = task_dir / ("brief-%d.md" % number)
+    task = None
+    attempt = None
     if fields is None:
         draft = brief.read_text(encoding="utf-8")
+        try:
+            task = read_task(task_dir)
+            attempt = attempt_of(task, number)
+        except (FileNotFoundError, st.Refusal, ValueError):
+            task, attempt = None, None
     else:
         if brief.exists() and not replace:
             raise st.Refusal("%s exists; pass --replace to write it again" % brief)
-        task = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
-        draft = from_template(task_dir, task, attempt_of(task, number), json.loads(
+        task = read_task(task_dir)
+        attempt = attempt_of(task, number)
+        draft = from_template(task_dir, task, attempt, json.loads(
             Path(fields).read_text(encoding="utf-8")))
     place_line(draft, "Skills:")  # refuse a draft without a place before the index is written
     line = st.build_line(ov, task_dir, number, events, **line_args)
     brief.write_text(place_line(draft, line), encoding="utf-8")
+    if task is not None and attempt is not None:
+        write_evidence_roots(task_dir, task, attempt)
     return brief, st.check_brief(brief, ov)
 
 
 def latest_attempt(task_dir):
-    path = task_dir / "task.json"
-    attempts = json.loads(path.read_text(encoding="utf-8")).get("attempts") if path.is_file() else None
+    try:
+        task = read_task(task_dir)
+    except FileNotFoundError:
+        return 1
+    attempts = task.get("attempts") if isinstance(task, dict) else None
     return attempts[-1]["number"] if attempts else 1
 
 

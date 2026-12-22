@@ -423,11 +423,27 @@ def index_text(ov, declared, kits=None):
     return "\n".join(out) + "\n"
 
 
+def _open_store(state_dir):
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import ledger_store
+    return ledger_store.open(state_dir)
+
+
 def task_kind(task_dir):
-    path = Path(task_dir) / "task.json"
-    if not path.is_file():
-        return None
-    doc = json.loads(path.read_text(encoding="utf-8"))
+    import ledger_store
+    task_dir = Path(task_dir)
+    store = _open_store(task_dir.parent)
+    if type(store) is ledger_store.FileStore:
+        path = task_dir / "task.json"
+        if not path.is_file():
+            return None
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        try:
+            doc = store.read_task(task_dir.name)
+        except (FileNotFoundError, ValueError):
+            return None
     return doc.get("task_kind") if isinstance(doc, dict) else None
 
 
@@ -676,11 +692,22 @@ def record_overlay(line, pstack_root=DEFAULT_PSTACK_ROOT, home="~", reference=DE
 
 def gate_waivers(task_dir, since=None):
     """The --skills-waiver records tasks.py wrote on this task's attempts."""
-    path = task_dir / "task.json"
-    if not path.is_file() or (since and path.stat().st_mtime < since):
-        return []
+    import ledger_store
+    store = _open_store(task_dir.parent)
+    if type(store) is ledger_store.FileStore:
+        path = task_dir / "task.json"
+        if not path.is_file() or (since and path.stat().st_mtime < since):
+            return []
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        if not re.fullmatch(r"[0-9a-f]{16}", task_dir.name):
+            return []
+        try:
+            doc = store.read_task(task_dir.name)
+        except FileNotFoundError:
+            return []
     return [{"task": task_dir.name, "attempt": attempt.get("number"), "command": w["command"], "reason": w["reason"]}
-            for attempt in json.loads(path.read_text(encoding="utf-8")).get("attempts") or []
+            for attempt in (doc.get("attempts") if isinstance(doc, dict) else None) or []
             for w in (attempt.get("skills_gate") or {}).get("waivers") or []]
 
 
