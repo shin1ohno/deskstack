@@ -34,7 +34,7 @@ class CodexFrozenSessionTest(unittest.TestCase):
         self.root = self.home / 'sessions' / '2026' / '01' / '01'
         self.root.mkdir(parents=True)
         self.nonce = '0123456789abcdef'
-        self.prompt = 'Read brief\nAttempt nonce: ' + self.nonce
+        self.prompt = 'Read brief | Attempt nonce: ' + self.nonce
         now = datetime.now(timezone.utc)
         self.start = (now - timedelta(seconds=2)).isoformat()
         self.deadline = (now + timedelta(seconds=2)).isoformat()
@@ -73,6 +73,30 @@ class CodexFrozenSessionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             self.identify()
 
+    def test_nonce_marker_is_accepted_only_at_its_exact_boundary(self):
+        marker = 'Attempt nonce: ' + self.nonce
+        accepted = {'one line': 'Read brief | ' + marker, 'legacy last line': 'Read brief\n' + marker,
+                    'legacy middle line': 'Read brief\n' + marker + '\nand report'}
+        for name, prompt in accepted.items():
+            with self.subTest(name):
+                path = self.write(cwd='/' + name.replace(' ', '-'), prompt=prompt)
+                try:
+                    found = self.identify(cwd='/' + name.replace(' ', '-'), first_prompt=prompt)
+                except ValueError as error:
+                    self.fail('a prompt that carries its nonce was refused: ' + str(error))
+                self.assertEqual(found['path'], str(path))
+        refused = {'text after the marker': 'Read brief | ' + marker + ' and report',
+                   'a longer nonce': 'Read brief | ' + marker + '0', 'no separator': 'Read brief ' + marker,
+                   'another nonce': 'Read brief | Attempt nonce: fedcba9876543210',
+                   'one-line suffix on a multi-line prompt': 'Read brief\nnow | ' + marker,
+                   'legacy line with other text': 'Read brief\nthe ' + marker}
+        for name, prompt in refused.items():
+            self.write(cwd='/refused', prompt=prompt)
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'scope or nonce'):
+                self.identify(cwd='/refused', first_prompt=prompt)
+            with self.subTest(name + ', resumed'), self.assertRaisesRegex(ValueError, 'source or nonce'):
+                quota.codex_resume_identity({}, '/work', self.prompt, prompt, self.nonce, self.start)
+
     def test_rollout_created_before_start_is_not_a_match(self):
         self.write()
         future = datetime.now(timezone.utc) + timedelta(seconds=1)
@@ -83,7 +107,7 @@ class CodexFrozenSessionTest(unittest.TestCase):
         path = self.write()
         previous = self.identify()
         nonce = 'fedcba9876543210'
-        turn = 'Read next brief\nAttempt nonce: ' + nonce
+        turn = 'Read next brief | Attempt nonce: ' + nonce
         started = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
         def resume():
             return quota.codex_resume_identity(previous, '/work', self.prompt, turn, nonce, started)

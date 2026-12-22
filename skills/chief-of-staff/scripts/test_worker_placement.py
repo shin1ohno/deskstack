@@ -2,6 +2,7 @@ from test_quota import legacy_new_args, owned_native_copy, skills_gate_off
 """Observe allocation commands, native identities and the receiving topology."""
 import contextlib
 import copy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import shlex
 import shutil
 import re
 import time
+import unicodedata
 import uuid
 from unittest.mock import patch
 
@@ -22,6 +24,11 @@ import procid
 
 REAL_HELPER_RESOLVER=tasks.placement._helper_resolver
 REAL_NATIVE=tasks.placement.native
+
+
+def quiet_pane_run(kwargs):
+    """What native() makes of herdr 0.9.1's `pane run`, which prints nothing when it succeeds."""
+    return '' if kwargs.get('raw') else json.loads(b'')
 
 
 from test_site import use_fixture_site  # noqa: E402  (personal host, legacy session, repository root)
@@ -433,14 +440,52 @@ class PlacementTest(unittest.TestCase):
         task = {'id': ident}
         prompt = 'Read ' + str(brief)
         frozen = tasks.managed_codex_prompt(self.root, task, attempt, prompt)
-        self.assertEqual(frozen, prompt + '\nAttempt nonce: 0123456789abcdef')
+        self.assertEqual(frozen, prompt + ' | Attempt nonce: 0123456789abcdef')
         self.assertEqual(tasks.managed_codex_prompt(self.root, task, attempt, frozen), frozen)
-        with self.assertRaisesRegex(ValueError, 'repeats'):
-            tasks.managed_codex_prompt(self.root, task, attempt, frozen + '\nAttempt nonce: 0123456789abcdef')
+        for name, repeated in {'twice': frozen + ' | Attempt nonce: 0123456789abcdef',
+                               'not at the end': frozen + ' and more'}.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'repeats'):
+                tasks.managed_codex_prompt(self.root, task, attempt, repeated)
         with self.assertRaisesRegex(ValueError, 'brief'):
             tasks.managed_codex_prompt(self.root, task, attempt, 'unrelated')
         with self.assertRaisesRegex(ValueError, 'earlier verified'):
             tasks.validate_codex_resume_reservation(self.root, task, {'observed_session': str(uuid.uuid4())})
+
+    def test_codex_managed_prompt_has_no_control_chars_for_herdr(self):
+        """herdr refuses an agent argument that holds any control character (Unicode category Cc)."""
+        import quota
+        ident, nonce = uuid.uuid4().hex[:16], '0123456789abcdef'
+        directory = self.root / ident
+        directory.mkdir()
+        brief = directory / 'brief-1.md'
+        brief.write_text('synthetic brief')
+        task, attempt = {'id': ident}, {'number': 1, 'nonce': nonce}
+        prompt = 'Read ' + str(brief) + ' と実行'
+        frozen = tasks.managed_codex_prompt(self.root, task, attempt, prompt)
+        self.assertEqual([char for char in frozen if unicodedata.category(char) == 'Cc'], [])
+        for char in '\n', '\r', '\t', '\0', '\x1b', '\x7f', '\x85':
+            with self.subTest(repr(char)), self.assertRaisesRegex(ValueError, 'control character'):
+                tasks.managed_codex_prompt(self.root, task, attempt, prompt + char + 'more')
+        # The rollout of either form still proves its session: the new line, and the two lines frozen before it.
+        for name, sent in {'one line': frozen, 'legacy lines': prompt + '\nAttempt nonce: ' + nonce}.items():
+            with self.subTest(name):
+                home = directory / name.replace(' ', '-')
+                session = str(uuid.uuid4())
+                rollout = home / 'sessions' / ('rollout-2026-01-01T00-00-00-' + session + '.jsonl')
+                rollout.parent.mkdir(parents=True)
+                now = datetime.now(timezone.utc)
+                turn = {'type': 'event_msg', 'timestamp': (now + timedelta(seconds=1)).isoformat(), 'payload': {
+                    'type': 'item_completed', 'item': {'type': 'UserMessage', 'content': [
+                        {'type': 'input_text', 'text': sent}]}}}
+                rollout.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': session, 'cwd': '/work'}})
+                                   + '\n' + json.dumps(turn) + '\n')
+                try:
+                    bound = quota.codex_session_identity(home, '/work', sent, nonce,
+                        (now - timedelta(seconds=5)).isoformat(), (now + timedelta(seconds=5)).isoformat())
+                    resumed = quota.codex_resume_identity(bound, '/work', sent, sent, nonce, now.isoformat())
+                except ValueError as error:
+                    self.fail('a rollout that carries its nonce was refused: ' + str(error))
+                self.assertEqual([bound['session'], resumed['session']], [session, session])
 
     def test_attribution_finds_detached_cmdline_and_ppid_descendants(self):
         import placement
@@ -622,7 +667,7 @@ class PlacementTest(unittest.TestCase):
             args = argv[3:] if argv and argv[0] == 'herdr' else []
             if args[:2] == ['pane', 'run']:
                 world.calls.append(copy.deepcopy(argv))
-                return {'result': {}}
+                return quiet_pane_run(kwargs)
             if args[:2] == ['pane', 'read']:
                 world.calls.append(copy.deepcopy(argv))
                 return '$ '
@@ -677,7 +722,7 @@ class PlacementTest(unittest.TestCase):
             if args[:2] == ['pane', 'run']:
                 world.calls.append(copy.deepcopy(argv))
                 self.assertTrue(args[-1].startswith('unset '))
-                return {'result': {}}
+                return quiet_pane_run(kwargs)
             if args[:2] == ['pane', 'read']:
                 world.calls.append(copy.deepcopy(argv))
                 if worker['inject_hold']:
@@ -3436,7 +3481,7 @@ class PlacementTest(unittest.TestCase):
             args = argv[3:] if argv and argv[0] == 'herdr' else []
             if args[:2] == ['pane', 'run']:
                 world.calls.append(copy.deepcopy(argv))
-                return {'result': {}}
+                return quiet_pane_run(kwargs)
             if args[:2] == ['pane', 'read']:
                 world.calls.append(copy.deepcopy(argv))
                 if state['on_pane_read']:
@@ -3485,6 +3530,13 @@ class PlacementTest(unittest.TestCase):
         except (ValueError, KeyError, OSError) as error:
             self.fail('valid agy native start was refused: ' + str(error))
         return world, task, launch, state
+
+    def test_herdr1_start_worker_accepts_empty_pane_run_stdout(self):
+        world, task, _, state = self.agy_started()
+        typed = [call for call in world.calls if call[:1] == ['herdr'] and call[3:5] == ['pane', 'run']]
+        self.assertEqual(len(typed), 1)
+        self.assertEqual(state['starts'], 1)
+        self.assertIs(tasks.read_task(self.root, task)['attempts'][-1]['native_started'], True)
 
     def open(self, task, route='herdr1', command='worker-open', extra=(),session='fixture',prompt='fixture prompt'):
         argv = [command, task, '--owner', self.owner,
