@@ -5534,7 +5534,8 @@ def start_worker(root, task, args, save_task):
     if names:
         command = shlex.join(['unset', *names])
         backend.before_mutation()
-        backend.call('pane', 'run', member['native_pane'], command)
+        # herdr prints nothing when `pane run` succeeds, so there is no JSON to parse.
+        backend.call('pane', 'run', member['native_pane'], command, raw=True)
         deadline = time.monotonic() + 60
         while True:
             visible = backend.call('pane', 'read', member['native_pane'], '--source', 'recent-unwrapped',
