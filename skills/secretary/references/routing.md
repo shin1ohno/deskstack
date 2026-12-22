@@ -27,7 +27,7 @@
 
 ## スキル
 
-`skills` に入ったものだけを worker に渡します。全部は渡しません（原則2）。会議の準備（`--tag meeting_prep`）は `meeting-prep`、`p1-decider`、`p3-numbers`、`p4-reversibility` の4つです。v1 で中身があるのは `meeting-prep` だけで、ほかは観点の名前として渡します。
+`skills` に入ったものだけを worker に渡します。全部は渡しません（原則2）。どの依頼にどのタグを付けるかは `../SKILL.md` の「頼みごとの手順」3 の表で決めます。会議の準備（`--tag meeting_prep`）は `meeting-prep`、`p1-decider`、`p3-numbers`、`p4-reversibility` の4つです。`p2-guardrails` と `b1-goal-ops` は暫定です。
 
 ## 例
 
