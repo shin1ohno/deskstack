@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "note": "Input of `deskstack setup settings`. Tool classes decide permissions: read, self_only and handoff are allowed; draft_only, self_only_if_no_attendees and gated ask; hard_deny is denied. The autoMode rules cover the owner's real connectors. deskstack prints the settings; the owner applies them (G4).",
+  "note": "Input of `deskstack setup settings`. Tool classes decide permissions: read, self_only and handoff are allowed; draft_only, self_only_if_no_attendees and gated ask; hard_deny is denied. The autoMode rules cover the owner's real connectors. deskstack prints the settings; the owner applies them (G4). connectors lists the tools of the real connectors for unattended `claude -p` runs: read is allowed, write is denied, and a tool in neither list is denied. It does not change the printed settings.",
   "permission_by_class": {
     "read": "allow",
     "self_only": "allow",
@@ -34,6 +34,78 @@
       "page_share": "draft_only",
       "schedule_register": "gated",
       "cos_start_controller": "handoff"
+    }
+  },
+  "connectors": {
+    "claude_ai_Gmail": {
+      "read": [
+        "get_draft", "get_message", "get_thread", "list_drafts", "list_labels", "search_threads"
+      ],
+      "write": [
+        "apply_sensitive_message_label", "apply_sensitive_thread_label", "create_draft", "create_label",
+        "delete_draft", "delete_label", "download_gmail_attachment", "forward", "label_message", "label_thread",
+        "mark_message_spam", "mark_thread_spam", "reply", "send_message", "trash_message", "trash_thread",
+        "unlabel_message", "unlabel_thread", "unmark_message_spam", "unmark_thread_spam", "untrash_message",
+        "untrash_thread", "update_draft", "update_label", "update_message_labels"
+      ]
+    },
+    "claude_ai_Google_Calendar": {
+      "read": [
+        "get_event", "list_calendars", "list_events", "search_events", "suggest_time"
+      ],
+      "write": [
+        "create_event", "delete_event", "respond_to_event", "update_event"
+      ]
+    },
+    "claude_ai_Slack": {
+      "read": [
+        "slack_read_canvas", "slack_read_channel", "slack_read_thread", "slack_read_user_profile",
+        "slack_search_public", "slack_search_public_and_private"
+      ],
+      "write": [
+        "authenticate", "complete_authentication", "slack_create_canvas", "slack_schedule_message",
+        "slack_send_message", "slack_send_message_draft", "slack_update_canvas"
+      ]
+    },
+    "claude_ai_Linear": {
+      "read": [
+        "AggregateProjects", "CheckTriageResponsibility", "DescribeEntityTypes", "ExtractImages",
+        "GetCurrentUser", "GetProjectUpdateDraft", "GetPullRequestCheckLogs", "GetPullRequestDiff",
+        "GetPullRequestFile", "GetRiskAssessment", "ListAutomationRepositories", "ListAutomations",
+        "ListCycles", "ListDocumentTemplates", "ListDocuments", "ListEligibleTeamsForSkillSharing",
+        "ListInboxNotifications", "ListInitiativeLabels", "ListIssueLabels", "ListIssueTemplates",
+        "ListIssueViews", "ListIssues", "ListProjectLabels", "ListProjectTemplates", "ListProjectUpdates",
+        "ListProjectViews", "ListProjects", "ListPullRequests", "ListReviewCriteria", "ListTeamMembers",
+        "ListTeamResources", "ListTeams", "ListUserSkills", "ListUsers", "ListWorkspaceResources",
+        "QueryIssueActivity", "QueryProjectActivity", "ReadFile", "ReadSkillGuide", "RetrieveEntities",
+        "SearchDocumentation", "SearchEntities", "SuggestDocumentProperties", "SuggestIconProperties",
+        "SuggestIssueProperties", "SuggestProjectProperties", "ViewImage"
+      ],
+      "write": [
+        "AddTeamMember", "BulkAddTeamMember", "BulkUpdateIssue", "CreateAttachmentFromUpload",
+        "CreateAutomation", "CreateDocument", "CreateDocumentTemplate", "CreateFile", "CreateInitiativeLabel",
+        "CreateIssue", "CreateIssueLabel", "CreateIssueTemplate", "CreateIssueView", "CreateProject",
+        "CreateProjectLabel", "CreateProjectMilestone", "CreateProjectSlackChannel", "CreateProjectTemplate",
+        "CreateProjectUpdate", "CreateProjectView", "CreateTeam", "CreateTeamResource", "CreateUserSkill",
+        "CreateWorkspaceResource", "DeleteAttachment", "DeleteAutomation", "DeleteComment", "DeleteDocument",
+        "DeleteDocumentTemplate", "DeleteInitiativeLabel", "DeleteIssue", "DeleteIssueLabel", "DeleteIssueView",
+        "DeleteProject", "DeleteProjectLabel", "DeleteProjectMilestone", "DeleteProjectUpdate",
+        "DeleteProjectUpdateDraft", "DeleteProjectView", "DeletePullRequestComment", "DeleteReviewCriterion",
+        "DeleteTeamResource", "DeleteUserSkill", "DeleteWorkspaceResource", "EditAutomation", "EditComment",
+        "EditPullRequestComment", "EnablePullRequestAutoMerge", "MergeInitiativeLabels", "MergeIssueLabels",
+        "MergeProjectLabels", "MergePullRequest", "PinDocument", "PostComment", "PrepareFileUpload",
+        "RemoveTeamMember", "RerunPullRequestReview", "ResolveComment", "RestoreDocument",
+        "RestoreInitiativeLabel", "RestoreIssue", "RestoreIssueLabel", "RestoreProject", "RestoreProjectLabel",
+        "RetireInitiativeLabel", "RetireIssueLabel", "RetireProjectLabel", "RetryPullRequestCheck",
+        "RunAutomation", "SaveReviewCriterion", "SetReminder", "ShareDocument", "SubmitPullRequestReview",
+        "SubmitToolFeedback", "UpdateAutomation", "UpdateCycle", "UpdateDocument", "UpdateDocumentTemplate",
+        "UpdateInboxNotification", "UpdateInitiativeLabel", "UpdateIssue", "UpdateIssueLabel",
+        "UpdateIssueTemplate", "UpdateIssueView", "UpdateProject", "UpdateProjectLabel",
+        "UpdateProjectMilestone", "UpdateProjectTemplate", "UpdateProjectUpdate", "UpdateProjectView",
+        "UpdatePullRequest", "UpdatePullRequestReviewFinding", "UpdateRiskAssessment", "UpdateTeam",
+        "UpdateTeamMemberRole", "UpdateTeamResource", "UpdateUserSkill", "UpdateWorkspaceResource",
+        "UpsertProjectUpdateDraft"
+      ]
     }
   },
   "auto_mode": {
