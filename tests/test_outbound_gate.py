@@ -10,7 +10,10 @@ from pathlib import Path
 from unittest import mock
 
 from tests import REPO_ROOT
-from deskstack import contracts, outbound, store
+from deskstack import contracts, ids, ledger, outbound, store
+
+import ledger_import  # the unified ledger's kernel (skills/chief-of-staff/scripts), on sys.path via ledger
+import ledger_store
 
 SOURCE = {"kind": "conversation", "ref": "2027-01-12T10:00:00+09:00"}
 
@@ -77,6 +80,66 @@ class ProposeTest(unittest.TestCase):
 
     def test_unknown_action_fails_closed(self):
         self.assertEqual(outbound.classify("wire_transfer", {}), "hard_deny")
+
+
+class DecisionInTheUnifiedLedgerTest(unittest.TestCase):
+    """mark() closes the draft_pending item in the store that holds it.
+
+    A host moves its items into the unified ledger with ledger_import --from secretary and then names the root in
+    config.json ledger.root (contracts/board.md, "Item records"). The secretary's fold takes an item from the
+    unified ledger when that ledger holds it, so a close that reaches only ledger.jsonl leaves the item open.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {
+            "DESKSTACK_HOME": str(self.home), "DESKSTACK_NOW": "2027-01-12T10:00:00+09:00", "DESKSTACK_SEED": "1",
+            "COS_LEDGER_CONFIG": str(self.home / "no-client-config.json")})
+        env.start()
+        self.addCleanup(env.stop)
+        ids.reset()
+        self.addCleanup(ids.reset)
+
+    def propose(self, subject):
+        draft = outbound.propose("mail_reply", {"description": "Sample Co. buyer"}, {"subject": subject},
+                                 "the owner asked for a reply", SOURCE)
+        [item_id] = [item_id for item_id, item in ledger.fold().items() if f"draft:{draft['id']}" in item["links"]]
+        return draft["id"], item_id
+
+    def move_to_the_unified_ledger(self):
+        root = self.home / "unified"
+        root.mkdir(mode=0o700)
+        ledger_import.import_secretary(store.path("ledger"), ledger_import.open_item_target(f"files:{root}"))
+        (self.home / "config.json").write_text(json.dumps({"ledger": {"root": str(root)}}), encoding="utf-8")
+        return root
+
+    def open_items(self):
+        return [item["item_id"] for item in ledger.list_items()]
+
+    def test_an_imported_draft_item_closes_when_the_owner_decides(self):
+        decisions = {"approved": "decided", "discarded": "released"}
+        proposed = {status: self.propose(f"Sample Co. schedule ({status})") for status in decisions}
+        self.move_to_the_unified_ledger()
+        self.assertEqual(sorted(self.open_items()), sorted(item_id for _draft, item_id in proposed.values()))
+        for status, reason in decisions.items():
+            with self.subTest(status=status):
+                draft_id, item_id = proposed[status]
+                outbound.mark(draft_id, status)
+                item = ledger.fold()[item_id]
+                self.assertEqual((item["closed"], item["state"], item.get("close_reason")), (True, "done", reason))
+                self.assertNotIn(item_id, self.open_items())
+
+    def test_a_draft_proposed_after_the_move_opens_and_closes_in_the_unified_ledger(self):
+        self.propose("Sample Co. schedule")   # the import reads ledger.jsonl, so the move needs one item first
+        root = self.move_to_the_unified_ledger()
+        draft_id, item_id = self.propose("Sample Co. invoice")
+        self.assertIsNotNone(ledger_store.open_items(root).item(item_id))
+        self.assertNotIn(item_id, {row["item_id"] for row in store.read_all("ledger")})
+        outbound.mark(draft_id, "approved")
+        self.assertTrue(ledger_store.open_items(root).item(item_id)["closed"])
+        self.assertNotIn(item_id, self.open_items())
 
 
 class HardDenyTest(unittest.TestCase):  # GT06

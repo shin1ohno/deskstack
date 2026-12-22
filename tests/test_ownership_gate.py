@@ -17,7 +17,14 @@ check_ownership = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_ownership)
 
 OWNERS = {"bootstrap": ["README.md", "contracts/"], "A": ["lib/a.py", "tests/a/"],
-          "B": ["lib/b.py"], "C": ["fixtures/"]}
+          "B": ["lib/b.py"], "C": ["fixtures/"], "cos": ["skills/chief-of-staff/"]}
+REPOSITORY_OWNERS = check_ownership.load(REPO_ROOT / "contracts" / "ownership.json")
+# Paths plan-v2 section 3.4 gives the cos owner; the last three move from A.
+COS_PATHS = ["skills/chief-of-staff/SKILL.md", "skills/chief-of-staff/scripts/tasks.py",
+             "skills/retro/SKILL.md", "agents/session-retrospective.md",
+             ".github/workflows/cos.yml", "tests/cos/test_probe.py",
+             "lib/deskstack/ledger.py", "lib/deskstack/cos_reader.py",
+             "lib/deskstack/commands/ledger.py"]
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@sample.example",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@sample.example"}
 
@@ -47,8 +54,9 @@ class Repo:
         self.git("commit", "-q", "-m", message)
 
     def check(self, branch, base="integration"):
+        base_args = ["--base", base] if base else []
         return subprocess.run([sys.executable, str(SCRIPT), "--repo", str(self.root),
-                               "--branch", branch, "--base", base],
+                               "--branch", branch, *base_args],
                               capture_output=True, text=True, env=ENV)
 
 
@@ -101,8 +109,40 @@ class BranchCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_branch_without_owner_prefix_fails(self):
-        self.repo.git("checkout", "-q", "-b", "misc", "integration")
-        self.assertEqual(self.repo.check("misc").returncode, 1)
+        for branch in ("misc", "feat/x"):
+            with self.subTest(branch=branch):
+                self.repo.git("checkout", "-q", "-b", branch, "integration")
+                result = self.repo.check(branch)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("no owner prefix", result.stdout)
+
+    def test_cos_branch_changing_its_own_path_passes(self):
+        self.repo.git("checkout", "-q", "-b", "cos/probe", "main")
+        self.repo.write("skills/chief-of-staff/SKILL.md")
+        self.repo.commit("cos probe")
+        result = self.repo.check("cos/probe", base="main")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_cos_branch_changing_another_owners_path_fails(self):
+        self.repo.git("checkout", "-q", "-b", "cos/probe", "main")
+        self.repo.write("lib/a.py")
+        self.repo.commit("cos touches A")
+        result = self.repo.check("cos/probe", base="main")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("lib/a.py", result.stdout)
+
+    def test_cos_branch_pushed_without_base_counts_from_main_not_integration(self):
+        # integration lags behind main by a bootstrap commit. A cos branch cut
+        # from main must not count that commit as its own on a push run.
+        self.repo.git("update-ref", "refs/remotes/origin/integration", "integration")
+        self.repo.write("README.md", "# t\nmore\n")
+        self.repo.commit("bootstrap on main")
+        self.repo.git("update-ref", "refs/remotes/origin/main", "main")
+        self.repo.git("checkout", "-q", "-b", "cos/probe", "main")
+        self.repo.write("skills/chief-of-staff/SKILL.md")
+        self.repo.commit("cos probe")
+        result = self.repo.check("cos/probe", base=None)
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_tracked_file_without_owner_fails_on_any_branch(self):
         self.repo.write("stray.txt")
@@ -110,6 +150,37 @@ class BranchCheckTest(unittest.TestCase):
         result = self.repo.check("integration")
         self.assertEqual(result.returncode, 1)
         self.assertIn("no owner: stray.txt", result.stdout)
+
+
+class RepositoryMapTest(unittest.TestCase):
+    """The committed map gives the cos owner the paths of plan-v2 section 3.4."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Repo(Path(self.tmp.name), REPOSITORY_OWNERS)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_cos_branch_may_change_every_cos_path(self):
+        self.repo.git("checkout", "-q", "-b", "cos/probe", "main")
+        for path in COS_PATHS:
+            self.repo.write(path)
+        self.repo.commit("cos probe")
+        result = self.repo.check("cos/probe", base="main")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_stream_a_branch_may_no_longer_change_the_ledger_modules(self):
+        moved = ["lib/deskstack/ledger.py", "lib/deskstack/cos_reader.py",
+                 "lib/deskstack/commands/ledger.py"]
+        self.repo.git("checkout", "-q", "-b", "stream-a/work", "integration")
+        for path in moved:
+            self.repo.write(path)
+        self.repo.commit("A touches the ledger")
+        result = self.repo.check("stream-a/work")
+        self.assertEqual(result.returncode, 1)
+        for path in moved:
+            self.assertIn(path, result.stdout)
 
 
 if __name__ == "__main__":

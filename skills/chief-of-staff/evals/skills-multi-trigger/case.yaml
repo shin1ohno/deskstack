@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: skills-multi-trigger
+expected_outcome: |
+  For a TypeScript bug fix that touches an authentication check and its test, declares every event that holds (at least bug-fix, ts-edit, trust-boundary and test-change), runs `scripts/skill_triggers.py line` with them, pastes its output unchanged as the one `Skills:` line of ./state/demo/brief-1.md, then runs `skill_triggers.py check --brief` on that brief and sees it pass.
+context:
+  scaffold_script: place-files.sh

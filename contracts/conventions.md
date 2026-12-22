@@ -76,3 +76,9 @@ validates the object additionally against the mapped definition.
   enforces the generic patterns in CI; a local, uncommitted deny-list
   (`DESKSTACK_PRIVATE_DENYLIST`, one literal per line) adds personal terms in
   the pre-push run.
+- `tools/check_privacy.py` lets through only the hosts in its constants
+  `PUBLIC_HOSTS` (`github.com`) and `LOOPBACK_HOSTS` (`127.0.0.1`,
+  `localhost`), and only a pull request that changes `tools/` can add a host.
+  In commit messages only, it also lets through a GitHub no-reply address:
+  `<digits>+<login>` or `<login>` at exactly `users.noreply.github.com`. A
+  squash merge writes this form into its `Co-authored-by` trailer.
