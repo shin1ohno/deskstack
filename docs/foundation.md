@@ -156,8 +156,11 @@ then the producer vendor's other models.
 `lib/deskstack/skills_index.py`, index `config/skill-index.json`.
 `select(work_type, tags)` returns the skills whose `use_for` names `type:<work
 type>` or `tag:<tag>`. The tag `meeting_prep` selects `meeting-prep`,
-`p1-decider`, `p3-numbers` and `p4-reversibility`. Only `meeting-prep` has
-content in v1. The others have `available: false`.
+`p1-decider`, `p3-numbers` and `p4-reversibility`. All ten skills have
+content. The table in `skills/secretary/SKILL.md` says which tag a request
+gets: `post_meeting`, `request_letter`, `decision_notice`, `decider`,
+`decision`, `guardrail`, `goal` or `numbers`. The work type `structure` needs
+no tag. `provisional: true` marks a skill that is still on trial.
 
 ### Worker brief
 
