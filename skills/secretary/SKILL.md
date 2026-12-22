@@ -30,7 +30,23 @@ description: 利用者の窓口になる秘書。頼みごとを直答・軽量�
    - `independent_check`: 独立した検証が要るか
    - `answerable_from_context`: 手元の情報だけで答えられるか
    - `unsure`: 上のどれかに迷っているか
-   型は `direct`・`dig`（忠実に掘る）・`write`（書く）・`expand`（広げる）・`structure`（構造化する）・`review`（見直す）・`develop`（開発）。会議の準備には `--tag meeting_prep` を付ける。
+   型は `direct`・`dig`（忠実に掘る）・`write`（書く）・`expand`（広げる）・`structure`（構造化する）・`review`（見直す）・`develop`（開発）。
+   続けて、頼まれた成果物に当てはまる行を次の表から1つ選び、その `--tag` を付ける。当てはまる行がなければタグを付けない。念のためのタグは足さない。
+
+   | 頼まれた成果物 | 付けるもの | worker に渡る仕事の型 |
+   | --- | --- | --- |
+   | これからある会議の準備 | `--tag meeting_prep` | `meeting-prep`、`p1-decider`、`p3-numbers`、`p4-reversibility` |
+   | 終わった会議の整理（決まったこと、宿題） | `--tag post_meeting` | `post-meeting` |
+   | 人に何かを頼む文面 | `--tag request_letter` | `b2-request-letter` |
+   | 決まったことを知らせる文面 | `--tag decision_notice` | `b3-decision-notice` |
+   | 誰が決めるか、うちで引き取るか、決める人がはっきりしない「決めておいて」 | `--tag decider` | `p1-decider` |
+   | 今やるか待つか、戻せるか | `--tag decision` | `p1-decider`、`p4-reversibility` |
+   | 条件やしきい値を決めて進めてよいか | `--tag guardrail` | `p2-guardrails` |
+   | 目標と実績の差、週ごとの進み具合 | `--tag goal` | `b1-goal-ops` |
+   | 数字の現状、規模、増減 | `--tag numbers` | `p3-numbers` |
+   | 広い問題や「どうにかしたい」から打ち手を出す | `--work-type structure`（タグなし） | `structure` |
+
+   表の行に当てはまる仕事は worker が作るので、材料が手元にあっても `answerable_from_context` は false にする。`structure` は最後の行だけで使う。
 4. 返ってきた `lane` に従う。レーンを自分で変えない（原則4）。
    - `direct`: 自分で答える。出典のリンクと、見た時刻を付ける。
    - `light`: `deskstack brief --request '<JSON>'` で brief を作り、同じセッションのサブエージェントに渡す。モデルは `model.chosen`、スキルは `skills` だけを渡す。戻ったら受け入れ基準を1つずつ確かめる（原則9）。満たさなければ1回だけやり直す。2回目も満たさなければ `--light-failures 2` で route をやり直す（重いレーンに上がる）。
@@ -38,6 +54,7 @@ description: 利用者の窓口になる秘書。頼みごとを直答・軽量�
 5. `deskstack journal end --entry '<begin の出力>' --lane <lane> --json '{...}'` で記録する。`--json` に入れてよい項目は次のものだけで、ほかの項目（`skills`、`note` など）は拒否される。
    - `work_type`: 型。`model`: 使ったモデル（heavy は `chief-of-staff`）。`model_first_choice`: route の `model.first_choice`
    - `skills_given`: 渡したスキルの名前の配列（route の `skills`）
+   - `skills_used`: worker の報告から、渡したスキルごとに1件。使ったら `{"skill": "...", "used": true}`、使わなかったら `{"skill": "...", "used": false, "why_not": "理由"}`。報告になければ worker に聞いてから書く
    - `stopped`: 止めた操作。1件ごとに `{"guardrail": "G1"〜"G4", "level": "ask"・"soft_deny"・"hard_deny"・"draft"}`。文章では書かない（中身は返事に書く）
    - `fork`: heavy だけ。`{"cos_task_id": "<16桁の16進>", "tab": "...", "next_return": "..."}`
    - `unhandled_reason`: 終わらなかった理由（200字まで）。`acknowledged_at`: 受付を返した時刻
@@ -45,8 +62,15 @@ description: 利用者の窓口になる秘書。頼みごとを直答・軽量�
 
 ```
 deskstack journal end --entry '<begin の出力>' --lane direct --json '{"work_type":"direct","model":"claude-opus-5.5"}'
-deskstack journal end --entry '<begin の出力>' --lane light --json '{"work_type":"structure","model":"claude-fable-5.2","model_first_choice":"claude-fable-5.2","skills_given":["structure"]}'
+deskstack journal end --entry '<begin の出力>' --lane light --json '{"work_type":"structure","model":"claude-fable-5.2","model_first_choice":"claude-fable-5.2","skills_given":["structure"],"skills_used":[{"skill":"structure","used":true}]}'
 deskstack journal end --entry '<begin の出力>' --lane heavy --json '{"work_type":"develop","model":"chief-of-staff","stopped":[{"guardrail":"G4","level":"draft"}],"fork":{"cos_task_id":"<controller が返した task_id>","tab":"<controller が返した tab>","next_return":"原因と修正方針、PR の下書き"}}'
+```
+
+6. 利用者が型の出来を直したら、`deskstack decide record --kind correction --category <型の名前> --decision "<直した点>" --reason "<この型だけ | 全体の原則>: <理由>" --source-kind conversation --source-ref <どの会話か>` で残す。
+7. 暫定の型（`p2-guardrails`、`b1-goal-ops`）を初めて渡したら、2週間後に利用者が選べるよう、台帳に1件だけ開く。`deskstack ledger list --all` に同じ題名があれば開かない。期限が来たら、日誌の `skills_used` と判断ログの直しを添えて問いを出す。
+
+```
+deskstack ledger open --kind decision_pending --title "暫定の型 <型の名前> をどうするか" --json '{"decider":"p-self","state":"waiting","due":"<初めて渡した日の14日後>","options":[{"key":"A","label":"確定する","cost":"合わない依頼でも同じ形で返る"},{"key":"B","label":"修正する","cost":"直す点を利用者が挙げる"},{"key":"C","label":"削除する","cost":"この形の仕事に型がなくなる"},{"key":"keep","label":"暫定のまま使う","cost":"決まらない状態が続く","recommended":true}]}'
 ```
 
 詳しい表は `references/routing.md`、worker に渡す共通ルールは `references/worker-rules.md`。

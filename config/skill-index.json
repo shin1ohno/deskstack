@@ -1,16 +1,16 @@
 {
   "v": 1,
-  "note": "Skills a worker can be given. select(work_type, tags) returns the skills whose use_for names the work type or one of the tags (principle 2: give what the job needs, not every skill). available: false means the skill is named in the design but has no content yet.",
+  "note": "Skills a worker can be given. select(work_type, tags) returns the skills whose use_for names the work type or one of the tags (principle 2: give what the job needs, not every skill). available: false means the skill is named in the design but has no content yet. tokens: size of the skill's SKILL.md, measured as the input tokens it adds to a claude-opus-5-6 session and rounded up to 50 (tests/a/test_worktype_skills.py catches drift). Files that the skill links to are not counted. provisional: true means the user chooses two weeks after the first use to confirm, change or delete the skill (skills/secretary/SKILL.md).",
   "skills": [
-    {"name": "meeting-prep", "when": "会議の事前準備（決めること、足りない数字、可逆性、読むもの）", "not_when": "会議の後処理、議事録づくり", "use_for": ["tag:meeting_prep"], "loops": ["L1"], "tokens": 1800, "available": true},
-    {"name": "p1-decider", "when": "決定者とリスクを負う人を先に決める", "not_when": "決定者が明らかな事務連絡", "use_for": ["tag:meeting_prep", "tag:decision"], "loops": ["L1"], "tokens": 900, "available": false},
-    {"name": "p3-numbers", "when": "定義と数字で押さえる", "not_when": "数字の出てこない調整", "use_for": ["tag:meeting_prep", "tag:numbers"], "loops": ["L1"], "tokens": 900, "available": false},
-    {"name": "p4-reversibility", "when": "可逆性と影響の差で決め方を変える", "not_when": "戻せる小さな作業", "use_for": ["tag:meeting_prep", "tag:decision"], "loops": ["L1"], "tokens": 900, "available": false},
-    {"name": "p2-guardrails", "when": "ガードレールを固定して条件付きで進める（暫定）", "not_when": "単発の調べ物", "use_for": ["tag:goal"], "loops": [], "tokens": 900, "available": false},
-    {"name": "b1-goal-ops", "when": "目標運営（暫定）", "not_when": "単発の依頼", "use_for": ["tag:goal"], "loops": [], "tokens": 1500, "available": false},
-    {"name": "b2-request-letter", "when": "依頼文の下書き", "not_when": "会議の準備、告知", "use_for": ["tag:request_letter"], "loops": [], "tokens": 1200, "available": false},
-    {"name": "b3-decision-notice", "when": "決定の告知の下書き", "not_when": "会議の準備、依頼文", "use_for": ["tag:decision_notice"], "loops": [], "tokens": 1200, "available": false},
-    {"name": "post-meeting", "when": "会議後の整理", "not_when": "会議の事前準備", "use_for": ["tag:post_meeting"], "loops": ["L5"], "tokens": 1500, "available": false},
-    {"name": "structure", "when": "構造化する（7手順と確認項目）", "not_when": "事実を集めるだけの調べ物", "use_for": ["type:structure"], "loops": [], "tokens": 2500, "available": false}
+    {"name": "meeting-prep", "when": "会議の事前準備（決めること、足りない数字、可逆性、読むもの）", "not_when": "会議の後処理、議事録づくり", "use_for": ["tag:meeting_prep"], "loops": ["L1"], "tokens": 900, "available": true},
+    {"name": "p1-decider", "when": "決定者とリスクを負う人を先に決める", "not_when": "決定者が明らかな事務連絡", "use_for": ["tag:meeting_prep", "tag:decision", "tag:decider"], "loops": ["L1"], "tokens": 1200, "available": true},
+    {"name": "p3-numbers", "when": "定義と数字で押さえる", "not_when": "数字の出てこない調整", "use_for": ["tag:meeting_prep", "tag:numbers"], "loops": ["L1"], "tokens": 1100, "available": true},
+    {"name": "p4-reversibility", "when": "可逆性と影響の差で決め方を変える", "not_when": "戻せる小さな作業", "use_for": ["tag:meeting_prep", "tag:decision"], "loops": ["L1"], "tokens": 1200, "available": true},
+    {"name": "p2-guardrails", "when": "ガードレールを固定して条件付きで進める（暫定）", "not_when": "単発の調べ物", "use_for": ["tag:guardrail"], "loops": [], "tokens": 1100, "available": true, "provisional": true},
+    {"name": "b1-goal-ops", "when": "目標運営（暫定）", "not_when": "単発の依頼", "use_for": ["tag:goal"], "loops": [], "tokens": 1250, "available": true, "provisional": true},
+    {"name": "b2-request-letter", "when": "依頼文の下書き", "not_when": "会議の準備、告知", "use_for": ["tag:request_letter"], "loops": [], "tokens": 1000, "available": true},
+    {"name": "b3-decision-notice", "when": "決定の告知の下書き", "not_when": "会議の準備、依頼文", "use_for": ["tag:decision_notice"], "loops": [], "tokens": 1050, "available": true},
+    {"name": "post-meeting", "when": "会議後の整理", "not_when": "会議の事前準備", "use_for": ["tag:post_meeting"], "loops": ["L5"], "tokens": 1350, "available": true},
+    {"name": "structure", "when": "構造化する（7手順と確認項目）", "not_when": "事実を集めるだけの調べ物", "use_for": ["type:structure"], "loops": [], "tokens": 1550, "available": true}
   ]
 }
