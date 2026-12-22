@@ -1733,13 +1733,30 @@ def _time_ns(value):
     return (delta.days * 86400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1000
 
 
+def codex_nonce_marker(nonce):
+    return 'Attempt nonce: ' + nonce
+
+
+def codex_nonce_suffix(nonce):
+    """What a managed one-line Codex prompt ends with."""
+    return ' | ' + codex_nonce_marker(nonce)
+
+
+def codex_prompt_carries_nonce(prompt, nonce):
+    """Accept the one-line suffix, and the marker on a line of its own as rollouts before it have."""
+    lines = prompt.split('\n')
+    if len(lines) == 1 and prompt.endswith(codex_nonce_suffix(nonce)):
+        return True
+    return codex_nonce_marker(nonce) in lines
+
+
 def codex_session_identity(codex_home, cwd, first_prompt, nonce, started_at, deadline):
     """Find one cooperatively unique new rollout in the prepared Codex home."""
     home = Path(codex_home)
     if (not home.is_absolute() or os.path.normpath(str(home)) != str(home)
             or not isinstance(cwd, str) or not os.path.isabs(cwd) or os.path.normpath(cwd) != cwd
             or not isinstance(nonce, str) or not re.fullmatch(r'[a-f0-9]{16}', nonce)
-            or not isinstance(first_prompt, str) or ('Attempt nonce: ' + nonce) not in first_prompt.split('\n')):
+            or not isinstance(first_prompt, str) or not codex_prompt_carries_nonce(first_prompt, nonce)):
         raise ValueError('invalid Codex session scope or nonce')
     lower, upper = _time_ns(started_at), _time_ns(deadline)
     if lower >= upper:
@@ -1813,7 +1830,7 @@ def codex_resume_identity(previous, cwd, original_prompt, turn_prompt, nonce, st
     """Require the bound rollout's original prompt and a new resumed user turn."""
     if (not isinstance(previous, dict) or not isinstance(turn_prompt, str)
             or not isinstance(nonce, str) or not re.fullmatch(r'[a-f0-9]{16}', nonce)
-            or ('Attempt nonce: ' + nonce) not in turn_prompt.split('\n')):
+            or not codex_prompt_carries_nonce(turn_prompt, nonce)):
         raise ValueError('Codex resume lacks its bound source or nonce')
     start = agy.timestamp(started_at)
     path = Path(previous.get('path') or '')

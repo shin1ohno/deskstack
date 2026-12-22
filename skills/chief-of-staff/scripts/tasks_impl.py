@@ -3203,20 +3203,22 @@ def freeze_launch_request(task, attempt, prompt):
 
 
 def managed_codex_prompt(root, task, attempt, prompt):
-    """Bind the exact task brief and attempt nonce into the first native turn."""
+    """Bind the exact task brief and attempt nonce into the first native turn.
+
+    The result is one line: herdr refuses an agent argument that holds a control character.
+    """
     if not isinstance(prompt, str) or not re.fullmatch(r'[a-f0-9]{16}', str(attempt.get('nonce') or '')):
         raise ValueError('Codex launch requires its attempt nonce')
     brief = task_path(root, task['id']).parent / ('brief-%s.md' % attempt['number'])
     if str(brief) not in prompt:
         raise ValueError('Codex launch prompt must identify this attempt brief')
     agy.read_regular(brief, limit=1024 * 1024)
-    marker = 'Attempt nonce: ' + attempt['nonce']
-    lines = prompt.split('\n')
-    if marker in lines:
-        if lines.count(marker) != 1:
-            raise ValueError('Codex launch prompt repeats its attempt nonce')
-        return prompt
-    return prompt + '\n' + marker
+    if re.search(r'[\x00-\x1f\x7f-\x9f]', prompt):
+        raise ValueError('Codex launch prompt must be one line without a control character')
+    suffix = quota.codex_nonce_suffix(attempt['nonce'])
+    if quota.codex_nonce_marker(attempt['nonce']) in prompt.removesuffix(suffix):
+        raise ValueError('Codex launch prompt repeats its attempt nonce or does not end with it')
+    return prompt.removesuffix(suffix) + suffix
 
 
 def terminal_floor_options(plan, harness, route, options):
