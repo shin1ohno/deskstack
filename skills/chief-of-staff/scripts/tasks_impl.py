@@ -2318,7 +2318,7 @@ def attach_linear(root, task, child, parent):
         raise ValueError("Linear child must differ from parent")
     if task.get("linear"):
         raise ValueError("Linear identifiers are already attached")
-    for other in ledger_tasks(root):
+    for other in ledger_tasks_naming(root, child, parent):
         link = other.get("linear", {})
         if link.get("child") == child:
             raise ValueError("Linear child already belongs to a task")
@@ -2387,13 +2387,14 @@ def require_agent_fallback(root, task, lineage, plan):
             raise ValueError('agent fallback is forbidden after a terminal start was attempted or is unknown')
 
 
-def lineage_snapshot(root, task):
+def lineage_snapshot(root, task, *, _candidates=None):
     origin = task.get('origin')
     if not origin:
         members = [task]
     else:
         recorded = set(task.get('lineage', {}).get('members', []))
-        members = [item for item in ledger_tasks_naming(root, origin.get('request_key'), *recorded)
+        scanned = ledger_tasks_naming(root, origin.get('request_key'), *recorded) if _candidates is None else _candidates
+        members = [item for item in scanned
                    if ((item.get('origin') or {}).get('request_key') == origin.get('request_key')
                        and (item.get('origin') or {}).get('action_id') == origin.get('action_id'))
                    or item.get('id') in recorded]
@@ -2577,6 +2578,8 @@ def unsaved_member(root, origin, saved):
 def unsaved_reserve(root, task, number):
     """(entry, head) of the line of an `attempt` number that task, the service's record, does not have, else None. A
     second line about the attempt says that it got further."""
+    if any(attempt.get('number') == number for attempt in task.get('attempts', [])):
+        return None
     lines = [(entry, head) for entry, head in unsaved_lines(root, task['origin'])
              if entry['task_id'] == task['id'] and entry.get('attempt') == number]
     if (len(lines) != 1 or lines[0][0]['kind'] != 'reserve'
@@ -2590,11 +2593,16 @@ def lineage_zero_execution(root, task, *, pending_allocation=None, pending_start
     origin = task.get('origin')
     if not isinstance(origin, dict):
         raise ValueError('zero-execution proof requires a frozen request origin')
-    snapshot = lineage_snapshot(root, task)
+    recorded = set(task.get('lineage', {}).get('members', []))
+    predecessor_id = origin.get('predecessor')
+    linear = task.get('linear') or {}
+    extra = [value for value in (predecessor_id, linear.get('child')) if value]
+    scanned = ledger_tasks_naming(root, origin.get('request_key'), *recorded, *extra)
+    snapshot = lineage_snapshot(root, task, _candidates=scanned)
     index = read_lineage_index(root, origin)
     if index['heads'][-1] != snapshot['index_head']:
         raise ValueError('lineage execution index changed during reconciliation')
-    all_tasks = [task if item.get('id') == task['id'] else item for item in ledger_tasks(root)]
+    all_tasks = [task if item.get('id') == task['id'] else item for item in scanned]
     verified = {}
     for member_task in all_tasks:
         if ((member_task.get('origin') or {}).get('request_key') != origin.get('request_key')
@@ -2770,11 +2778,19 @@ def selection_inputs(root, task, document, at, *, allow_reserved=False, pending_
         tool_declarations = {'evidence_class': evidence['evidence_class'], 'declarations': [
             {key: item[key] for key in ('harness', 'tool', 'path', 'declaration_sha256')}
             for item in evidence['declarations']]}
-    snapshot = lineage_snapshot(root, task)
-    if snapshot['spent'] > task['max_attempts'] or (snapshot['spent'] == task['max_attempts'] and not allow_reserved):
-        raise ValueError('attempt budget exhausted over request lineage')
     origin = task.get('origin') or {}
-    members = [task if item.get('id') == task['id'] else item for item in ledger_tasks(root)]
+    recorded = set(task.get('lineage', {}).get('members', []))
+    needles = [origin.get('request_key'), *recorded]
+    if 'agy' in proposal['candidates']:
+        needles.append('controller_screen')
+    scanned = ledger_tasks_naming(root, *needles)
+    snapshot = lineage_snapshot(root, task, _candidates=scanned)
+    spent = snapshot['spent']
+    if not allow_reserved and task.get('origin') and unsaved_reserve(root, task, len(task.get('attempts', [])) + 1):
+        spent -= 1
+    if spent > task['max_attempts'] or (spent == task['max_attempts'] and not allow_reserved):
+        raise ValueError('attempt budget exhausted over request lineage')
+    members = [task if item.get('id') == task['id'] else item for item in scanned]
     for member in members:
         other = member.get('origin') or {}
         if (other.get('request_key'), other.get('action_id')) != (origin.get('request_key'), origin.get('action_id')):
@@ -3130,7 +3146,7 @@ def validate_claude_session_reservation(root, task, plan, reuse, previous):
                 or verifier is None or verifier(root, task, previous, binding) is not True):
             raise ValueError('Claude resume requires its earlier verified native session binding')
         return session
-    for item in ledger_tasks(root):
+    for item in ledger_tasks_naming(root, session):
         for old in item.get('attempts', []):
             if ((old.get('launch_plan') or {}).get('native_session_id') == session
                     or (old.get('native_binding') or {}).get('session') == session
@@ -3793,7 +3809,7 @@ def run(args, root):
         if (facts['root'] != receipt['worktree_path'] or facts['branch'] != receipt.get('branch')
                 or facts['common_dir'] != source['common_dir']):
             raise ValueError('workspace branch, root or source repository differs')
-        for other in ledger_tasks(root):
+        for other in ledger_tasks_naming(root, facts['root']):
             if (other['id'] != task['id']
                     and (other.get('workspace_receipt') or {}).get('facts', {}).get('root') == facts['root']):
                 if other.get('state') not in {'accepted', 'cancelled'}:
@@ -4545,7 +4561,9 @@ def run(args, root):
         if task["state"] not in {"queued", "retry", "needs-user"}:
             raise ValueError("reconcile the existing attempt before reserving another")
         lineage = lineage_snapshot(root, task)
-        if lineage['spent'] >= task["max_attempts"]:
+        reusable_reserve = bool(task.get('origin') and unsaved_reserve(root, task, len(task["attempts"]) + 1))
+        if lineage['spent'] >= task["max_attempts"] and not (
+                reusable_reserve and lineage['spent'] == task["max_attempts"]):
             raise ValueError("attempt budget exhausted over request lineage; explicit user extension required")
         previous = task["attempts"][-1] if task["attempts"] else None
         violating = task.get('violating_workers') or []
@@ -4766,7 +4784,7 @@ def run(args, root):
             socket, _, controller = task["owner"].rpartition("#")
             if args.pane == controller:
                 raise ValueError("fresh worker cannot use the controller pane")
-            for other in ledger_at(root).iter_tasks(encoding="utf-8", ordered=False):
+            for other in ledger_tasks_naming(root, args.pane):
                 owners = {other["owner"]}
                 owners.update(h["handoff"][key] for h in other["history"]
                               if "handoff" in h for key in ("from", "to"))

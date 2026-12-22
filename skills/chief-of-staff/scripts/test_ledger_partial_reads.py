@@ -12,19 +12,26 @@
 The expected lists come from a full parse written here (every_task), not from the code under test.
 """
 
+from datetime import datetime, timezone
+import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
+import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import ledger_client  # noqa: E402
 import ledger_store  # noqa: E402
+import quota  # noqa: E402
 import tasks  # noqa: E402
 from test_ledger_read_limits import Case, task_id  # noqa: E402
 from test_ledger_reads import OWNER, Copy, build_ledger, private_tmp  # noqa: E402
@@ -216,6 +223,235 @@ class LineageTests(FilesCase):
         with Parsed() as parsed:
             self.members(task)
         self.assertEqual({name for name in parsed.ids if int(name, 16) < 100}, {task_id(30)})
+
+
+class DispatchHotPathTests(FilesCase):
+    def seed_unrelated(self, count=20):
+        for number in range(1, count + 1):
+            self.write(number, topic=f"unrelated {number}",
+                       linear={"child": f"ZZZ-{100 + number}", "parent": "ZZZ-99",
+                               "state": "In Progress", "history": []})
+        return {task_id(number) for number in range(1, count + 1)}
+
+    def new_auto_task(self, action, *, workspace_mode="no_repository", extra=()):
+        source = self.root / f"brief-{action}.txt"
+        source.write_text("owner request " + action, encoding="utf-8")
+        receipt = self.root / f"request-{action}.json"
+        receipt.write_text(json.dumps({
+            "schema": "owner-request-v1", "controller_owner": self.owner,
+            "request_key": "req-" + action, "action_id": action,
+            "source_kind": "controller-brief", "source_path": str(source),
+            "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            "source_locator": "whole-file"}), encoding="utf-8")
+        with tasks.locked(self.root):
+            return tasks.run(tasks.parser().parse_args([
+                "new", "--owner", self.owner, "--topic", "hotpath-" + action,
+                "--cwd", str(self.directory), "--scope", "fixture", "--acceptance", "check",
+                "--contract", "envelope-v1", "--quota-policy", "auto-v1",
+                "--owner-request-ref", str(receipt), "--action-id", action,
+                "--workspace-mode", workspace_mode, *extra]), self.root)["task"]
+
+    def make_selection_doc(self, task, allowed=("agy", "claude")):
+        directory = self.root / task["id"]
+        executable = self.root / "fake-native"
+        executable.write_bytes(b"synthetic executable")
+        executable.chmod(0o700)
+        plans = {}
+        cells = {"agy": ("gemini-4-hydrogen-medium", "medium"), "claude": ("haiku", "medium")}
+        for name in allowed:
+            path = directory / f"plan-{name}.json"
+            path.write_text(json.dumps({
+                "harness": name, "model": cells[name][0], "effort": cells[name][1],
+                "profile": "dev", "route": "hc", "native_executable": str(executable),
+                "native_executable_stat": quota.executable_stat(executable)}), encoding="utf-8")
+            plans[name] = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        doc = {"schema": "quota-selection-request-v1", "task_id": task["id"],
+               "owner_epoch": tasks.placement.owner_epoch(task),
+               "origin_receipt_sha256": task["origin"]["receipt_sha256"],
+               "work_type": "Small edits, extraction", "stage": None, "review_author": None,
+               "failed_check": False, "long_work": False, "base_models": None,
+               "profile": "dev", "route": "hc", "allowed_harnesses": list(allowed),
+               "required_tools": [], "plans": plans}
+        return doc, executable
+
+    def make_worktree(self):
+        git_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                   "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@sample.example",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@sample.example"}
+        subprocess.run(["git", "-C", str(self.directory), "commit", "-q", "--allow-empty", "-m", "seed"],
+                       env=git_env, check=True)
+        base = subprocess.run(["git", "-C", str(self.directory), "rev-parse", "HEAD"],
+                              env=git_env, check=True, capture_output=True, text=True).stdout.strip()
+        worktree = self.directory.parent / "wt-hotpath"
+        subprocess.run(["git", "-C", str(self.directory), "worktree", "add", "-q", "-b", "feat/hotpath",
+                        str(worktree)], env=git_env, check=True)
+        return worktree, base
+
+    def write_workspace_receipt(self, task, worktree, base, branch="feat/hotpath"):
+        receipt_path = self.root / task["id"] / "workspace.json"
+        receipt_path.write_text(json.dumps({
+            "schema": "workspace-ownership-v1", "task": task["id"], "owner": task["owner"],
+            "owner_epoch": tasks.placement.owner_epoch(task), "action_id": task["origin"]["action_id"],
+            "source_receipt_sha256": task["origin"]["receipt_sha256"],
+            "worktree_path": str(worktree.resolve()), "branch": branch,
+            "base_commit": base, "authorization": "task_created"}), encoding="utf-8")
+        return receipt_path
+
+    def test_dispatch_hot_paths_skip_unrelated_task_files(self):
+        unrelated = self.seed_unrelated(20)
+
+        with self.subTest("attach_linear"):
+            plain = self.new("--linear-waiver", "fixture")
+            with Parsed() as parsed:
+                tasks.attach_linear(self.root, dict(plain), "ABC-501", "ABC-500")
+            self.assertEqual(set(parsed.ids) & unrelated, set(), "attach_linear parsed unrelated task files")
+            self.write(21, linear={"child": "ABC-502", "parent": "ABC-500", "state": "In Progress", "history": []})
+            with self.assertRaisesRegex(ValueError, "Linear child already belongs"):
+                tasks.attach_linear(self.root, dict(plain), "abc-502", "ABC-500")
+            with self.assertRaisesRegex(ValueError, "parent and child roles must not overlap"):
+                tasks.attach_linear(self.root, dict(plain), "ABC-503", "ABC-502")
+            esc = self.write(21, linear={"child": "PLACEHOLDER", "parent": "ABC-500", "state": "In Progress",
+                                         "history": []})
+            self.write(21, text=json.dumps(esc, indent=2).replace('"PLACEHOLDER"', '"ABC\\u002d502"'))
+            with self.assertRaisesRegex(ValueError, "Linear child already belongs"):
+                tasks.attach_linear(self.root, dict(plain), "ABC-502", "ABC-500")
+            shutil.rmtree(self.root / task_id(21))
+
+        with self.subTest("lineage_zero_execution"):
+            zero_task = self.new_auto_task("zero-1", extra=("--linear-waiver", "fixture"))
+            with Parsed() as parsed:
+                execution = tasks.lineage_zero_execution(self.root, zero_task)
+            self.assertTrue(execution["no_prior_execution"])
+            self.assertEqual(set(parsed.ids) & unrelated, set(), "lineage_zero_execution parsed unrelated task files")
+            tracked_zero = self.new_auto_task("zero-2",
+                                              extra=("--linear-child", "ABC-601", "--linear-parent", "ABC-600"))
+            self.write(22, linear={"child": "ABC-601", "parent": "ABC-600", "state": "In Progress", "history": []},
+                       attempts=[{"number": 1, "kind": "codex"}])
+            with self.assertRaisesRegex(ValueError, "pre-cutover predecessor"):
+                tasks.lineage_zero_execution(self.root, tracked_zero)
+            shutil.rmtree(self.root / task_id(22))
+
+        sel_task = self.new_auto_task("sel-1", extra=("--linear-waiver", "fixture"))
+        with self.subTest("selection_inputs"):
+            doc, executable = self.make_selection_doc(sel_task)
+            at = int(datetime.now(timezone.utc).timestamp())
+            with mock.patch.object(tasks.placement, "verify_claude_plan", return_value=True, create=True), \
+                 mock.patch.object(tasks.agy, "verify_frozen_plan", return_value=None), \
+                 mock.patch.object(tasks.shutil, "which", return_value=str(executable)):
+                with Parsed() as parsed:
+                    selected = tasks.selection_inputs(self.root, sel_task, doc, at)
+                self.assertEqual(selected["decision"]["outcome"]["selected"], "agy")
+                self.assertEqual(set(parsed.ids) & unrelated, set(), "selection_inputs parsed unrelated task files")
+
+                trigger = self.root / task_id(23) / "screen.txt"
+                trigger.parent.mkdir(mode=0o700, exist_ok=True)
+                trigger.write_text("⚠ Your AI credits balance is too low to continue.\n", encoding="utf-8")
+                self.write(23, quota_episode={
+                    "state": "question_delivery_pending", "task": task_id(23), "harness": "agy", "generation": 1,
+                    "host": socket.gethostname(), "trigger_source": "controller_screen",
+                    "trigger_match": "your ai credits balance is too low", "trigger_path": str(trigger),
+                    "trigger_sha256": hashlib.sha256(trigger.read_bytes()).hexdigest(),
+                    "observed_at": datetime.fromtimestamp(at - 60, timezone.utc).isoformat(),
+                    "reset": None, "quota_status": "unknown"})
+                with Parsed() as parsed:
+                    skipped = tasks.selection_inputs(self.root, sel_task, doc, at)
+                self.assertEqual(skipped["decision"]["outcome"]["selected"], "claude")
+                self.assertEqual(skipped["decision"]["outcome"]["skipped"], ["agy"])
+                self.assertEqual(set(parsed.ids) & unrelated, set(), "selection_inputs with agy skip parsed unrelated")
+
+                self.write(24, origin=sel_task["origin"], lineage=sel_task["lineage"],
+                           attempts=[{"number": 1, "native_start": {"state": "intent"}}])
+                with self.assertRaisesRegex(ValueError, "native start delivery remains ambiguous"):
+                    tasks.selection_inputs(self.root, sel_task, doc, at)
+                shutil.rmtree(self.root / task_id(24))
+                shutil.rmtree(self.root / task_id(23))
+
+        with self.subTest("validate_claude_session_reservation"):
+            session_id = str(uuid.uuid4())
+            claude_home = Path(self.tmp.name) / "claude-home"
+            claude_home.mkdir(mode=0o700)
+            plan = {"native_session_id": session_id, "claude_config_home": str(claude_home)}
+            with Parsed() as parsed:
+                self.assertEqual(tasks.validate_claude_session_reservation(self.root, sel_task, plan, False, None),
+                                 session_id)
+            self.assertEqual(set(parsed.ids) & unrelated, set(),
+                             "validate_claude_session_reservation parsed unrelated task files")
+            self.write(25, attempts=[{"number": 1, "observed_session": session_id}])
+            with self.assertRaisesRegex(ValueError, "fresh Claude session UUID was already used"):
+                tasks.validate_claude_session_reservation(self.root, sel_task, plan, False, None)
+            shutil.rmtree(self.root / task_id(25))
+
+        with self.subTest("cmd_workspace"):
+            worktree, base = self.make_worktree()
+            ws_task = self.new_auto_task("ws-1", workspace_mode="repository_write", extra=("--linear-waiver", "fixture"))
+            receipt_path = self.write_workspace_receipt(ws_task, worktree, base)
+            with Parsed() as parsed:
+                self.mutate(ws_task, "workspace", "--receipt", str(receipt_path))
+            self.assertEqual(set(parsed.ids) & unrelated, set(), "cmd_workspace parsed unrelated task files")
+            ws_other = self.new_auto_task("ws-2", workspace_mode="repository_write", extra=("--linear-waiver", "fixture"))
+            other_receipt = self.write_workspace_receipt(ws_other, worktree, base)
+            with self.assertRaisesRegex(ValueError, "workspace is already owned by another active task"):
+                self.mutate(ws_other, "workspace", "--receipt", str(other_receipt))
+            ws_esc = self.new_auto_task("ws-3", workspace_mode="repository_write", extra=("--linear-waiver", "fixture"))
+            worktree2 = self.directory.parent / "wt-hotpath-2"
+            git_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+            subprocess.run(["git", "-C", str(self.directory), "worktree", "add", "-q", "-b", "feat/hotpath-2",
+                            str(worktree2)], env=git_env, check=True)
+            esc_receipt = self.write_workspace_receipt(ws_esc, worktree2, base, branch="feat/hotpath-2")
+            raw_owner = self.write(26, state="running", workspace_receipt={"facts": {"root": "WT_PATH"}})
+            self.write(26, text=json.dumps(raw_owner, indent=2).replace(
+                '"WT_PATH"', '"' + str(worktree2.resolve()).replace("/", "\\/") + '"'))
+            with self.assertRaisesRegex(ValueError, "workspace is already owned by another active task"):
+                self.mutate(ws_esc, "workspace", "--receipt", str(esc_receipt))
+            shutil.rmtree(self.root / task_id(26))
+
+        with self.subTest("cmd_bind_fresh_worker"):
+            fresh = self.new("--linear-waiver", "fixture", "--fresh-worker")
+            self.mutate(fresh, "attempt", "--profile", "dev", "--kind", "codex", "--model", "fixture", "--reason", "test")
+            with Parsed() as parsed:
+                self.mutate(fresh, "bind", "--pane", "w9:p9")
+            self.assertEqual(set(parsed.ids) & unrelated, set(), "cmd_bind(fresh_worker) parsed unrelated task files")
+            self.write(27, attempts=[{"number": 1, "pane": "w8:p8"}])
+            self.write(28, history=[{"rebind": {"from": "w8:p7", "to": "w8:p6"}}])
+            fresh2 = self.new("--linear-waiver", "fixture", "--fresh-worker")
+            self.mutate(fresh2, "attempt", "--profile", "dev", "--kind", "codex", "--model", "fixture", "--reason", "test")
+            for reused in ("w8:p8", "w8:p7"):
+                with self.subTest(reused=reused), self.assertRaisesRegex(ValueError, "previously bound pane"):
+                    self.mutate(fresh2, "bind", "--pane", reused)
+            shutil.rmtree(self.root / task_id(27))
+            shutil.rmtree(self.root / task_id(28))
+
+    def test_dispatch_hot_paths_detect_torn_unrelated_task_files(self):
+        self.seed_unrelated(3)
+        plain = self.new("--linear-waiver", "fixture")
+        sel_task = self.new_auto_task("torn-sel", extra=("--linear-waiver", "fixture"))
+        doc, executable = self.make_selection_doc(sel_task)
+        at = int(datetime.now(timezone.utc).timestamp())
+        claude_home = Path(self.tmp.name) / "claude-torn"
+        claude_home.mkdir(mode=0o700)
+        plan = {"native_session_id": str(uuid.uuid4()), "claude_config_home": str(claude_home)}
+        worktree, base = self.make_worktree()
+        ws_task = self.new_auto_task("torn-ws", workspace_mode="repository_write", extra=("--linear-waiver", "fixture"))
+        ws_receipt = self.write_workspace_receipt(ws_task, worktree, base)
+        fresh = self.new("--linear-waiver", "fixture", "--fresh-worker")
+        self.mutate(fresh, "attempt", "--profile", "dev", "--kind", "codex", "--model", "fixture", "--reason", "test")
+
+        self.write(2, text='{\n  "id": "0000000000000002",\n  "owner": "x",\n  "top')
+        with self.assertRaises(ValueError):
+            tasks.attach_linear(self.root, dict(plain), "ABC-701", "ABC-700")
+        with self.assertRaises(ValueError):
+            tasks.lineage_zero_execution(self.root, sel_task)
+        with mock.patch.object(tasks.placement, "verify_claude_plan", return_value=True, create=True), \
+             mock.patch.object(tasks.agy, "verify_frozen_plan", return_value=None), \
+             mock.patch.object(tasks.shutil, "which", return_value=str(executable)):
+            with self.assertRaises(ValueError):
+                tasks.selection_inputs(self.root, sel_task, doc, at)
+        with self.assertRaises(ValueError):
+            tasks.validate_claude_session_reservation(self.root, sel_task, plan, False, None)
+        with self.assertRaises(ValueError):
+            self.mutate(ws_task, "workspace", "--receipt", str(ws_receipt))
+        with self.assertRaises(ValueError):
+            self.mutate(fresh, "bind", "--pane", "w9:p10")
 
 
 class ListTests(unittest.TestCase):
