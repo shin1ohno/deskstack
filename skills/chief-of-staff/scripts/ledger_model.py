@@ -51,6 +51,7 @@ EVENT_TYPES = frozenset({
     "policy-question", "policy-release", "policy-scan", "policy-dialog",
     "placement-prune",
     "mirror", "save",
+    "repath",
 })
 
 ALWAYS_FIELDS = frozenset({"updated_at"})
@@ -110,6 +111,9 @@ COMMAND_FIELDS = {
     # M9: the same change, committed before the files are written. ledger_core.plan_save checks the lease, the
     # owner, the seq and the transition (save_violation); the field set stays tasks.py's.
     "save": ANY_FIELD,
+    # The ledger's move to its new place. The event carries no changes: its `repath` key says which rewrite the reducer
+    # computes (repath_task), so it stays small and names no text of its own.
+    "repath": frozenset(),
 }
 FILES_WRITE_EVENTS = frozenset({"mirror", "save"})   # events that carry one whole tasks.py write
 # Event types allowed to change `state`, and how (design 6.2, per-task state machine).
@@ -223,9 +227,11 @@ def scan_secrets(value, field="payload"):
 # ---------------------------------------------------------------------------------------------------------
 # Events and the reducer
 
-def make_event(event_type, task_id, seq, *, request_id, actor, at, changes=(), history=(), refs=()):
+def make_event(event_type, task_id, seq, *, request_id, actor, at, changes=(), history=(), refs=(), repath=None):
     event = {"type": event_type, "task_id": task_id, "seq": seq, "request_id": request_id, "actor": actor,
              "at": at, "history": list(history), "changes": list(changes), "refs": list(refs)}
+    if repath is not None:
+        event["repath"] = dict(repath)
     validate_event(event)
     return event
 
@@ -260,6 +266,12 @@ def validate_event(event):
             raise Rejected("history is append-only")
     if not isinstance(event.get("history"), list):
         raise Rejected("event history must be a list")
+    if event["type"] == "repath":
+        problem = repath_problem(event.get("repath"))
+        if problem or event.get("changes") or event["history"]:
+            raise Rejected(problem or "a repath carries no changes and no history")
+    elif "repath" in event:
+        raise Rejected(f"{event['type']} may not carry a repath")
     if len(event_doc(event).encode("utf-8")) > EVENT_PAYLOAD_LIMIT:
         raise Rejected(f"event payload exceeds {EVENT_PAYLOAD_LIMIT} bytes; store it as a blob reference")
     return event
@@ -310,6 +322,13 @@ def apply(projection, event):
             raise Rejected("a task is created once")
     elif not projection:
         raise Rejected("unknown task")
+    if event["type"] == "repath":
+        change = event["repath"]
+        result, _inverse_skip = repath_task(projection, change["home"], change["direction"], change["skip"])
+        # Checked on every replay too: a later edit of repath_task must not change a stored task without a word.
+        if task_digest(result) != change["after_sha256"]:
+            raise Rejected("the repath does not give the task named by after_sha256")
+        return result
     result = apply_changes(projection, event["changes"])
     if event["history"]:
         if "history" not in result:
@@ -325,6 +344,76 @@ def project(events):
             raise Rejected(f"event log has a gap at seq {expected}")
         projection = apply(projection, event)
     return projection
+
+
+# The ledger's place before and after its move, below the owner's home (ledger_store.LEGACY_ROOT and LEDGER_ROOT;
+# test_ledger_repath checks they agree). Stored repath events are replayed with these: never change them.
+REPATH_OLD = "/.local/state/chief-of-staff"
+REPATH_NEW = "/.local/state/deskstack/ledger"
+REPATH_DIRECTIONS = {"forward": (REPATH_OLD, REPATH_NEW), "reverse": (REPATH_NEW, REPATH_OLD)}
+REPATH_KEYS = frozenset({"home", "direction", "skip", "before_sha256", "after_sha256"})
+REPATH_HOME = re.compile(r"(?:/(?!\.{1,2}(?:/|\Z))[A-Za-z0-9._@+-]+)+")   # absolute, without "." and ".." parts
+
+
+def repath_problem(change):
+    """None, or why change is not the payload of a repath: exactly REPATH_KEYS, each of its type."""
+    if not isinstance(change, dict) or set(change) != REPATH_KEYS:
+        return "a repath is {" + ", ".join(sorted(REPATH_KEYS)) + "}"
+    home, direction, skip = change["home"], change["direction"], change["skip"]
+    if not isinstance(home, str) or not REPATH_HOME.fullmatch(home):
+        return "a repath needs the absolute path of a home directory"
+    if not isinstance(direction, str) or direction not in REPATH_DIRECTIONS:
+        return "a repath goes forward or reverse"
+    if not isinstance(skip, list) or any(type(number) is not int or number < 0 for number in skip) or any(
+            low >= high for low, high in zip(skip, skip[1:])):
+        return "a repath's skip is an ascending list of occurrence numbers"
+    for name in ("before_sha256", "after_sha256"):
+        if not isinstance(change[name], str) or not SHA256.fullmatch(change[name]):
+            return f"a repath needs {name}"
+    return None
+
+
+def repath_task(task, home, direction, skip=()):
+    """(the task with the ledger's place exchanged, the skip of the exact inverse).
+
+    Every string value, history included, that names the place the direction starts from, as `<home><place>` or
+    `~<place>`, names the other place afterwards. A longer name (`chief-of-staff-v2`, `chief-of-staff.bak`), another
+    home and a path that only ends in home are left, and so are dict keys. skip holds the numbers of the occurrences
+    to leave, counted from 0 in document order over the occurrences of the starting place.
+
+    A task can name both places before the rewrite, and afterwards the two kinds look alike. The second result tells
+    them apart: the numbers, among the occurrences of the other place afterwards, of those that this call did not
+    write. repath_task(result, home, <the other direction>, <that list>) gives the first task back byte for byte."""
+    source, target = REPATH_DIRECTIONS[direction]
+    # The same boundaries hold for both places, so an occurrence keeps its number through the rewrite.
+    places = re.compile(r"(?<![A-Za-z0-9_.-])(" + re.escape(home) + r"|~)(" + re.escape(REPATH_OLD) + "|"
+                        + re.escape(REPATH_NEW) + r")(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])")
+    left, kept, seen, written = set(skip), [], 0, 0
+
+    def exchange(match):
+        nonlocal seen, written
+        if match[2] == source:
+            seen += 1
+            if seen - 1 in left:
+                return match[0]
+        else:
+            kept.append(written)
+        written += 1
+        return match[1] + target
+
+    def walk(value):
+        if isinstance(value, str):
+            return places.sub(exchange, value) if REPATH_OLD in value or REPATH_NEW in value else value
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        if isinstance(value, dict):
+            return {key: walk(item) for key, item in value.items()}
+        return value
+
+    result = walk(task)
+    if left and max(left) >= seen:
+        raise Rejected("a repath's skip names an occurrence that is not there")
+    return result, kept
 
 
 def diff_ops(before, after, path=()):
