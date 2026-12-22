@@ -661,8 +661,8 @@ def parser(only=None):
     restore.add_argument('--hc-session',required=True,type=nonempty)
     restore.add_argument('--group-key',required=True,type=nonempty)
     restore.add_argument('--generation',required=True,type=positive)
-    settle_group=sub.add_parser('group-settle',help='Settle an ambiguous owned generation, or (--allocation-id) a '
-                                'creating member, that native readback shows was never created')
+    settle_group=sub.add_parser('group-settle',help='Settle an ambiguous owned generation, or (--allocation-id) one '
+                                'creating worker or helper member, that native readback shows was never created')
     settle_group.add_argument('--owner',required=True,type=nonempty)
     settle_route=settle_group.add_mutually_exclusive_group(required=True)
     settle_route.add_argument('--herdr-session',type=nonempty)
@@ -672,7 +672,8 @@ def parser(only=None):
     settle_group.add_argument('--generation',required=True,type=positive)
     settle_group.add_argument('--evidence',required=True,type=Path)
     settle_group.add_argument('--allocation-id',type=nonempty,
-                              help='settle this creating auto-v1 hc worker member of a ready generation')
+                              help='settle this creating member of a ready generation: an auto-v1 hc worker, '
+                                   'a herdr1 worker, or a helper on either route')
     inbox = sub.add_parser("inbox", help="Read-only: unread worker inbox messages of the current attempt")
     ack = sub.add_parser("inbox-ack", help="Move one inbox message to inbox/read/ after acting on it")
     pr = sub.add_parser("pr", help="Record a GitHub pull request URL on the task (no network)")
@@ -3010,6 +3011,11 @@ def keep_replaced_selection(task, replaced):
     history.append(json.loads(json.dumps(replaced)))
 
 
+def start_route(task):
+    """The route of the latest attempt's recorded allocation, or None."""
+    return ((task['attempts'][-1].get('placement') or {}).get('target') or {}).get('route')
+
+
 def advance_selection(root, task, *, pending_allocation=None, pending_start=None):
     """Rebind only an authorized allocation transition without extending its lease."""
     saved = task.get('quota_selection') or {}
@@ -3979,16 +3985,24 @@ def run(args, root):
     elif args.command == 'reconcile-start':
         if not args.owner or not task.get('attempts'):
             raise ValueError('start reconciliation requires the owned current attempt')
-        result['reconciliation'] = placement.inspect_hc_unknown_start(root, task, task['attempts'][-1])
+        herdr1 = start_route(task) == 'herdr1'
+        inspect = placement.inspect_herdr1_unknown_start if herdr1 else placement.inspect_hc_unknown_start
+        result['reconciliation'] = inspect(root, task, task['attempts'][-1])
+        # Both routes share these two lists: handoff and the ledger model know the task fields by name.
         task.setdefault('hc_start_reconciliations', []).append(result['reconciliation'])
         task['state'] = 'needs-user'
-        event(task, 'Reconciled ambiguous hc start; owner decision required', [result['reconciliation']['receipt']])
+        event(task, 'Reconciled ambiguous ' + ('herdr1' if herdr1 else 'hc') + ' start; owner decision required',
+              [result['reconciliation']['receipt']])
     elif args.command == 'recover-start':
         if not args.owner or not task.get('attempts'):
             raise ValueError('start recovery requires the owned current attempt')
-        result['recovery'] = placement.recover_hc_start(root, task)
+        herdr1 = start_route(task) == 'herdr1'
+        result['recovery'] = (placement.recover_herdr1_start if herdr1 else placement.recover_hc_start)(root, task)
         task.setdefault('hc_start_recoveries', []).append(result['recovery'])
-        if result['recovery']['outcome'] == 'finished':
+        if herdr1:
+            event(task, 'Recovered herdr1 start: wrote the start receipt of ' + result['recovery']['pane'],
+                  [result['recovery']['receipt']])
+        elif result['recovery']['outcome'] == 'finished':
             task['state'] = 'needs-user'
             event(task, 'Released the group of a finished unpublished hc start; owner decision required',
                   [result['recovery']['receipt']])

@@ -3516,8 +3516,8 @@ def record_hc_process_proof(root, task, attempt, process):
     newer than the intent. Only this PID, start time and executable tell the two apart.
     """
     member = attempt['placement']
-    path, digest = receipt(creation_path(root, member).with_suffix('.process.json'),
-                           hc_process_proof_document(task, attempt, member, process))
+    path, digest = same_receipt(creation_path(root, member).with_suffix('.process.json'),
+                                hc_process_proof_document(task, attempt, member, process))
     member['hc_process_proof'] = {'path': path, 'sha256': digest}
 
 
@@ -3539,9 +3539,8 @@ def read_hc_process_proof(root, task, attempt):
     return process
 
 
-def inspect_hc_unknown_start(root, task, attempt):
-    """Inspect a lost hc response without adopting or retrying a worker."""
-    from types import SimpleNamespace
+def unknown_hc_start_intent(root, task, attempt):
+    """The journaled intent of an hc start whose creation response was lost, checked against its ledger."""
     import tasks
     member, start = attempt.get('placement') or {}, attempt.get('native_start') or {}
     target, reference = member.get('target') or {}, member.get('hc_start_intent') or {}
@@ -3575,52 +3574,122 @@ def inspect_hc_unknown_start(root, task, attempt):
             or hashlib.sha256(compact(allocations[0]).encode()).hexdigest() != intent.get('allocation_sha256')
             or not entries.index(allocations[0]) < entries.index(intents[0]) < entries.index(unknowns[0])):
         raise ValueError('unknown hc start has no ordered allocation and intent journal')
-    result = {'status': 'needs-user', 'reason': 'missing_hc_run_receipt', 'intent_sha256': reference['sha256'],
+    return intent
+
+
+def attest_lost_hc_terminal(root, task, attempt, intent, evidence):
+    """Prove which terminal this intent's `hc run` created and that it still runs its first process.
+
+    Exactly one terminal, live or finished, may carry the allocation's labels; `evidence` receives the
+    count. hc reports as `pid` the process it started in the terminal, and `env` keeps that PID when it
+    executes the worker. So a foreground with the same PID is that worker, not a later process with the
+    same binary and arguments.
+    """
+    from types import SimpleNamespace
+    member = attempt['placement']
+    target = member['target']
+    args = SimpleNamespace(hc_session=target['session'], herdr_session=None, machine=None,
+                           launch_file=Path(member['launch_binding']['path']))
+    backend = adapter(task['owner'], args)
+    if backend.target != target:
+        raise ValueError('hc target changed')
+    matches = [item for item in backend.inventory()['terminals'].values()
+               if all(item.get('labels', {}).get(key) == value for key, value in member['labels'].items())]
+    evidence['matching_terminals'] = len(matches)
+    if len(matches) != 1:
+        raise ValueError('a lost hc response needs exactly one hc terminal with this allocation')
+    item = matches[0]
+    started = datetime.fromisoformat(intent['intent_at'])
+    if (started.tzinfo is None or type(item.get('created_ms')) is not int
+            or item['created_ms'] < int(started.timestamp() * 1000)):
+        raise ValueError('hc terminal creation time predates or cannot bind the intent')
+    observed = {**member, 'pane': item['address'], 'terminal_id': item['address'],
+                'created_ms': item['created_ms'], 'core_id': target['socket_or_core'],
+                'parent': backend.controller}
+    recipe = launch_recipe(root, task, attempt, args)
+    if hashlib.sha256(compact(recipe).encode()).hexdigest() != intent['recipe_sha256']:
+        raise ValueError('hc reconciliation recipe changed')
+    launcher = None
+    if attempt['kind'] == 'codex':
+        installed = (attempt.get('launch_plan') or {}).get('installed_codex')
+        if not isinstance(installed, dict) or inspect_installed_codex(Path.home()) != installed:
+            raise ValueError('hc reconciliation Codex launcher changed')
+        launcher = installed['launcher']
+    process = attest_live_process(intent['native_executable'], intent['native_executable_stat'],
+                                 recipe['argv'], lambda: hc_worker_foreground(backend, observed), launcher=launcher,
+                                 search_path=(recipe.get('env_set') or {}).get('PATH'), cwd=recipe.get('cwd'),
+                                 frozen_start=True)
+    if int(process['start_identity']) <= intent['intent_boot_ticks']:
+        raise ValueError('hc reconciliation process predates intent')
+    if process['pid'] != item.get('pid'):
+        raise ValueError('hc terminal runs another process than the one hc started')
+    return backend, item, process
+
+
+def inspect_hc_unknown_start(root, task, attempt):
+    """Inspect a lost hc response without adopting or retrying a worker."""
+    intent = unknown_hc_start_intent(root, task, attempt)
+    member = attempt['placement']
+    result = {'status': 'needs-user', 'reason': 'missing_hc_run_receipt', 'intent_sha256': member['hc_start_intent']['sha256'],
               'task': task['id'], 'attempt': attempt['number'], 'allocation_id': member['allocation_id']}
     try:
-        args = SimpleNamespace(hc_session=target['session'], herdr_session=None, machine=None,
-                               launch_file=Path(member['launch_binding']['path']))
-        backend = adapter(task['owner'], args)
-        if backend.target != target:
-            raise ValueError('hc target changed')
-        inventory = backend.inventory()
-        matches = [item for item in inventory['terminals'].values()
-                   if all(item.get('labels', {}).get(key) == value for key, value in member['labels'].items())]
-        result['matching_terminals'] = len(matches)
-        if len(matches) != 1:
-            result['reason'] = 'ambiguous_hc_terminal_inventory'
-        else:
-            item = matches[0]
-            started = datetime.fromisoformat(intent['intent_at'])
-            if (started.tzinfo is None or type(item.get('created_ms')) is not int
-                    or item['created_ms'] < int(started.timestamp() * 1000)):
-                raise ValueError('hc terminal creation time predates or cannot bind the intent')
-            observed = {**member, 'pane': item['address'], 'terminal_id': item['address'],
-                        'created_ms': item['created_ms'], 'core_id': target['socket_or_core'],
-                        'parent': backend.controller}
-            recipe = launch_recipe(root, task, attempt, args)
-            if hashlib.sha256(compact(recipe).encode()).hexdigest() != intent['recipe_sha256']:
-                raise ValueError('hc reconciliation recipe changed')
-            launcher = None
-            if attempt['kind'] == 'codex':
-                installed = (attempt.get('launch_plan') or {}).get('installed_codex')
-                if not isinstance(installed, dict) or inspect_installed_codex(Path.home()) != installed:
-                    raise ValueError('hc reconciliation Codex launcher changed')
-                launcher = installed['launcher']
-            process = attest_live_process(intent['native_executable'], intent['native_executable_stat'],
-                                         recipe['argv'], lambda: hc_worker_foreground(backend, observed), launcher=launcher,
-                                         search_path=(recipe.get('env_set') or {}).get('PATH'), cwd=recipe.get('cwd'))
-            if int(process['start_identity']) <= intent['intent_boot_ticks']:
-                raise ValueError('hc reconciliation process predates intent')
-            result.update(terminal_id=item['address'], created_ms=item['created_ms'], process=process,
-                          reason='matched_process_but_missing_hc_run_receipt')
+        _backend, item, process = attest_lost_hc_terminal(root, task, attempt, intent, result)
+        result.update(terminal_id=item['address'], created_ms=item['created_ms'], process=process,
+                      reason='matched_process_but_missing_hc_run_receipt')
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        result['reason'] = 'hc_reconciliation_unverified'
+        result['reason'] = ('hc_reconciliation_unverified' if result.get('matching_terminals', 1) == 1
+                            else 'ambiguous_hc_terminal_inventory')
         result['detail'] = str(error)[:400]
     result['at'] = datetime.now(timezone.utc).isoformat()
     receipt_path = Path(root) / task['id'] / ('hc-reconciliation-' + secrets.token_hex(16) + '.json')
     result['receipt'], result['receipt_sha256'] = receipt(receipt_path, result)
     return result
+
+
+def same_receipt(path, document):
+    """receipt(), or the identical file that an earlier run wrote before it stopped."""
+    if not path.exists():
+        return receipt(path, document)
+    raw = read_bytes(path)
+    if json.loads(raw) != document:
+        raise ValueError('a stopped recovery left a different receipt: ' + path.name)
+    return str(path), hashlib.sha256(raw).hexdigest()
+
+
+def adopt_lost_hc_creation(root, task):
+    """Save what worker-open would have saved had the `hc run` answer arrived: creation receipt and process proof.
+
+    Everything is proved from the live terminal first (attest_lost_hc_terminal), so a refusal writes
+    nothing. The files have fixed names and contents, so a run that stopped between the writes is
+    finished by the next one.
+    """
+    import tasks
+    attempt = task['attempts'][-1]
+    member = attempt['placement']
+    intent = unknown_hc_start_intent(root, task, attempt)
+    registry = read_registry(root)
+    group = registry['groups'].get(member.get('group_key'))
+    if (group is None or group.get('generation') != member.get('generation') or group.get('state') != 'ready'
+            or group.get('reconciliation')):
+        raise ValueError('a lost creation receipt needs the current ready generation of its group')
+    places = [index for index, item in enumerate(group['members']) if item.get('allocation_id') == member['allocation_id']]
+    # A run that stopped after the registry save left the adopted fields there and not yet in the task.
+    if len(places) != 1 or any(group['members'][places[0]].get(key) != value
+                               for key, value in member.items() if key != 'state'):
+        raise ValueError('lost creation differs from its registry record')
+    backend, item, process = attest_lost_hc_terminal(root, task, attempt, intent, {})
+    response = {key: item[key] for key in ('address', 'name', 'cwd', 'state')}
+    member['creation_receipt'], member['creation_sha256'] = same_receipt(creation_path(root, member),
+        {'schema': 'hc-creation-v1', 'intent_sha256': member['hc_start_intent']['sha256'],
+         'native_response': response, 'source': 'attested-terminal'})
+    member.update(created_identity(backend, response, member))
+    member['state'] = 'started'
+    validate_record(root, backend, member)
+    record_hc_process_proof(root, task, attempt, process)
+    attempt.update(pane=member['pane'], terminal_id=member['terminal_id'], watch_required=True)
+    group['members'][places[0]] = copy.deepcopy(member)
+    save_registry(root, registry)
+    tasks.save_task(root, task)
 
 
 def unstarted_hc_reservation(root, task, attempt):
@@ -3743,7 +3812,19 @@ def unstarted_reserved_placement(root, task, attempt, *, registry=None):
     return True
 
 
-RECOVERABLE_HC_STATUS = frozenset({'idle', 'done'})
+RECOVERABLE_HC_STATUS = frozenset({'idle', 'done', 'working'})
+
+
+def restore_reservation(task, attempt):
+    """Give a recovered start its quota reservation back when the same request is registered again."""
+    selection = task.get('quota_selection') or {}
+    reservation = {'attempt': attempt['number'], 'nonce': attempt['nonce']}
+    restored = bool(selection and (selection.get('source') or {}).get('sha256') == attempt['native_start']['selection_source_sha256']
+                    and ((selection.get('decision') or {}).get('outcome') or {}).get('selected') == attempt['kind']
+                    and selection.get('reservation') in (None, reservation))
+    if restored:
+        selection['reservation'] = reservation
+    return restored
 
 
 def recover_hc_start(root, task):
@@ -3753,8 +3834,9 @@ def recover_hc_start(root, task):
     start receipt written (2026-12-08: selection lease expiry, hc t52). Everything is checked
     against receipts before any change: the start intent and its lineage order, the creation
     receipt, the registry member, the live terminal identity and, for a live worker, the attested
-    native process, which must be the one worker-open proved right after `hc run`. A live worker
-    whose hc status is idle or done gets its tab published, its start receipt written and its
+    native process, which must be the one worker-open proved right after `hc run`. When the `hc run`
+    answer itself was lost, adopt_lost_hc_creation first proves and saves both. A live worker
+    whose hc status is idle, done or working gets its tab published, its start receipt written and its
     reservation restored. A publication that timed out is never repeated: the start is recorded
     with or without its tab. A finished terminal only releases the group, and the attempt stays an
     unknown start for an owner decision. Without a saved process proof a live process could be
@@ -3769,6 +3851,11 @@ def recover_hc_start(root, task):
     if task.get('state') not in {'starting', 'running', 'needs-user'}:
         raise ValueError('start recovery requires a starting, running or needs-user task')
     attempt = task['attempts'][-1]
+    created = attempt.get('placement') or {}
+    lost_answer = (created.get('state') == 'creating' and not created.get('creation_receipt')
+                   and bool(attempt.get('start_unknown')))
+    if lost_answer:
+        adopt_lost_hc_creation(root, task)
     member = attempt.get('placement') or {}
     target = member.get('target') or {}
     start = attempt.get('native_start') or {}
@@ -3878,7 +3965,7 @@ def recover_hc_start(root, task):
             process, outcome = None, 'unproven'
         else:
             if status not in RECOVERABLE_HC_STATUS:
-                raise ValueError('recovery requires a live worker whose hc status is idle or done')
+                raise ValueError('recovery requires a live worker whose hc status is idle, done or working')
             process, outcome = attest(), 'started'
             if process != proven:
                 raise ValueError('recovery found another process than the one proven after hc run')
@@ -3903,7 +3990,8 @@ def recover_hc_start(root, task):
               'created_ms': member['created_ms'], 'outcome': outcome, 'hc_status': status,
               'intent_sha256': reference['sha256'], 'creation_sha256': member['creation_sha256'],
               'prior_native_start': start.get('state'), 'prior_publication_state': publication,
-              'prior_group': prior_group, 'group_key': group['key'], 'generation': group['generation']}
+              'prior_group': prior_group, 'group_key': group['key'], 'generation': group['generation'],
+              'creation': 'attested' if lost_answer else 'receipted'}
     if outcome == 'started':
         result['layout'] = 'absent' if publication == 'started' and member['pane'] not in inventory['panes'] else 'placed'
         if result['layout'] == 'placed':
@@ -3938,15 +4026,8 @@ def recover_hc_start(root, task):
         attempt['binding_state'] = 'native_started'
         attempt['watch_required'] = True
         attempt.pop('start_unknown', None)
-        selection = task.get('quota_selection') or {}
-        reservation = {'attempt': attempt['number'], 'nonce': attempt['nonce']}
-        restored = bool(selection and (selection.get('source') or {}).get('sha256') == start['selection_source_sha256']
-                        and ((selection.get('decision') or {}).get('outcome') or {}).get('selected') == attempt['kind']
-                        and selection.get('reservation') in (None, reservation))
-        if restored:
-            selection['reservation'] = reservation
         result.update(process=process, start_receipt=start_receipt, start_receipt_sha256=start_sha,
-                      reservation_restored=restored)
+                      reservation_restored=restore_reservation(task, attempt))
         save_registry(root, registry)
         tasks.save_task(root, task)
     if outcome != 'unproven' and group['state'] == 'displaced':
@@ -3966,6 +4047,132 @@ def recover_hc_start(root, task):
     result['group_state'] = group['state']
     result['at'] = datetime.now(timezone.utc).isoformat()
     receipt_path = Path(root) / task['id'] / ('hc-start-recovery-' + secrets.token_hex(16) + '.json')
+    result['receipt'], result['receipt_sha256'] = receipt(receipt_path, result)
+    return result
+
+
+def unknown_herdr1_start(root, task, attempt):
+    """Check the record and journal of a herdr1 start whose `agent start` answer was lost; return its journaled intent."""
+    import tasks
+    member, start = attempt.get('placement') or {}, attempt.get('native_start') or {}
+    target = member.get('target') or {}
+    if (target.get('route') != 'herdr1' or target.get('machine_id') or member.get('role') != 'worker'
+            or member.get('task_id') != task['id'] or member.get('attempt') != attempt.get('number')
+            or member.get('state') != 'ready' or not member.get('unused_shell')
+            or not attempt.get('start_unknown') or start.get('state') != 'unknown'
+            or attempt.get('native_started') or start.get('receipt')):
+        raise ValueError('recovery requires an unknown herdr1 start of a receipted local worker shell')
+    if started_owner_epoch(task, attempt) != owner_epoch(task):
+        raise ValueError('the unknown start belongs to another owner epoch')
+    entries = tasks.read_lineage_index(root, task['origin'])['entries']
+    relevant = [entry for entry in entries if entry.get('task_id') == task['id']
+                and entry.get('attempt') == attempt['number'] and entry.get('nonce') == attempt['nonce']
+                and entry.get('allocation_id') == member['allocation_id']]
+    wanted = {'intent_token_sha256': start.get('intent_token_sha256'), 'intent_boot_ticks': start.get('intent_boot_ticks'),
+              'intent_at': start.get('intent_at'), 'selection_source_sha256': start.get('selection_source_sha256'),
+              'recipe_sha256': (member.get('launch_binding') or {}).get('recipe_sha256'), 'shell_proof_sha256': hashlib.sha256(compact(member['unused_shell']).encode()).hexdigest()}
+    journal = [entry for entry in relevant if entry.get('kind') in
+               {'allocation_intent', 'allocated_shell', 'start_intent', 'ambiguous_start', 'start'}]
+    if ([entry['kind'] for entry in journal] != ['allocation_intent', 'allocated_shell', 'start_intent', 'ambiguous_start']
+            or any(journal[2].get(key) != value for key, value in wanted.items())):
+        raise ValueError('the unknown start has no ordered allocation, shell and intent journal')
+    intent = journal[2]
+    if not isinstance(intent.get('native_executable'), str) or not intent.get('native_executable_stat'):
+        raise ValueError('the start intent names no native executable; only the owner can decide')
+    return intent
+
+
+def attest_herdr1_start(root, task, attempt, intent):
+    """Prove that the pane's foreground is the worker this intent started, from its receipted shell."""
+    from types import SimpleNamespace
+    procid.require_linux('the herdr1 managed start proof')
+    member = attempt['placement']
+    target, binding, shell = member['target'], member['launch_binding'], member['unused_shell']
+    args = SimpleNamespace(hc_session=None, herdr_session=target['session'], machine=None,
+                           launch_file=Path(binding.get('path') or ''))
+    backend = adapter(task['owner'], args)
+    validate_binding(root, task, attempt, member['pane'], member['terminal_id'], backend=backend)
+    launch = launch_recipe(root, task, attempt, args, started=True)
+    if (hashlib.sha256(read_bytes(args.launch_file, limit=1024 * 1024)).hexdigest() != binding.get('sha256')
+            or hashlib.sha256(compact(launch).encode()).hexdigest() != binding.get('recipe_sha256')):
+        raise ValueError('recovery launch binding changed')
+    launcher = None
+    if attempt['kind'] == 'codex':
+        installed = (attempt.get('launch_plan') or {}).get('installed_codex')
+        if not isinstance(installed, dict) or inspect_installed_codex(Path.home()) != installed:
+            raise ValueError('recovery Codex launcher installation changed')
+        launcher = installed['launcher']
+    info = backend.call('pane', 'process-info', '--pane', member['native_pane'])['result']['process_info']
+    if info.get('shell_pid') != shell['pid'] or procid.start_identity(shell['pid']) != shell['start_identity']:
+        raise ValueError('the pane shell is not the one the worker was started from')
+    process = attest_live_process(intent['native_executable'], intent['native_executable_stat'], launch['argv'],
+                                 lambda: native_worker_foreground(backend, member), launcher=launcher,
+                                 search_path=(launch.get('env_set') or {}).get('PATH'), cwd=launch.get('cwd'),
+                                 frozen_start=True)
+    if int(process['start_identity']) <= intent['intent_boot_ticks']:
+        raise ValueError('recovery process predates its start intent')
+    return process
+
+
+def inspect_herdr1_unknown_start(root, task, attempt):
+    """Report whether a lost herdr1 start left its worker running, without adopting or retrying it."""
+    intent = unknown_herdr1_start(root, task, attempt)
+    member = attempt['placement']
+    result = {'schema': 'herdr1-start-reconciliation-v1', 'status': 'needs-user', 'task': task['id'],
+              'attempt': attempt['number'], 'allocation_id': member['allocation_id'], 'terminal_id': member['terminal_id']}
+    try:
+        result.update(process=attest_herdr1_start(root, task, attempt, intent),
+                      reason='matched_process_without_start_receipt')
+    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        result.update(reason='herdr1_reconciliation_unverified', detail=str(error)[:400])
+    result['at'] = datetime.now(timezone.utc).isoformat()
+    path = Path(root) / task['id'] / ('herdr1-reconciliation-' + secrets.token_hex(16) + '.json')
+    result['receipt'], result['receipt_sha256'] = receipt(path, result)
+    return result
+
+
+def recover_herdr1_start(root, task):
+    """Write the start receipt of a herdr1 worker that runs although worker-start lost its answer.
+
+    worker-start gives up when `agent start` times out or fails, and the worker can keep running
+    (2026-12-06, four tasks). The journal must show this allocation's shell and start intent, then the
+    lost start, and nothing later. The live process must be what that intent describes
+    (attest_herdr1_start). Any difference refuses and changes nothing. It never starts, stops or
+    types into a pane. A run that stopped after the start receipt was written is refused by the next
+    one, and the owner decides.
+    """
+    import tasks
+    if task.get('quota_policy') != 'auto-v1' or not task.get('attempts') or not task.get('origin'):
+        raise ValueError('start recovery requires an auto-v1 attempt')
+    if task.get('state') not in {'starting', 'running', 'needs-user'}:
+        raise ValueError('start recovery requires a starting, running or needs-user task')
+    attempt = task['attempts'][-1]
+    intent = unknown_herdr1_start(root, task, attempt)
+    process = attest_herdr1_start(root, task, attempt, intent)
+    member, start = attempt['placement'], attempt['native_start']
+    document = {'schema': 'native-start-v1', 'task': task['id'], 'attempt': attempt['number'],
+                'nonce': attempt['nonce'], 'allocation_id': member['allocation_id'],
+                **{key: intent[key] for key in ('intent_token_sha256', 'intent_boot_ticks', 'intent_at',
+                                                'selection_source_sha256', 'recipe_sha256', 'shell_proof_sha256')},
+                'response': None, 'process': process}
+    path = Path(root) / task['id'] / ('placement-' + str(attempt['number'])) / (member['allocation_id'] + '.start.json')
+    start_receipt, start_sha = receipt(path, document)
+    task['lineage']['index_head'] = tasks.append_lineage_index(root, task['origin'],
+        {'kind': 'start', 'task_id': task['id'], 'attempt': attempt['number'], 'nonce': attempt['nonce'],
+         'allocation_id': member['allocation_id'], 'start_receipt_sha256': start_sha},
+        expected_head=task['lineage']['index_head'])
+    attempt['native_start'] = dict(start, state='started', receipt=start_receipt, receipt_sha256=start_sha)
+    attempt['native_started'] = True
+    attempt['binding_state'] = 'native_started'
+    attempt.pop('start_unknown')
+    result = {'schema': 'herdr1-start-recovery-v1', 'task': task['id'], 'attempt': attempt['number'],
+              'nonce': attempt['nonce'], 'allocation_id': member['allocation_id'], 'pane': member['pane'],
+              'terminal_id': member['terminal_id'], 'outcome': 'started', 'process': process,
+              'start_receipt': start_receipt, 'start_receipt_sha256': start_sha,
+              'reservation_restored': restore_reservation(task, attempt),
+              'at': datetime.now(timezone.utc).isoformat()}
+    tasks.save_task(root, task)
+    receipt_path = Path(root) / task['id'] / ('herdr1-start-recovery-' + secrets.token_hex(16) + '.json')
     result['receipt'], result['receipt_sha256'] = receipt(receipt_path, result)
     return result
 
@@ -5585,12 +5792,14 @@ def start_worker(root, task, args, save_task):
     intent_at = datetime.now(timezone.utc).isoformat()
     selection_hash = (task.get('quota_selection') or {}).get('source', {}).get('sha256')
     shell_hash = hashlib.sha256(compact(shell).encode()).hexdigest()
+    identity = task['quota_selection']['context']['plans'][attempt['kind']]
     intent = {'kind': 'start_intent', 'task_id': task['id'], 'attempt': attempt['number'],
               'nonce': attempt['nonce'], 'allocation_id': member['allocation_id'],
               'intent_token_sha256': token_hash, 'intent_boot_ticks': ticks,
               'intent_at': intent_at,
               'selection_source_sha256': selection_hash, 'recipe_sha256': binding['recipe_sha256'],
-              'shell_proof_sha256': shell_hash}
+              'shell_proof_sha256': shell_hash, 'native_executable': identity['native_executable'],
+              'native_executable_stat': identity['native_executable_stat']}
     task['lineage']['index_head'] = tasks.append_lineage_index(root, task['origin'], intent,
                                                                expected_head=task['lineage']['index_head'])
     attempt['native_start'] = {'state': 'intent', 'intent_token_sha256': token_hash, 'intent_boot_ticks': ticks,
@@ -5603,7 +5812,6 @@ def start_worker(root, task, args, save_task):
         backend.before_mutation()
         response = backend.call('agent', 'start', member['agent_name'], '--kind', attempt['kind'],
                                 '--pane', member['native_pane'], '--', *launch['argv'][1:], timeout=35)
-        identity = task['quota_selection']['context']['plans'][attempt['kind']]
         launcher = None
         if attempt['kind'] == 'codex':
             installed = (attempt.get('launch_plan') or {}).get('installed_codex')
