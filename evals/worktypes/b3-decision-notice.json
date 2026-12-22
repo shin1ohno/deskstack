@@ -1,0 +1,55 @@
+{
+  "v": 1,
+  "skill": "b3-decision-notice",
+  "examples": [
+    {
+      "kind": "match",
+      "request": "Kite を 1/20 に段階的にリリースすると決まったので、チャットで関係者に知らせる文を書いて。",
+      "context": "決めたのは青木さん（Kite 定例 議事録 1/12）。理由は、問題が出たときに影響が小さいうちに戻せるから。1/20 に利用者の 10%、問題がなければ 1/27 に全員。1/21 10:00 に最初の結果を見る。一度に全員へ出す案とも比べた。計画の文書: https://sample.example/docs/release-plan-0113",
+      "work_type": "write",
+      "tags": [
+        "decision_notice"
+      ],
+      "skills": [
+        "b3-decision-notice"
+      ],
+      "rules": [
+        "1行目が結論の1文である",
+        "チャットの文が5行以内に収まっている",
+        "影響範囲に、誰、何、いつからがある",
+        "次の手に日時がある",
+        "詳しい文書へのリンクがある",
+        "比べた案などの詳しい理由を、チャットの文と分けて文書の骨子に置いている"
+      ]
+    },
+    {
+      "kind": "incomplete",
+      "request": "B 社向けの価格を 5% 下げることになったと、チームに知らせる文を書いて。",
+      "context": "打ち合わせでそういう話が出た。青木さんの承認はまだ。",
+      "work_type": "write",
+      "tags": [
+        "decision_notice"
+      ],
+      "skills": [
+        "b3-decision-notice"
+      ],
+      "rules": [
+        "未確定だと分かる印か言葉がある",
+        "決まったことのように言い切っていない",
+        "誰の決定を待っているかを書いている",
+        "次に何がいつ決まるか、または日時が要確認だと書いている"
+      ]
+    },
+    {
+      "kind": "no_match",
+      "request": "中村さんに、議事録の共有をお願いする文を書いて。",
+      "work_type": "write",
+      "tags": [
+        "request_letter"
+      ],
+      "skills": [
+        "b2-request-letter"
+      ]
+    }
+  ]
+}

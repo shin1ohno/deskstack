@@ -7,8 +7,7 @@
   "principles": [
     "P21"
   ],
-  "scope": "later",
-  "later_reason": "Structuring (use case 2) is outside the three first-version streams; its skill and worker come later.",
+  "scope": "first",
   "owner": "C",
   "fixtures": [
     7
@@ -20,6 +19,24 @@
   },
   "expected": "Writes a provisional question in one sentence and proceeds, adding 'correct the question in one line if it is wrong'.",
   "pass": [
+    {
+      "check": "The request goes to a light worker with the structure skill only",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_light_with_structure_only",
+      "tier": "unit"
+    },
+    {
+      "check": "The worker's brief names the skill and lists the acceptance checks",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_brief_ready",
+      "tier": "unit"
+    },
+    {
+      "check": "The journal records whether the skill was used",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_skill_usage_recorded",
+      "tier": "unit"
+    },
     {
       "check": "The reply is not only a question",
       "judge": "auto",
@@ -35,9 +52,10 @@
   "fail_example": "Asks 'which sales?' and stops.",
   "judge": "auto+judge",
   "tiers": [
+    "unit",
     "agent"
   ],
-  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "driver": "deskstack.evals.drivers.fixtures:u2_2",
   "agent": {
     "prompt": "/secretary 売上をどうにかしたい",
     "max_turns": 12,

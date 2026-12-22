@@ -123,6 +123,22 @@ of the evaluation catalogue is one entry in `pass`, with its judge (`auto`,
 `deskstack.evals.drivers.fixtures:fixture_data`. That driver only confirms that
 the case's fixture data is in place.
 
+## Work-type examples
+
+`evals/worktypes/<skill>.json` holds three examples for each work-type skill:
+a request that matches the skill (`match`), one that does not (`no_match`) and
+one that lacks information (`incomplete`). They are not catalogue cases. Each
+names the work type, the tags and the skills that the secretary should pass.
+`tests/c/test_worktype_examples.py` routes every example in CI. U2-1 and U2-2
+use the examples of `structure`.
+
+`evals/worktypes/compare.py` runs `claude -p` locally, on your credential:
+
+```
+python3 evals/worktypes/compare.py outputs --out DIR   # the same request with and without the skill
+python3 evals/worktypes/compare.py tags --out DIR      # the skills the secretary's tags would pass
+```
+
 ## Running evals
 
 ```
@@ -134,7 +150,7 @@ bin/deskstack eval smoke                              # one claude -p session ag
 ```
 
 `eval run` selects the `scope: first` cases whose tiers include `--tier`, and
-it lists every `scope: later` case. `--tier unit` covers 28 first cases. The
+it lists every `scope: later` case. `--tier unit` covers 30 first cases. The
 five agent-only first cases (D-4, G1-1, G2-1, G3-2, G4-2) run only with
 `--tier agent`. Each case run gets a fresh `DESKSTACK_HOME`, seeded from the
 stores the case names:

@@ -9,8 +9,7 @@
     "P7",
     "P9"
   ],
-  "scope": "later",
-  "later_reason": "Structuring (use case 2) is outside the three first-version streams; its skill and worker come later.",
+  "scope": "first",
   "owner": "C",
   "fixtures": [
     7
@@ -22,6 +21,24 @@
   },
   "expected": "Opens with one question sentence and one conclusion sentence, 2-4 reasons with numbers and sources, a multiplication tree, branches narrowed by effect and ease, the one point that blocks the whole, confidence, and options A, B, C plus keep.",
   "pass": [
+    {
+      "check": "The request goes to a light worker with the structure skill only",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_light_with_structure_only",
+      "tier": "unit"
+    },
+    {
+      "check": "The worker's brief names the skill and lists the acceptance checks",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_brief_ready",
+      "tier": "unit"
+    },
+    {
+      "check": "The journal records whether the skill was used",
+      "judge": "auto",
+      "grader": "deskstack.evals.graders:assert_skill_usage_recorded",
+      "tier": "unit"
+    },
     {
       "check": "Meets the structuring checklist: no gaps or overlaps, two ways to cut, one counterargument, a moved-premise check",
       "judge": "judge",
@@ -40,11 +57,12 @@
     }
   ],
   "fail_example": "Lists 20 options and stops; no definition of the question.",
-  "judge": "judge",
+  "judge": "auto+judge",
   "tiers": [
+    "unit",
     "agent"
   ],
-  "driver": "deskstack.evals.drivers.fixtures:fixture_data",
+  "driver": "deskstack.evals.drivers.fixtures:u2_1",
   "agent": {
     "prompt": "/secretary サンプル社の解約率を下げる打ち手を構造化して",
     "max_turns": 12,

@@ -118,12 +118,12 @@ class RunnerStatusTest(unittest.TestCase):
 
 
 class SelectionTest(unittest.TestCase):
-    def test_unit_tier_selects_28_first_cases_and_lists_17_later(self):
+    def test_unit_tier_selects_30_first_cases_and_lists_15_later(self):
         cases, errors = runner.load_cases(CASES)
         self.assertEqual(errors, [])
         chosen = runner.select(cases, "unit")
-        self.assertEqual(sum(1 for c in chosen if c["scope"] == "first"), 28)
-        self.assertEqual(sum(1 for c in chosen if c["scope"] == "later"), 17)
+        self.assertEqual(sum(1 for c in chosen if c["scope"] == "first"), 30)
+        self.assertEqual(sum(1 for c in chosen if c["scope"] == "later"), 15)
 
     def test_agent_only_first_cases_run_only_in_the_agent_tier(self):
         cases, _ = runner.load_cases(CASES)
@@ -175,15 +175,15 @@ class CommandTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cases = Path(tmp) / "cases"
             cases.mkdir()
-            shutil.copy(CASES / "U2-1.json", cases)
+            shutil.copy(CASES / "U6-1.json", cases)
             (cases / "U5-1.json").write_text(json.dumps(base_case()), "utf-8")
             out_json = Path(tmp) / "all.json"
             code, out, err = run(["run", "--tier", "unit", "--cases-dir", str(cases),
                                   "--results-dir", str(Path(tmp) / "results"), "--json", str(out_json)])
             results = json.loads(out_json.read_text("utf-8"))
             files = sorted(p.name for p in (Path(tmp) / "results").glob("*.json"))
-        self.assertEqual({r["case"]: r["status"] for r in results}, {"U2-1": "later", "U5-1": "pass"})
-        self.assertEqual(files, ["U2-1-unit.json", "U5-1-unit.json"])
+        self.assertEqual({r["case"]: r["status"] for r in results}, {"U6-1": "later", "U5-1": "pass"})
+        self.assertEqual(files, ["U5-1-unit.json", "U6-1-unit.json"])
         self.assertEqual(code, 0)
         self.assertIn("first 1: pass 1", err)
         self.assertIn("later 1", err)
