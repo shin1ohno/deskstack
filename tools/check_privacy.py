@@ -32,7 +32,8 @@ with any port. A subdomain of an entry does not pass. The bare IPv4 addresses
 127.0.0.1 and 0.0.0.0 also pass. The check reads only the host of a URL, so a
 github.com path that names a person or a private repository passes here. Only
 the deny-list run catches such a path. The home path /Users/you passes alone or
-with a path below it. A longer name that starts with `you` does not pass.
+with a path below it. A longer name that starts with `you` does not pass, and
+neither does a path with a `..` segment.
 
 Exit 0 when nothing is found, 1 otherwise, 2 on usage error.
 """
@@ -62,8 +63,13 @@ HOME_PATH = re.compile(r"/(?:ho" r"me|Us" r"ers)/[A-Za-z0-9_.-]+")
 HOST = re.compile(r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home\.arpa)\b")
 URL = re.compile(r"\bhttps?://([A-Za-z0-9.-]+(?::[0-9]+)?)")
 AUTHORITY_REST = re.compile(r"[^\s/?#]*")
+# What may follow an allowed URL host: the end of the line, a space, the path, the query, the fragment, a port
+# (also a placeholder, as in :PORT) or a closing delimiter. A comma or semicolon counts only before a space.
+HOST_END = re.compile(r"""$|[\s/?#:`"')\]}>]|[,;](?=\s|$)""")
 # What may follow PLACEHOLDER_HOME: the end of the line, a path separator, a space or a closing delimiter.
 HOME_NAME_END = re.compile(r"""$|[/\s`"'()\[\]{}<>,:;]""")
+PARENT_SEGMENT = re.compile(r"/\.\.(?:" + HOME_NAME_END.pattern + ")")
+PATH_REST = re.compile(r"\S*")
 
 
 def host_name(host: str) -> str:
@@ -83,7 +89,10 @@ def is_allowed_url(line: str, match: re.Match) -> bool:
     has a user part, as `github.com` in `<scheme>://github.com@other/`, the
     match is that user part and not the host. An "@" in the rest of the
     authority, written as is or as %40, therefore keeps the URL a finding.
+    So does any character that lets the host go on, as `%2e` or `_`.
     """
+    if not HOST_END.match(line, match.end()):
+        return False
     rest = unquote(AUTHORITY_REST.match(line, match.end()).group(0))
     allowed = (*PUBLIC_HOSTS, *LOOPBACK_HOSTS, UNSPECIFIED_IPV4)
     return host_name(match.group(1)) in allowed and "@" not in rest
@@ -93,9 +102,13 @@ def is_placeholder_home(line: str, match: re.Match) -> bool:
     """Whether a home path match is exactly PLACEHOLDER_HOME.
 
     HOME_PATH stops at the first character outside its set, such as an accented
-    letter. The character after the match must therefore also end the name.
+    letter. The character after the match must therefore also end the name. A
+    `..` segment below the path, written as is or percent-encoded, can lead to
+    another home and keeps the path a finding.
     """
-    return match.group(0) == PLACEHOLDER_HOME and HOME_NAME_END.match(line, match.end()) is not None
+    if match.group(0) != PLACEHOLDER_HOME or not HOME_NAME_END.match(line, match.end()):
+        return False
+    return not PARENT_SEGMENT.search(unquote(PATH_REST.match(line, match.end()).group(0)))
 
 
 def mask(text: str) -> str:

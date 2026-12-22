@@ -85,7 +85,8 @@ validates the object additionally against the mapped definition.
     for `vendor/pstack/`.
   - `LOOPBACK_HOSTS`: `127.0.0.1` and `localhost`.
   - `UNSPECIFIED_IPV4`: `0.0.0.0`, bare or as a URL host.
-  - `PLACEHOLDER_HOME`: `/Users/you`, alone or with a path below it.
+  - `PLACEHOLDER_HOME`: `/Users/you`, alone or with a path below it that has no
+    `..` segment.
 
   A subdomain, another address or another home path stays a finding.
 - In commit messages only, the check also lets through a GitHub no-reply
