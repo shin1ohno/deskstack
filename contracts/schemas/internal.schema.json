@@ -59,11 +59,24 @@
         "merged": {"type": "boolean"}}}}}},
     "loops_config": {"type": "object", "required": ["loops"], "additionalProperties": false, "properties": {
       "loops": {"type": "array", "items": {"type": "object", "required": ["loop", "requires_any", "requires_all", "interval_minutes", "implemented"], "additionalProperties": false, "properties": {
-        "loop": {"enum": ["L1", "L2", "L3", "L4", "L5", "L6", "L7"]},
+        "loop": {"enum": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "morning", "evening"],
+          "description": "morning and evening are the two daily summaries."},
         "requires_any": {"type": "array", "items": {"type": "string"}},
         "requires_all": {"type": "array", "items": {"type": "string"}},
         "interval_minutes": {"type": "integer", "minimum": 10},
         "batch_at": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"},
-        "implemented": {"type": "boolean"}}}}}}
+        "schedule": {"$ref": "#/$defs/schedule"},
+        "implemented": {"type": "boolean"}}}}}},
+    "schedule": {"type": "object", "additionalProperties": false,
+      "description": "When a loop is due. The loop is due when any of every_minutes, at or after_event says so. When present, it replaces interval_minutes and batch_at.", "properties": {
+      "every_minutes": {"type": "integer", "minimum": 10, "maximum": 1440, "description": "Repeats inside working hours only."},
+      "at": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+        "description": "Local times. They may lie outside working hours."},
+      "weekdays": {"type": "array", "minItems": 1, "items": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+        "description": "Days on which every_minutes and at apply. Default: Monday to Friday."},
+      "after_event": {"type": "object", "required": ["event", "minutes"], "additionalProperties": false, "properties": {
+        "event": {"enum": ["meeting_end"]},
+        "minutes": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 0, "maximum": 1440},
+          "description": "Minutes after the event. A later entry is a second try when the earlier one found nothing."}}}}}
   }
 }
