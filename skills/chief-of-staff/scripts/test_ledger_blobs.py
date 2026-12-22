@@ -1005,6 +1005,11 @@ class WorkerS3BlobTest(worker.WorkerLedgerCase):
         self.config.update(blobs={"store": "s3"}, inproc_bucket=str(self.base / "bucket"),
                            ledger_root=str(self.tasks_root))
         self.config_path.write_text(json.dumps(self.config))
+        task_dir = self.tasks_root / worker.TASK
+        (task_dir / "evidence-roots-1.json").write_text(json.dumps({
+            "schema": "evidence-roots-v1", "task_id": worker.TASK, "attempt": 1, "nonce": worker.NONCE,
+            "roots": [str(task_dir.resolve())],
+        }), encoding="utf-8")
 
     def blob(self, path, env=None):
         return self.inbox("blob", "--task-dir", str(self.tasks_root / worker.TASK), "--task-id", worker.TASK,
@@ -1035,6 +1040,64 @@ class WorkerS3BlobTest(worker.WorkerLedgerCase):
         done = self.blob(self.tasks_root / worker.TASK / "task.json", env=env)
         self.assertEqual(done.returncode, 1)
         self.assertIn("COS_LEDGER_MODE=work", done.stderr)
+
+
+class RemoteStoreInboxTest(unittest.TestCase):
+    def test_inbox_blob_and_post_handle_stale_or_sqlite_export(self):
+        import shutil
+        import test_remote_store as trs
+        tmp = Path(tempfile.mkdtemp(prefix="cos-inbox-remote-"))
+        self.addCleanup(shutil.rmtree, tmp)
+        host = trs.Host(tmp, "remote")
+        cfg = json.loads(host.config.read_text(encoding="utf-8"))
+        cfg["blobs"] = {"store": "local"}
+        host.config.write_text(json.dumps(cfg), encoding="utf-8")
+        tid = "0123456789abcdef"
+        work_root = tmp / "work-root"
+        work_root.mkdir(mode=0o700)
+        live = {
+            **trs.new_task(tid),
+            "cwd": str(work_root),
+            "attempts": [{"number": 1, "nonce": "a" * 16,
+                          "execution_context": {"work_root": str(work_root), "execution_cwd": str(work_root)}}],
+        }
+        import item_store
+        import ledger_import
+        seed = tmp / "seed"
+        (seed / tid).mkdir(parents=True)
+        (seed / tid / "task.json").write_text(json.dumps(live), encoding="utf-8")
+        service = item_store.SqliteItemStore(host.service)
+        try:
+            ledger_import.import_ledger(seed, service)
+        finally:
+            service.close()
+        tdir = host.root / tid
+        tdir.mkdir(parents=True, exist_ok=True)
+        report = work_root / "report.md"
+        report.write_bytes(b"remote report\n")
+        env = {**os.environ, "COS_LEDGER_CONFIG": str(host.config), "COS_LEDGER_STATE": str(host.state)}
+        identity = ["--task-dir", str(tdir), "--task-id", tid, "--attempt", "1", "--nonce", "a" * 16]
+        posted = subprocess.run([sys.executable, str(INBOX), "post", *identity, "--kind", "note", "--text", "hi"],
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(posted.returncode, 0, posted.stderr)
+        stored = subprocess.run([sys.executable, str(INBOX), "blob", *identity, "--file", str(report)],
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(stored.returncode, 0, stored.stderr)
+        # In COS_LEDGER_MODE=work, inbox.py blob must use evidence-roots-1.json and refuse without it
+        # even if a stale task.json exists.
+        (tdir / "task.json").write_text(json.dumps(live), encoding="utf-8")
+        work_env = {**env, "COS_LEDGER_MODE": "work"}
+        refused = subprocess.run([sys.executable, str(INBOX), "blob", *identity, "--file", str(report)],
+                                 env=work_env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn("evidence-roots-1.json", refused.stdout + refused.stderr)
+        (tdir / "evidence-roots-1.json").write_text(json.dumps({
+            "schema": "evidence-roots-v1", "task_id": tid, "attempt": 1, "nonce": "a" * 16,
+            "roots": [str(tdir.resolve()), str(work_root.resolve())],
+        }), encoding="utf-8")
+        allowed = subprocess.run([sys.executable, str(INBOX), "blob", *identity, "--file", str(report)],
+                                 env=work_env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
 
 
 if __name__ == "__main__":

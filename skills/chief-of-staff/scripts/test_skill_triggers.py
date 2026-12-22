@@ -877,6 +877,41 @@ class ReferenceTest(unittest.TestCase):
         self.assertIn("one real task", flat[2])
         self.assertIn("No other dispatch starts until then", flat[2])
 
+    def test_remote_store_reads_task_kind_and_waivers_despite_stale_export(self):
+        tmp = Path(tempfile.mkdtemp(prefix="cos-st-remote-"))
+        self.addCleanup(shutil.rmtree, tmp)
+        import test_remote_store as trs
+        host = trs.Host(tmp, "remote")
+        tid = "0123456789abcdef"
+        stale = {
+            **trs.new_task(tid),
+            "task_kind": "build",
+            "attempts": [{"number": 1, "nonce": "a" * 16}],
+        }
+        authoritative = {
+            **stale,
+            "task_kind": "review",
+            "attempts": [{"number": 1, "nonce": "a" * 16,
+                          "skills_gate": {"waivers": [{"command": "check", "reason": "waived"}]}}],
+        }
+        import item_store
+        import ledger_import
+        seed = tmp / "seed"
+        (seed / tid).mkdir(parents=True)
+        (seed / tid / "task.json").write_text(json.dumps(authoritative), encoding="utf-8")
+        service = item_store.SqliteItemStore(host.service)
+        try:
+            ledger_import.import_ledger(seed, service)
+        finally:
+            service.close()
+        (host.root / tid).mkdir(parents=True, exist_ok=True)
+        (host.root / tid / "task.json").write_text(json.dumps(stale), encoding="utf-8")
+        with host.env():
+            self.assertEqual(st.task_kind(host.root / tid), "review")
+            waivers = st.gate_waivers(host.root / tid)
+        self.assertEqual(len(waivers), 1)
+        self.assertEqual(waivers[0]["reason"], "waived")
+
 
 if __name__ == "__main__":
     unittest.main()
