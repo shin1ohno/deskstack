@@ -13,11 +13,12 @@ invoke which function and what each execution role may write), then runs ledger_
 DynamoItemStore on TABLE.
 
 Function  Callers (client role)        Operations
-control   cos-ledger-controller        submit, lease, inbox_ack, journal, blob_commit, and the import route
+control   cos-ledger-controller        submit, lease, inbox_ack, journal, blob_commit, skills_record, and the
+                                       import route
 work      cos-ledger-worker w.<t>.<n>  post, put_state, publish_envelope, hook_event, blob_commit; only for
                                        the attempt <t>/<n> its session name carries (design 9.4)
 read      controller or reader         task, record, task_list, head, live, done, open_prs, facts, inbox,
-                                       journal_lines, changes
+                                       journal_lines, changes, skills_records
 
 The operations of the M9 contract (a service that is authoritative for the task record):
 - lease with a request_id ([A-Za-z0-9_-]{8,64}) answers {"epoch", "replayed"}; a resend of the claim that holds
@@ -28,6 +29,14 @@ The operations of the M9 contract (a service that is authoritative for the task 
 - record answers {"task_id", "seq", "sha256", "task"}; sha256 is ledger_model.task_digest of the task.
 - task_list answers {"tasks": [id, ...], "next": id or null}: the ids after `after` in ascending order, at most
   `limit` of them (1 to TASK_LIST_MAX, default TASK_LIST_DEFAULT); next is the `after` of the next page.
+
+The skills records (one per received attempt, ledger_model.skills_record_problem):
+- skills_record {"controller", "record"} answers {"key", "existing", "applied"}. The controller must own the task,
+  and the task must have the record's attempt.
+  applied is false when a record received at the same time or later is stored; one receive time with another body is
+  409.
+- skills_records {"month": "YYYY-MM", "after", "limit"} answers {"records": [...], "next": key or null}, by task and
+  attempt; limit is 1 to ledger_model.SKILLS_PAGE_MAX.
 
 The caller must be a role session of this function's own AWS account (taken from the invoked function ARN in
 the Lambda context, or requestContext.accountId). A controller session acts only as the controllers its
@@ -93,10 +102,10 @@ TASK_LIST_MAX = 1000
 TASK_LIST_AFTER_LIMIT = 128                # bytes; a task id is 16
 WORKER_SESSION = re.compile(r"w\.([a-f0-9]{16})\.([1-9][0-9]{0,3})")   # design 9.4: w.<task16>.<n>
 RETRY_AFTER = {"busy": "1", "throttled": "2", "network": "1"}
-CONTROL_OPS = frozenset({"submit", "lease", "inbox_ack", "journal", "blob_commit", "import"})
+CONTROL_OPS = frozenset({"submit", "lease", "inbox_ack", "journal", "blob_commit", "skills_record", "import"})
 WORK_OPS = frozenset({"post", "put_state", "publish_envelope", "hook_event", "blob_commit"})
 READ_OPS = frozenset({"task", "record", "task_list", "head", "live", "done", "open_prs", "facts", "inbox",
-                      "journal_lines", "changes"})
+                      "journal_lines", "changes", "skills_records"})
 AUTHZ = {
     "control": ({"controller"}, CONTROL_OPS),
     "work": ({"worker"}, WORK_OPS),
@@ -227,6 +236,10 @@ def op_blob_commit(ledger, request, _caller):
                                       _text(request, "location", required=False, default="")))
 
 
+def op_skills_record(ledger, request, caller):
+    return _posted(ledger.skills_record(_own(caller, _text(request, "controller")), _arg(request, "record", (dict,))))
+
+
 def _scoped(request, caller):
     """The worker's (task, attempt) comes from its session name; a body that names another one is refused."""
     task_id, attempt = caller.scope
@@ -317,6 +330,11 @@ def op_journal_lines(ledger, request, _caller):
 def op_changes(ledger, request, _caller):
     found, cursor = ledger.changes(_arg(request, "cursor", (dict,), required=False), max_hours=CHANGES_MAX_HOURS)
     return {"changes": found, "cursor": cursor}
+
+
+def op_skills_records(ledger, request, _caller):
+    return ledger.skills_records(_text(request, "month"), _text(request, "after", required=False),
+                                 _int(request, "limit", required=False, default=model.SKILLS_PAGE_DEFAULT))
 
 
 OPERATIONS = {name[3:]: value for name, value in globals().items() if name.startswith("op_")}
@@ -448,7 +466,7 @@ def _dispatch(event, role, caller_arn, store, ledger_factory, note, account, leg
         if session is None:
             raise Denied("a worker session name is w.<task>.<attempt>")
         caller.scope = (session.group(1), int(session.group(2)))
-    command = request.get("command")
+    command = request.get("command", request.get("record"))   # a skills record names its task inside, as a command does
     task_id = command.get("task_id") if isinstance(command, dict) else request.get("task_id")
     if isinstance(task_id, str) and model.TASK_ID.fullmatch(task_id):
         note["task_id"] = task_id

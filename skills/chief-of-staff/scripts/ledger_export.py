@@ -4,8 +4,9 @@
 The exporter enumerates tasks, lineages and journal days through the IDX# partitions and writes
 <task>/task.json (render_task of the replayed events), inbox/ and inbox/read/ messages, checklist-,
 state-, digest-, events- and envelope- files, check evidence from local blobs, .quota-lineage chains,
-linear-*.json, journal/*.md and items/events.jsonl. Files are written 0600 in 0700 directories through a temporary file and
-a rename. The destination must be empty or absent: export never merges into a live ledger.
+linear-*.json, journal/*.md, items/events.jsonl and skills-records/<month>.jsonl. Files are written 0600 in 0700
+directories through a temporary file and a rename. The destination must be empty or absent: export never merges into a
+live ledger.
 
 With --from service the source is the ledger service that the client config names, and only the task records are
 exported (M9 plan d6f96c738c684dad T5): the other files of a ledger stay on the host. The export calls two read
@@ -25,7 +26,7 @@ import tempfile
 import time
 
 import ledger_model as model
-from ledger_import import ITEM_LOG, ITEMS_DIR, RECORDS, body_bytes
+from ledger_import import ITEM_LOG, ITEMS_DIR, RECORDS, SKILLS_DIR, body_bytes, skills_file
 from item_store import SqliteItemStore
 
 WORKER_NAMES = {"CHK": "checklist-{n}.json", "HOOK": "state-{n}.json", "DIG": "digest-{n}.json",
@@ -123,6 +124,13 @@ def export_ledger(store, dest, blob_dir=None):
     items = export_items(store, dest)
     if items:
         receipt.update(files=files + 1, items=items)
+    months = store.query("IDX#SKR")
+    if months:
+        receipt.update(files=receipt["files"] + len(months), skills_records=0)
+    for month in months:
+        rows = store.query(model.skills_month_pk(month["month"]))
+        write_file(dest / SKILLS_DIR / (month["month"] + ".jsonl"), skills_file(rows))
+        receipt["skills_records"] += len(rows)
     return receipt
 
 

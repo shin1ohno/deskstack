@@ -246,6 +246,18 @@ class SqliteStore:
         with kernel_errors():
             item_store_append(self.items, event, expected_seq)
 
+    # --- skills records -----------------------------------------------------------------
+
+    def skills_record(self, controller, record):
+        """Store one received attempt's skills record (LocalLedger.skills_record); ValueError when it is refused."""
+        with kernel_errors():
+            return self.ledger.skills_record(controller, record)
+
+    def skills_records(self, month, after=None, limit=model.SKILLS_PAGE_DEFAULT):
+        """One page of a month's skills records (LocalLedger.skills_records)."""
+        with kernel_errors():
+            return self.ledger.skills_records(month, after, limit)
+
     # --- named records ------------------------------------------------------------------
 
     @staticmethod

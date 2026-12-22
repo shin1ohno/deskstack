@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conservation checks C1-C10, C12 and C14 (first ledger design section 9, adapted by the ledger design section 14).
+"""Conservation checks C1-C10, C12, C14 and C15 (first ledger design section 9, adapted by the ledger design section 14).
 
 The checks compare a frozen copy of the file ledger with the items an import produced and with the files
 an export wrote back. Each check returns pass/fail and the counts behind it; `negative_controls` injects
@@ -21,7 +21,8 @@ the service gave no complete answer, so there is no verdict. A task that changes
 
 C11 (restore drill) and C13 (work boundary) run at M4w/M12 and are not part of this module. C14 is the item version
 (unified ledger, plan section 4.2): the item records of the frozen copy against the store's, event for event. It runs
-only when the frozen copy or the store holds an item, so a ledger without items reports C1-C10 as before.
+only when the frozen copy or the store holds an item, so a ledger without items reports C1-C10 as before. C15 compares
+the skills records in the same way, and runs only when either side holds one.
 """
 
 import argparse
@@ -38,8 +39,8 @@ import sys
 
 import ledger_model as model
 from ledger_export import PACE_SECONDS, empty_directory, export_ledger, with_service, write_file
-from ledger_import import Importer, ITEM_LOG, ITEMS_DIR, TASK_DIR, WORKER_FILES, INBOX_ATTEMPT, RECORDS, body_bytes, \
-    evidence_paths
+from ledger_import import Importer, ITEM_LOG, ITEMS_DIR, SKILLS_DIR, TASK_DIR, WORKER_FILES, INBOX_ATTEMPT, RECORDS, \
+    body_bytes, evidence_paths
 from ledger_core import item_store_events
 from item_store import SqliteItemStore
 from ledger_store import OWNER_INDEX
@@ -96,6 +97,7 @@ def freeze(source, dest):
     importer.records(root)
     importer.journal(root)
     importer.items(root)
+    importer.skills_records(root)
     # A file that the importer reads but cannot parse is in the copy too, and the import of the copy reports it.
     beside = {path.relative_to(source) for folder in {Path(), *(name.parent for name in kept)}
               for path in (source / folder).iterdir() if path.is_file()}
@@ -447,6 +449,31 @@ def c14_items(frozen_root, store):
     return result("C14 items", failures, items=len(want), events=len(frozen))
 
 
+def frozen_skills_records(root):
+    """{month: [line, ...]} of <root>/skills-records/<month>.jsonl; {} when the ledger has no skills record."""
+    return {path.stem: path.read_bytes().decode("utf-8").split("\n")[:-1]
+            for path in sorted((Path(root) / SKILLS_DIR).glob("*.jsonl"))}
+
+
+def c15_skills_records(frozen_root, store):
+    """C15 skills records: the store lists the frozen months and no other, and holds each frozen record with the same
+    text, at the key and with the receive time that the text gives."""
+    frozen = frozen_skills_records(frozen_root)
+    listed = {row["month"] for row in store.query("IDX#SKR")}
+    failures = [{"month": month, "frozen": month in frozen, "listed": month in listed}
+                for month in sorted(set(frozen) ^ listed)]
+    for month, lines in frozen.items():
+        try:
+            want = [model.skills_record_item(json.loads(line)) for line in lines]
+        except (ValueError, model.Rejected) as error:
+            failures.append({"month": month, "error": str(error)})
+            continue
+        have = store.query(model.skills_month_pk(month))
+        if have != want or [row["doc"] for row in have] != lines:
+            failures.append({"month": month, "frozen": len(want), "store": len(have)})
+    return result("C15 skills records", failures, records=sum(map(len, frozen.values())), months=len(frozen))
+
+
 def _by_item(events):
     by_item = {}
     for event in events:
@@ -503,6 +530,8 @@ def run_all(frozen_root, store, blob_dir, work):
     if frozen_item_lines(frozen_root) or item_store_events(store):
         # C14 only where a side holds an item, so a ledger without items reports C1-C10 as before.
         checks.append(c14_items(frozen_root, store))
+    if frozen_skills_records(frozen_root) or store.query("IDX#SKR"):
+        checks.append(c15_skills_records(frozen_root, store))
     return {"export": export_receipt, "checks": checks}
 
 
@@ -583,6 +612,8 @@ def negative_controls(frozen_root, store_path, blob_dir, work):
             lambda s: c10_round_trip(frozen_root, export_of(s, "c10"), frozen))
     if frozen_item_lines(frozen_root):
         control("C14 lost item event", drop("ITEM#%|EV#%"), lambda s: c14_items(frozen_root, s))
+    if frozen_skills_records(frozen_root):
+        control("C15 lost skills record", drop("SKR#%|%"), lambda s: c15_skills_records(frozen_root, s))
     return outcomes
 
 
