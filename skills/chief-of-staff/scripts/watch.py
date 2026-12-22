@@ -208,20 +208,14 @@ def scan(store):
 
 def known_envelope_digests(task, attempt):
     """SHA-256 digests of envelopes already received or invalidated for this attempt."""
-    digests = set()
-    if isinstance(task.get("envelope_sha256"), str):
-        digests.add(task["envelope_sha256"])
-    for key in ("envelope_sha256", "previous_envelope_sha256", "invalidated_envelope_sha256"):
-        value = attempt.get(key)
-        if isinstance(value, str):
-            digests.add(value)
-    for entry in task.get("history") or ():
-        if isinstance(entry, dict) and entry.get("attempt") in (None, attempt.get("number")):
-            for key in ("envelope_sha256", "previous_envelope_sha256", "invalidated_envelope_sha256"):
-                value = entry.get(key)
-                if isinstance(value, str):
-                    digests.add(value)
-    return frozenset(digests)
+    records = [attempt] + [entry for entry in task.get("history") or ()
+                           if isinstance(entry, dict) and entry.get("attempt") in (None, attempt.get("number"))]
+    values = [task.get("envelope_sha256")]
+    for record in records:
+        values += [record.get("envelope_sha256"), record.get("previous_envelope_sha256")]
+        invalidated = record.get("invalidated_envelope_sha256")   # a list (tasks.py bind --rebind)
+        values += invalidated if isinstance(invalidated, list) else [invalidated]
+    return frozenset(value for value in values if isinstance(value, str))
 
 
 def live_item(task, name):

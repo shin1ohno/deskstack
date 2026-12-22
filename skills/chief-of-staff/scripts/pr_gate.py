@@ -228,8 +228,10 @@ def armed_entries(store, remote=False, owner=None):
     owner only spares that read the parsing of other controllers' tasks; some of theirs may still be returned."""
     if getattr(store, "backend", None) == "remote":
         try:
-            tasks = store.live_tasks(owner) if owner is not None else store.iter_tasks(skip_unreadable=True)
-            return [(task, entry) for task in tasks if isinstance(task, dict) for entry in task.get("pr") or []
+            # Not live_tasks: it lacks accepted, reported tasks, whose pull requests may still be open.
+            return [(task, entry) for task in store.iter_tasks(skip_unreadable=True)
+                    if isinstance(task, dict) and (owner is None or task.get("owner") == owner)
+                    for entry in task.get("pr") or []
                     if isinstance(entry, dict) and entry.get("deadline_at") and entry.get("head")]
         except (OSError, ValueError):
             pass
