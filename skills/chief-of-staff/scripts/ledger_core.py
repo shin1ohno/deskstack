@@ -1094,6 +1094,9 @@ def plan_skills_record(controller, item, snap):
         raise Rejected("unknown task")
     if head["owner"] != controller:
         raise Rejected("mutation requires this task's verified controller owner")
+    attempt = int(item["sk"].partition("#")[2])
+    if attempt > head["attempts_n"]:   # no condition below: the number of attempts only grows
+        raise Rejected(f"the task has no attempt {attempt}")
     response = {"key": list(key)}
     if held is not None and held["ver"] >= item["ver"]:
         if held["ver"] == item["ver"] and held["doc"] != item["doc"]:

@@ -1275,9 +1275,10 @@ ITEM_DEFAULT_NEXT_ACTION = {"decision_pending": "choose", "draft_pending": "appr
 # ---------------------------------------------------------------------------------------------------------
 # Skills records: the main points of one attempt's skills report, written when its envelope is received.
 #
-# One item per attempt, SKR#<month the attempt was created in>/<task>#<attempt>. The month comes from the attempt,
-# so a second receive of it replaces the same item. IDX#SKR lists the months. A record names no path: the keys of the
-# record, its entries and its waivers are closed, and the report's `path` and the waiver's `refused` are not among them.
+# One item per attempt, SKR#<UTC month the attempt was created in>/<task>#<attempt>. The month comes from the
+# attempt, so a second receive of it replaces the same item. IDX#SKR lists the months. A record names no path: the keys
+# of the record, its entries and its waivers are closed, and the report's `path` and the waiver's `refused` are not
+# among them.
 
 SKILLS_RECORD_SCHEMA = "skills-record-v1"
 SKILLS_RECORD_LIMIT = 16 * 1024      # canonical JSON; the largest of 228 real records was 6,132 bytes
@@ -1306,6 +1307,18 @@ def _epoch_ms(stamp):
         return None
 
 
+def _utc_month(stamp):
+    """The YYYY-MM of a STAMP in UTC, so that one instant has one month in every offset; None when it has none."""
+    from datetime import datetime, timezone
+    if _epoch_ms(stamp) is None:
+        return None
+    try:
+        utc = datetime.fromisoformat(stamp).astimezone(timezone.utc)
+    except OverflowError:   # the UTC time is outside the years 1 to 9999
+        return None
+    return f"{utc.year:04d}-{utc.month:02d}"
+
+
 def skills_record_problem(record):
     """None, or why record is not a skills-record-v1. The text names the field, never its value."""
     if not isinstance(record, dict) or set(record) != SKILLS_RECORD_KEYS:
@@ -1319,6 +1332,8 @@ def skills_record_problem(record):
     for name in ("attempt_created_at", "received_at"):
         if _epoch_ms(record[name]) is None:
             return f"a skills record's {name} is an RFC 3339 time with an offset"
+    if _utc_month(record["attempt_created_at"]) is None:
+        return "a skills record's attempt_created_at has no UTC month"
     line_sha = record["line_sha"]
     if line_sha is not None and not (isinstance(line_sha, str) and SHA256.fullmatch(line_sha)):
         return "a skills record's line_sha is a sha256 or null"
@@ -1355,6 +1370,6 @@ def skills_record_item(record):
     if problem:
         raise Rejected(problem)
     scan_secrets(record, "record")
-    return {"pk": skills_month_pk(record["attempt_created_at"][:7]),
+    return {"pk": skills_month_pk(_utc_month(record["attempt_created_at"])),
             "sk": f"{record['task_id']}#{record['attempt']:04d}",
             "doc": canonical(record), "ver": _epoch_ms(record["received_at"])}

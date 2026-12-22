@@ -31,7 +31,8 @@ The operations of the M9 contract (a service that is authoritative for the task 
   `limit` of them (1 to TASK_LIST_MAX, default TASK_LIST_DEFAULT); next is the `after` of the next page.
 
 The skills records (one per received attempt, ledger_model.skills_record_problem):
-- skills_record {"controller", "record"} answers {"key", "existing", "applied"}. The controller must own the task.
+- skills_record {"controller", "record"} answers {"key", "existing", "applied"}. The controller must own the task,
+  and the task must have the record's attempt.
   applied is false when a record received at the same time or later is stored; one receive time with another body is
   409.
 - skills_records {"month": "YYYY-MM", "after", "limit"} answers {"records": [...], "next": key or null}, by task and
