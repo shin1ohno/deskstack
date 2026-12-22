@@ -54,7 +54,10 @@ jobs:
           SPECS = (
               (skill_path, 'retro', ('description',), (
                   '## Workflow',
-                  '### Step 0: Recall Past Retro Records',
+                  '### Step 0a: Summarize Session Context',
+                  '### Step 0b: Collect Session Metrics',
+                  '### Step 0c: Recall Past Retro Records',
+                  '### Step 0d: Sweep Deflected / Dropped Review Findings',
                   '### Step 1: Launch Retrospective Agent',
                   '### Step 2: Persist the Full Retrospective to Memory',
                   '### Step 3: Present Findings',
@@ -95,6 +98,17 @@ jobs:
               return found
 
 
+          def step_ids(lines):
+              """Step identifiers from '### Step <id>:' headings outside fenced code blocks."""
+              ids, fenced = [], False
+              for line in lines:
+                  if line.startswith('```'):
+                      fenced = not fenced
+                  elif not fenced and line.startswith('### Step ') and ':' in line:
+                      ids.append(line[len('### Step '):].split(':', 1)[0].strip())
+              return ids
+
+
           problems = []
           for path, name, keys, sections in SPECS:
               with open(path, encoding='utf-8') as handle:
@@ -112,6 +126,14 @@ jobs:
               problems += [f'{path}: missing heading {section!r}' for section in sections if section not in present]
               if path == skill_path and not any(AGENT in line for line in body):
                   problems.append(f'{path}: does not name the {AGENT} agent it launches')
+              if path == skill_path:
+                  seen, dupes = set(), []
+                  for sid in step_ids(body):
+                      if sid in seen and sid not in dupes:
+                          dupes.append(sid)
+                      seen.add(sid)
+                  if dupes:
+                      problems.append(f'{path}: duplicate step number(s): {", ".join(dupes)}')
           for problem in problems:
               print(problem, file=sys.stderr)
           if problems:

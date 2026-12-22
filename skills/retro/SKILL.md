@@ -12,7 +12,7 @@ Analyze the current session's patterns and propose improvements to the Claude Co
 
 ## Workflow
 
-### Step 0: Summarize Session Context
+### Step 0a: Summarize Session Context
 
 Before launching the agent, compile a session summary to pass as context:
 
@@ -22,7 +22,7 @@ Before launching the agent, compile a session summary to pass as context:
 
 Format as a concise bullet list of session events.
 
-### Step 0: Collect Session Metrics
+### Step 0b: Collect Session Metrics
 
 Before launching the agent, gather quantitative metrics:
 
@@ -33,7 +33,7 @@ Before launching the agent, gather quantitative metrics:
 
 Include these metrics in the agent prompt as structured data.
 
-### Step 0: Recall Past Retro Records
+### Step 0c: Recall Past Retro Records
 
 Fetch prior retrospectives from the session's memory MCP (whichever memory connector this host registers):
 
@@ -42,7 +42,7 @@ Fetch prior retrospectives from the session's memory MCP (whichever memory conne
 
 If the memory connector is unavailable (auth expired, not registered), write "past retro records unavailable" into the agent prompt and continue — do not block the retrospective.
 
-### Step 0: Sweep Deflected / Dropped Review Findings
+### Step 0d: Sweep Deflected / Dropped Review Findings
 
 Before launching the agent, sweep the session for review findings that were surfaced but never acted on, so they are not silently lost:
 
