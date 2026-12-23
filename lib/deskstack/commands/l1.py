@@ -9,9 +9,16 @@
 
 State lives under DESKSTACK_HOME/briefs/<date>/: `run.json` (the latest run
 document, brief.schema.json), `packets/<event>.json` (material for
-meeting-prep), `plan.json` (notices planned by the last tick), `told.json`
-(meeting facts as last told), `filled.json` (facts of meetings whose brief
-meeting-prep filled) and `answer.json` (the owner's triage answer).
+meeting-prep, deleted the day after the meetings), `plan.json` (notices
+planned by the last tick), `told.json` (meeting facts as last told),
+`evening.json` (when an evening run last told about the day), `filled.json`
+(facts of meetings whose brief meeting-prep filled) and `answer.json` (the
+owner's triage answer).
+
+Every command that writes holds the turn of L1 (gate GT27,
+deskstack.loops.lease) and exits 3 when the run named by DESKSTACK_RUN is no
+longer the current one. `tick --closed` is the last step of an unattended
+run, so it also marks that run as succeeded.
 Machine output is JSON on stdout. Nothing is sent outward: skipping a
 meeting writes a draft through deskstack.outbound.propose.
 """
@@ -21,13 +28,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from deskstack import clock, decisions, ledger, notices, outbound, people, store
-from deskstack.connectors import STORES, ConnectorUnavailable, Query, open_connector
-from deskstack.loops import l1
+from deskstack import clock, decisions, ledger, outbound, people, store
+from deskstack.connectors import STORES, ConnectorIncomplete, ConnectorUnavailable, Query, open_connector
+from deskstack.loops import l1, lease
 
 SOURCE_REF = "L1:{date}"
 
@@ -70,6 +78,22 @@ def day_dir(day: str) -> Path:
     path = store.home() / "briefs" / day
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
+
+
+def sweep_packets(now: datetime) -> None:
+    """Delete the packets of past days: they hold mail and invitation texts that no later step reads."""
+    for folder in (store.home() / "briefs").glob("*/packets"):
+        try:
+            past = date.fromisoformat(folder.parent.name) < now.date()
+        except ValueError:
+            continue
+        if past:
+            shutil.rmtree(folder, onexc=_already_gone)
+
+
+def _already_gone(_function, _path, error) -> None:
+    if not isinstance(error, FileNotFoundError):  # another process sweeps the same folder
+        raise error
 
 
 def write_json(path: Path, obj) -> None:
@@ -134,9 +158,20 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
     if "calendar" not in connectors:
         return 1, {"error": "calendar is not available; loop L1 needs a calendar (U8-1)",
                    "missing_sources": ["calendar"]}
-    target = l1.target_date(now, day).isoformat()
-    day_after = datetime.combine(date.fromisoformat(target) + timedelta(days=1), time(), now.tzinfo)
-    events = connectors["calendar"].list(Query(until=day_after, limit=1000))
+    sweep_packets(now)
+    l1_config = {**l1.DEFAULT_CONFIG, **cfg.get("l1", {})}
+    target_day = l1.target_date(now, day, l1_config["batch_at"])
+    target = target_day.isoformat()
+    day_after = datetime.combine(target_day + timedelta(days=1), time(), now.tzinfo)
+    try:
+        events = connectors["calendar"].list(Query(until=day_after, limit=l1.READ_LIMIT))
+    except ConnectorIncomplete as exc:
+        # A cut text leaves every meeting in place. For any other reason a meeting may be missing, and the
+        # question, the briefs and the notices would all rest on a day that looks emptier than it is.
+        if exc.reason != "body_cut":
+            return 1, {"error": f"the calendar was read only in part ({exc.reason})",
+                       "missing_sources": ["calendar"]}
+        events = exc.records
     views = l1.classify_events(events, now, target)
     folder = day_dir(target)
     answer = read_json(folder / "answer.json")
@@ -159,7 +194,7 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
     ledger_now = _open_items()
     log = decisions.entries("decision")
     seen = [{"store": "calendar", "read_at": clock.stamp(now)}]
-    briefs = []
+    briefs, partial = [], set()
     filled = read_json(folder / "filled.json", {})
     for view in views:
         if view["class"] != "prepare":
@@ -173,6 +208,7 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
         else:
             briefs.append(skeleton)
         seen.extend(packet["seen"])
+        partial.update(packet["missing_sources"])
     seen_by_store = {}
     for entry in seen:
         seen_by_store[entry["store"]] = entry
@@ -188,14 +224,13 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
     write_json(folder / "run.json", doc)
 
     told = read_json(folder / "told.json", {})
-    plan = l1.notify_plan(views, now, cfg.get("l1"), previous_facts=told,
-                          watch_until=_watch_until(cfg))
-    write_json(folder / "plan.json", {"run_at": doc["run_at"], "plan": plan,
-                                      "facts": {v["event_id"]: v["facts"] for v in views}})
-    queued = []
-    if closed:
-        queued = l1.record_plan(plan, open_session=False)
-        _remember_told(folder, plan, {v["event_id"]: v["facts"] for v in views})
+    evening = read_json(folder / "evening.json")
+    plan = l1.notify_plan(views, now, l1_config, previous_facts=told, watch_until=_watch_until(cfg),
+                          evening_run=clock.parse(evening["run_at"]) if evening else None)
+    planned = {"run_at": doc["run_at"], "plan": plan, "facts": {v["event_id"]: v["facts"] for v in views},
+               "evening": l1.is_evening_run(now, target_day, l1_config["batch_at"])}
+    write_json(folder / "plan.json", planned)
+    queued = _give(folder, planned, open_session=False) if closed else []
     result = {
         "for_date": target, "run": f"briefs/{target}/run.json",
         "triage": [{k: r[k] for k in ("event_id", "title", "start", "class", "why")} for r in rows],
@@ -203,11 +238,16 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
             "item_id": question_item["item_id"], "text": question["text"], "options": question["options"]},
         "prepare": [{"event_id": b["event_id"],
                      "packet": f"briefs/{target}/packets/{_local(b['event_id'])}.json"} for b in briefs],
-        "missing_sources": sorted(set(STORES) - set(connectors)),
+        "missing_sources": sorted(set(STORES) - set(connectors) | partial),
         "planned_notices": [{k: p[k] for k in ("channel", "line")} for p in plan],
         "queued": len(queued),
     }
     return 0, result
+
+
+def _target(day: str | None) -> str:
+    batch_at = config().get("l1", {}).get("batch_at", l1.DEFAULT_CONFIG["batch_at"])
+    return l1.target_date(clock.now(), day, batch_at).isoformat()
 
 
 def _trigger(now, target: str) -> str:
@@ -227,12 +267,16 @@ def _brief_from_run(doc: dict | None, event_id: str) -> dict | None:
     return next((b for b in doc["briefs"] if b["event_id"] == event_id), None)
 
 
-def _remember_told(folder: Path, plan: list[dict], facts: dict) -> None:
+def _give(folder: Path, planned: dict, open_session: bool) -> list[dict]:
+    """Give the notices of a plan and remember what the owner knows after it."""
+    given = l1.record_plan(planned["plan"], open_session)
     told = read_json(folder / "told.json", {})
-    for notice in plan:
-        if notice["record"] and notice["event_id"]:
-            told[notice["event_id"]] = facts[notice["event_id"]]
+    for notice in given:
+        told[notice["event_id"]] = planned["facts"][notice["event_id"]]
     write_json(folder / "told.json", told)
+    if planned.get("evening"):
+        write_json(folder / "evening.json", {"run_at": planned["run_at"]})
+    return given
 
 
 # --------------------------------------------------------------------------
@@ -241,28 +285,35 @@ def _remember_told(folder: Path, plan: list[dict], facts: dict) -> None:
 
 def notify(day: str | None) -> tuple[int, dict]:
     """Record the notices the last tick planned and print them with their briefs."""
-    now = clock.now()
-    target = l1.target_date(now, day).isoformat()
+    target = _target(day)
     folder = day_dir(target)
     planned = read_json(folder / "plan.json")
     if planned is None:
         return 1, {"error": f"no tick has run for {target}"}
-    # Re-check each notice now: a notice recorded by an earlier notify is not told again (GT03).
-    fresh = [p for p in planned["plan"]
-             if not p["record"] or notices.should_notify(p["subject_key"], p["state_hash"])]
-    written = l1.record_plan(fresh, open_session=True)
-    _remember_told(folder, fresh, planned["facts"])
+    given = _give(folder, planned, open_session=True)
     run = read_json(folder / "run.json", {"briefs": []})
     briefs = {b["event_id"]: b for b in run["briefs"]}
     lines = []
-    for notice in fresh:
+    for notice in (p for p in planned["plan"] if p in given or not p["record"]):
         lines.append({"channel": notice["channel"], "line": notice["line"],
                       "brief": briefs.get(notice["event_id"]) if notice["event_id"] else None})
-    return 0, {"for_date": target, "notices": lines, "recorded": len(written)}
+    return 0, {"for_date": target, "notices": lines, "recorded": len(given)}
 
 
 # --------------------------------------------------------------------------
 # answer
+
+
+def _organizers(event_ids: list[str]) -> dict[str, str | None]:
+    """Who invited to each meeting. A meeting that cannot be read now is left out: its draft names nobody."""
+    calendar, found = open_all(config()).get("calendar"), {}
+    for event_id in event_ids if calendar else []:
+        try:
+            event = calendar.get(event_id)
+        except ConnectorUnavailable:
+            continue
+        found[event_id] = l1.organizer(event) if event else None
+    return found
 
 
 def answer(item_id: str, key: str) -> tuple[int, dict]:
@@ -281,6 +332,9 @@ def answer(item_id: str, key: str) -> tuple[int, dict]:
     folder = day_dir(target)
     run = read_json(folder / "run.json")
     b_means = "skip_read_only" if key == "B" and "出ない" in option["label"] else None
+    skipped = [row for row in run["triage"] if row["class"] == "read_only"] if b_means and run else []
+    # Every read comes before the first write, so a read that fails cannot leave the answer half recorded.
+    organizers = _organizers([row["event_id"] for row in skipped]) if skipped else {}
     decisions.record(f"{target} の会議の仕分け: {key}（{option['label']}）"[:200], "利用者の回答",
                      l1.SELF, {"kind": "conversation", "ref": f"deskstack l1 answer {item_id} {key}"},
                      item_id=item_id)
@@ -288,24 +342,17 @@ def answer(item_id: str, key: str) -> tuple[int, dict]:
     record = {"item_id": item_id, "key": key, "at": clock.stamp(), "b_means": b_means}
     write_json(folder / "answer.json", record)
     drafts = []
-    if b_means and run:
-        cfg = config()
-        connectors = open_all(cfg)
-        for row in run["triage"]:
-            if row["class"] != "read_only":
-                continue
-            event = connectors["calendar"].get(row["event_id"]) if "calendar" in connectors else None
-            organizer = l1.organizer(event) if event else None
-            target_people = {"record_id": row["event_id"], "description": f"{row['title']} の出欠"}
-            if organizer:
-                target_people["person_ids"] = [organizer]
-            draft = outbound.propose(
-                "calendar_respond", target_people,
-                {"subject": f"{row['title']}（{row['start'][:16].replace('T', ' ')}）の欠席と代理のご連絡",
-                 "text": "当日は出席できません。代理の参加か、資料での共有をお願いできますか。"},
-                "L1 の仕分けで利用者が「出ない」を選んだため（送るのは利用者）",
-                {"kind": "loop", "ref": SOURCE_REF.format(date=target)})
-            drafts.append(draft["id"])
+    for row in skipped:
+        target_people = {"record_id": row["event_id"], "description": f"{row['title']} の出欠"}
+        if organizers.get(row["event_id"]):
+            target_people["person_ids"] = [organizers[row["event_id"]]]
+        draft = outbound.propose(
+            "calendar_respond", target_people,
+            {"subject": f"{row['title']}（{row['start'][:16].replace('T', ' ')}）の欠席と代理のご連絡",
+             "text": "当日は出席できません。代理の参加か、資料での共有をお願いできますか。"},
+            "L1 の仕分けで利用者が「出ない」を選んだため（送るのは利用者）",
+            {"kind": "loop", "ref": SOURCE_REF.format(date=target)})
+        drafts.append(draft["id"])
     return 0, {"item_id": item_id, "key": key, "for_date": target, "drafts": drafts,
                "next": "deskstack l1 tick を回すと仕分けに反映されます"}
 
@@ -346,7 +393,7 @@ def validate_file(path: str) -> tuple[int, dict]:
 
 
 def show(day: str | None) -> tuple[int, dict]:
-    target = l1.target_date(clock.now(), day).isoformat()
+    target = _target(day)
     run = read_json(day_dir(target) / "run.json")
     return (0, run) if run else (1, {"error": f"no tick has run for {target}"})
 
@@ -363,6 +410,24 @@ def _day(text: str) -> str:
     except ValueError:
         pass
     raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {text!r}")
+
+
+def _write(args) -> tuple[int, dict]:
+    """The commands that write, each in the turn of L1. An owner's answer does not wait for a run to end."""
+    try:
+        with lease.writing(l1.LOOP, step=args.cmd != "answer") as held:
+            if args.cmd == "answer":
+                return answer(args.item_id, args.key)
+            if args.cmd == "brief":
+                return put_brief(args.date, args.file)
+            if args.cmd == "notify":
+                return notify(args.date)
+            code, result = tick(args.date, args.closed, args.trigger)
+            if args.closed and code == 0:
+                held.succeed()
+            return code, result
+    except lease.Refused as exc:
+        return exc.exit_code, {"error": f"[{exc.gate}] {exc}", "gate": exc.gate}
 
 
 def main(argv: list[str]) -> int:
@@ -389,18 +454,12 @@ def main(argv: list[str]) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
-    if args.cmd == "tick":
-        code, result = tick(args.date, args.closed, args.trigger)
-    elif args.cmd == "answer":
-        code, result = answer(args.item_id, args.key)
-    elif args.cmd == "brief":
-        code, result = put_brief(args.date, args.file)
-    elif args.cmd == "validate-brief":
+    if args.cmd == "validate-brief":
         code, result = validate_file(args.file)
-    elif args.cmd == "notify":
-        code, result = notify(args.date)
-    else:
+    elif args.cmd == "show":
         code, result = show(args.date)
+    else:
+        code, result = _write(args)
     if code and "error" in result:
         print(f"deskstack l1: {result['error']}", file=sys.stderr)
     out(result)

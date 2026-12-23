@@ -2,16 +2,19 @@
 
 Run it first when a session opens. Each queued notice is checked against the
 current state (gate GT25); resolved ones are dropped and the rest are shown
-once. Output is JSON: {"lines", "shown", "dropped"}.
+once. Output is JSON: {"lines", "shown", "dropped"}. With DESKSTACK_RUN set,
+the command exits 3 and shows nothing when that run is not a current one (gate GT27).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 
 from deskstack import clock, digest, ledger
 from deskstack.commands.l1 import config, open_all
+from deskstack.loops import lease
 
 
 def main(argv: list[str]) -> int:
@@ -22,7 +25,13 @@ def main(argv: list[str]) -> int:
         parser.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
-    result = digest.flush(clock.now(), open_all(config()), ledger.fold())
+    try:
+        with lease.writing(None):
+            result = digest.flush(clock.now(), open_all(config()), ledger.fold())
+    except lease.Refused as exc:
+        print(f"deskstack digest: [{exc.gate}] {exc}", file=sys.stderr)
+        print(json.dumps({"error": f"[{exc.gate}] {exc}", "gate": exc.gate}, ensure_ascii=False))
+        return exc.exit_code
     print(json.dumps({
         "lines": result["lines"],
         "shown": [e["subject_key"] for e in result["shown"]],
