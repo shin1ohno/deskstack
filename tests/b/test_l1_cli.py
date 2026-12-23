@@ -254,6 +254,77 @@ class CliTest(HomeCase):
             self.assertFalse(Path(home, "briefs").exists())
 
 
+class MovedBackTest(HomeCase):
+    """A meeting that moves while no session is open, and returns to where it was."""
+
+    def place(self, hour, **changes):
+        RECORDS["calendar"] = [event("launch", f"{DAY}T{hour:02}:00:00+09:00", f"{DAY}T{hour + 1:02}:00:00+09:00",
+                                     "ローンチ判断", people=(OGAWA,), **changes)]
+
+    def tick_closed(self, hour, **changes):
+        self.place(hour, **changes)
+        code, out = run(l1_cmd, "tick", "--closed")
+        self.assertEqual(code, 0)
+        return out
+
+    def opened(self):
+        """What the owner sees when a session opens."""
+        return run(digest_cmd, "flush")[1]["lines"][1:]
+
+    def test_a_move_the_owner_never_heard_of_is_not_told_after_it_was_undone(self):
+        self.tick_closed(10)
+        self.assertEqual(len(self.opened()), 1)
+        self.assertEqual(self.tick_closed(15)["queued"], 1)
+        self.assertEqual(self.tick_closed(10)["queued"], 0)
+        self.assertEqual(self.opened(), [])
+
+    def test_a_move_that_stays_is_told(self):
+        self.tick_closed(10)
+        self.opened()
+        self.tick_closed(15)
+        lines = self.opened()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("15:00 ローンチ判断: 時刻が変わりました", lines[0])
+
+    def test_only_the_last_place_is_told_when_nothing_was_told_before(self):
+        for hour in (10, 15, 10):
+            self.tick_closed(hour)
+        lines = self.opened()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("10:00 ローンチ判断", lines[0])
+        self.assertEqual(self.opened(), [])
+
+    def test_a_return_the_next_morning_replaces_what_the_evening_queued(self):
+        self.tick_closed(14)
+        self.tick_closed(17)
+        self.state.at("2027-01-13T08:00:00+09:00")
+        self.tick_closed(14)
+        lines = self.opened()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("14:00 ローンチ判断", lines[0])
+        self.assertNotIn("新しく入りました", lines[0])
+
+    def test_an_open_session_that_knows_the_place_drops_the_queued_move(self):
+        self.tick_closed(10)
+        self.opened()
+        self.tick_closed(15)
+        self.place(10)
+        self.assertEqual(run(l1_cmd, "tick")[0], 0)
+        self.assertEqual(run(l1_cmd, "notify")[1]["notices"], [])
+        self.assertEqual(self.opened(), [])
+
+    def test_a_later_change_does_not_name_the_move_that_was_undone(self):
+        self.tick_closed(10)
+        self.opened()
+        self.tick_closed(15)
+        self.tick_closed(10)
+        self.tick_closed(10, attachments=("launch-plan",))
+        lines = self.opened()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("資料が変わりました", lines[0])
+        self.assertNotIn("時刻", lines[0])
+
+
 class LeaseGateTest(HomeCase):
     def written(self):
         """Every file of the state directory except the run files."""
