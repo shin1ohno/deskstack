@@ -1,5 +1,7 @@
 """Importer, exporter and conservation checks on a small file ledger built like tasks.py writes it."""
 
+import argparse
+import collections
 import contextlib
 import hashlib
 import io
@@ -9,6 +11,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -430,6 +433,124 @@ class LargeSnapshotTests(unittest.TestCase):
         self.addCleanup(store.close)
         with self.assertRaisesRegex(model.Rejected, "event payload exceeds"):
             import_ledger(self.source, store, work / "blobs")
+
+
+OPENED = []   # the lists that opened_task_files fills now; an audit hook stays for the life of the process
+
+
+def note_open(event, args):
+    if event == "open" and OPENED and isinstance(args[0], (str, os.PathLike)):
+        path = Path(args[0])
+        if path.name == "task.json":
+            OPENED[-1][path.parent.name] += 1
+
+
+sys.addaudithook(note_open)
+
+
+@contextlib.contextmanager
+def opened_task_files():
+    """{task id: how many times its task.json was opened, under any root} while the block ran."""
+    OPENED.append(collections.Counter())
+    try:
+        yield OPENED[-1]
+    finally:
+        OPENED.pop()
+
+
+def add_request(root, number):
+    """One more task in root, with a lineage of its own that has one spent attempt. Its id."""
+    task_id = f"{number:016x}"
+    origin = {**ORIGIN, "request_key": f"added-{number}"}
+    lines, head = [], None
+    for sequence, entry in enumerate([{"kind": "member", "task_id": task_id, "origin_receipt_sha256": "d" * 64},
+                                      {"kind": "reserve", "task_id": task_id, "attempt": 1, "nonce": "1" * 16}], 1):
+        line, head = model.lineage_row(sequence, head, {**entry, "request_key": origin["request_key"],
+                                                        "action_id": origin["action_id"]})
+        lines.append(line)
+    task = json.loads((root / T2 / "task.json").read_bytes())
+    task.update(id=task_id, origin=origin, attempts=[{"number": 1, "nonce": "1" * 16, "created_at": "t"}],
+                lineage={"members": [task_id], "spent_attempts": 0, "history_complete": False, "index_head": head})
+    write(root / task_id / "task.json", model.render_task(task))
+    write(root / ".quota-lineage" / (model.lineage_origin_key(origin) + ".jsonl"), "".join(lines))
+    return task_id
+
+
+class ManyRequestsTests(unittest.TestCase):
+    """The checks on a ledger with more than one request: what they cost, and what C6 still has to find. A release
+    runs them on a copy of the whole ledger within a time limit."""
+
+    def ledger(self, requests):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        base.chmod(0o700)
+        self.frozen, self.exported, self.work = base / "frozen", base / "exported", base / "work"
+        self.frozen.mkdir(mode=0o700)
+        build_ledger(self.frozen)
+        self.added = [add_request(self.frozen, number) for number in range(1, requests + 1)]
+        store = SqliteItemStore(base / "ledger.sqlite3")
+        self.addCleanup(store.close)
+        self.assertEqual(import_ledger(self.frozen, store, base / "blobs")["errors"], [])
+        export_ledger(store, self.exported, base / "blobs")
+        self.store = store
+        self.tasks = conservation.frozen_tasks(self.frozen)
+
+    def lineage(self):
+        return conservation.c6_lineage(self.frozen, self.exported, self.tasks, self.store,
+                                       conservation.lineage_view(self.frozen, self.work)[0])
+
+    def test_c6_opens_a_task_file_as_often_for_many_requests_as_for_one(self):
+        opened = {}
+        for requests in (1, 6):
+            self.ledger(requests)
+            view, _copied = conservation.lineage_view(self.frozen, self.work)
+            with opened_task_files() as files:
+                verdict = conservation.c6_lineage(self.frozen, self.exported, self.tasks, self.store, view)
+            self.assertEqual((verdict["pass"], verdict["origins"], verdict["spent_compared"]),
+                             (True, requests + 1, requests + 1))
+            opened[requests] = files[T1]
+        self.assertGreater(opened[1], 0)
+        self.assertEqual(opened[6], opened[1])
+
+    def test_c10_builds_as_many_parsers_for_many_tasks_as_for_a_few(self):
+        built, init = {}, argparse.ArgumentParser.__init__
+        for requests in (1, 6):
+            self.ledger(requests)
+            with mock.patch.object(argparse.ArgumentParser, "__init__", autospec=True, side_effect=init) as parsers:
+                verdict = conservation.c10_round_trip(self.frozen, self.exported, self.tasks)
+            self.assertEqual((verdict["pass"], verdict["commands"], verdict["command_errors_both_sides"]),
+                             (True, requests + 3, 0))
+            built[requests] = parsers.call_count
+        self.assertGreater(built[1], 0)
+        self.assertEqual(built[6], built[1])
+
+    def test_c6_fails_for_the_one_request_with_another_member_that_gained_an_attempt_in_the_export(self):
+        self.ledger(3)
+        self.assertTrue(self.lineage()["pass"])
+        path = self.exported / T2 / "task.json"
+        task = json.loads(path.read_bytes())
+        task["attempts"].append({"number": 1, "nonce": "2" * 16, "created_at": "t"})
+        write(path, model.render_task(task))
+        self.assertEqual([(row["frozen_spent"], row["exported_spent"], row["store_spent"])
+                          for row in self.lineage()["failures"]], [(2, 3, 2)])
+
+    def test_c6_fails_when_the_export_lacks_a_member_of_a_lineage(self):
+        self.ledger(2)
+        path = self.exported / T2 / "task.json"
+        path.rename(path.with_name("task.json.lost"))
+        verdict = self.lineage()
+        self.assertEqual([(row["frozen_spent"], row["exported_spent"]) for row in verdict["failures"]],
+                         [(2, "error: lineage history is missing")])
+
+    def test_c6_fails_for_every_request_when_an_exported_task_file_is_torn(self):
+        self.ledger(2)
+        path = self.exported / self.added[0] / "task.json"
+        write(path, path.read_bytes()[:-40])
+        verdict = self.lineage()
+        self.assertEqual((verdict["origins"], verdict["failure_count"]), (3, 3))
+        self.assertEqual({row["exported_spent"][:7] for row in verdict["failures"]}, {"error: "})
+        self.assertEqual({type(row["frozen_spent"]) for row in verdict["failures"]}, {int})
 
 
 if __name__ == "__main__":
