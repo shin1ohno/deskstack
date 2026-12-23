@@ -64,12 +64,19 @@ def _locked(folder: Path):
 
 
 def _write(path: Path, text: str) -> None:
-    """Replace a file in one step. Callers hold a lock, so one temporary name is enough."""
+    """Replace a file in one step, also across a power cut. Callers hold a lock, so one temporary name is enough."""
     temp = path.with_suffix(".tmp")
     temp.unlink(missing_ok=True)
     with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as handle:
         handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(temp, path)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 def _numbers(folder: Path) -> list[int]:
@@ -77,7 +84,21 @@ def _numbers(folder: Path) -> list[int]:
 
 
 def _read(folder: Path, number: int) -> dict:
-    return json.loads((folder / f"{number}.json").read_text(encoding="utf-8"))
+    """One run. A file that cannot be read counts as an expired run.
+
+    A write replaces the whole file, so only a crash of the machine leaves such a file, and no process of
+    that run is left. Its number stays used, and the loop goes on.
+    """
+    path = folder / f"{number}.json"
+    try:
+        run = json.loads(path.read_text(encoding="utf-8"))
+        if not contracts.validate(run, contracts.load_schema("run")):
+            return run
+    except ValueError:
+        pass
+    written = clock.stamp(datetime.fromtimestamp(path.stat().st_mtime, clock.now().tzinfo))
+    return {"v": 1, "loop": folder.name, "run": number, "started_at": written, "expires_at": written,
+            "state": "expired"}
 
 
 def _save(folder: Path, run: dict) -> dict:
@@ -97,7 +118,8 @@ def _next_number() -> int:
     root = _folder()
     with _locked(root):
         counter = root / "counter"
-        used = [int(counter.read_text())] if counter.exists() else []
+        text = counter.read_text(errors="replace").strip() if counter.exists() else ""
+        used = [int(text)] if text.isascii() and text.isdecimal() else []
         used += [n for folder in root.iterdir() if folder.is_dir() for n in _numbers(folder)[:1]]
         number = max(used, default=0) + 1
         _write(counter, f"{number}\n")
@@ -229,6 +251,9 @@ def _member(folder: Path) -> Member:
         doc = json.loads((folder / "timetable.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return Member(None, False)
+    except ValueError:  # it may have said that the loop is off, so nobody but the owner replaces it
+        raise ValueError(f"the timetable of {folder.name} cannot be read; "
+                         f"set it again with: deskstack loops on|off {folder.name}") from None
     return Member(clock.parse(doc["since"]), doc["off"])
 
 
