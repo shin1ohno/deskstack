@@ -13,7 +13,7 @@ import json
 import sys
 
 from deskstack import clock, digest, ledger
-from deskstack.commands.l1 import config, open_all
+from deskstack.commands.l1 import config, open_all, saved_facts
 from deskstack.loops import lease
 
 
@@ -27,7 +27,7 @@ def main(argv: list[str]) -> int:
         return 2 if exc.code else 0
     try:
         with lease.writing(None):
-            result = digest.flush(clock.now(), open_all(config()), ledger.fold())
+            result = digest.flush(clock.now(), open_all(config()), ledger.fold(), saved_facts())
     except lease.Refused as exc:
         print(f"deskstack digest: [{exc.gate}] {exc}", file=sys.stderr)
         print(json.dumps({"error": f"[{exc.gate}] {exc}", "gate": exc.gate}, ensure_ascii=False))

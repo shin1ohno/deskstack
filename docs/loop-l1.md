@@ -83,10 +83,11 @@ These commands make the check before they write: `l1 tick`, `l1 notify`,
 `decide record`, `ledger open|update|close`, `board --fold`,
 `board --format agent-board-html`, `journal end`, `env probe` and
 `setup ask|approve|register`. `loops end` ends only the run it names.
-`loops off` and `loops on` are the owner's switches and check no number. A command that
-belongs to no single loop holds the lock of the loop whose run
-`DESKSTACK_RUN` names. Without `DESKSTACK_RUN` it takes no lock and never
-waits for a run. Commands that only read do not check.
+`loops off` and `loops on` refuse a number that is not the current run of that
+loop, and they always work without one. A command that belongs to no single
+loop holds the lock of the loop whose run `DESKSTACK_RUN` names. Without
+`DESKSTACK_RUN` it takes no lock and never waits for a run. Commands that only
+read do not check.
 
 ## Steps of one run
 
@@ -165,7 +166,7 @@ recorded.
 
 ## Flushing the queue (LC-1)
 
-`digest.flush(now, connectors, ledger_items)` reads every pending queue line
+`digest.flush(now, connectors, ledger_items, saved_facts)` reads every pending queue line
 in queue order and checks it before it is shown (gate GT25):
 
 | Recheck kind | Dropped as `resolved` when |
@@ -175,7 +176,11 @@ in queue order and checks it before it is shown (gate GT25):
 | `record_unchanged` | the record is gone, or was closed or cancelled after queueing; a record otherwise updated after queueing is dropped as `superseded` |
 | `always` | never |
 
-An older line about a subject that has a newer line is `superseded`. A line
+An older line about a subject that has a newer line is `superseded`. So is a
+line about a meeting that no longer starts at the time the line names. The next
+run tells the new time when the owner does not know it. The queued time comes
+from `told.json`, where the state hash of the line finds the facts. Without
+them the time is not compared. A line
 already told in an open session is `already_notified`. When the store cannot
 be read now, the line is shown with `（今の状態は未確認）` and is never dropped.
 Every shown line is recorded in `notices.jsonl` with channel `on_open`.

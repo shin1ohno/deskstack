@@ -478,6 +478,20 @@ def validate_brief(doc: dict, used_stores: list[str] | None = None) -> list[str]
 # 6. When to tell the owner
 
 
+def _state_hash(facts: dict, cls: str) -> str:
+    return notices.state_hash({"facts": facts, "class": cls})
+
+
+def queued_start(entry: dict, known: list[dict]) -> datetime | None:
+    """When the meeting of a queued notice was to start, as the notice says.
+
+    A queue line holds only the hash of its facts. `known` are the facts that runs saved; the ones with
+    that hash are those of the notice. None when no run saved them, for example for another loop.
+    """
+    facts = next((f for f in known if entry["state_hash"] in {_state_hash(f, cls) for cls in CLASS_JA}), None)
+    return clock.parse(facts["start"]) if facts else None
+
+
 def _subject_key(event_id: str) -> str:
     return f"l1:{event_id}".lower()[:120]
 
@@ -523,7 +537,7 @@ def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
         if start <= now:
             continue
         key = _subject_key(view["event_id"])
-        digest = notices.state_hash({"facts": view["facts"], "class": cls})
+        digest = _state_hash(view["facts"], cls)
         known = queued[key] == digest if key in queued else not notices.should_notify(key, digest)
         if known:
             continue

@@ -3,7 +3,8 @@
 Gate GT25: every queued notice is checked against the current state of what
 it is about before it is shown (principle 22). A notice whose subject has
 since been resolved is dropped with `dropped_reason: resolved`; an older
-notice about a subject that has a newer one is dropped as `superseded`; one
+notice about a subject that has a newer one, or about a meeting that is no
+longer at the time the notice names, is dropped as `superseded`; one
 the owner was already told in an open session is dropped as
 `already_notified`. Everything else is shown once, in the first output of
 the session, and recorded in notices.jsonl so it is not told again.
@@ -15,6 +16,7 @@ from datetime import datetime
 
 from deskstack import clock, notices
 from deskstack.connectors.base import ConnectorUnavailable
+from deskstack.loops import l1
 
 OPEN_STATES = ("todo", "doing", "waiting", "needs-user")
 
@@ -39,10 +41,12 @@ def _closed(record: dict) -> bool:
     return data.get("state") in ("done", "cancelled") or data.get("status") == "cancelled"
 
 
-def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> str:
+def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str, dict],
+            saved_facts: dict[str, list[dict]] | None = None) -> str:
     """'show', 'resolved', 'superseded' or 'unknown' for one queued notice.
 
-    `ledger_items` maps item_id to the folded current state of that item.
+    `ledger_items` maps item_id to the folded current state of that item, `saved_facts` an event id to the
+    meeting facts that runs saved for it. Without the facts of a notice its time is not compared.
     """
     rule = entry.get("recheck") or {"kind": "always"}
     kind, ref = rule.get("kind", "always"), rule.get("ref", "")
@@ -62,7 +66,10 @@ def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str
         data = record.get("data", {})
         if data.get("status") == "cancelled" or data.get("self_response") == "declined":
             return "resolved"
-        return "show" if clock.parse(data["start"]) > now else "resolved"
+        start, queued = clock.parse(data["start"]), l1.queued_start(entry, (saved_facts or {}).get(ref, []))
+        if start <= now:
+            return "resolved"
+        return "show" if queued in (None, start) else "superseded"  # the next run tells the new time
     if kind == "record_unchanged":
         if clock.parse(record["updated_at"]) <= clock.parse(entry["at"]):
             return "show"
@@ -70,7 +77,8 @@ def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str
     return "show"
 
 
-def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> dict:
+def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
+          saved_facts: dict[str, list[dict]] | None = None) -> dict:
     """Check every pending queued notice, close it in the queue, and return what to show.
 
     Returns {"lines": [...], "shown": [...], "dropped": [{entry, reason}], "unchecked": [...]}.
@@ -86,7 +94,7 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> dic
     for entry in pending:
         verdict = "superseded"
         if latest[entry["subject_key"]] is entry:
-            verdict = recheck(entry, now, connectors, ledger_items)
+            verdict = recheck(entry, now, connectors, ledger_items, saved_facts)
         line = entry["line"] if verdict != "unknown" else f"{entry['line']}（今の状態は未確認）"
         reason = verdict if verdict in ("resolved", "superseded") else None
         if reason is None and notices.claim(entry["loop"], entry["subject_key"], entry["state_hash"], "on_open",

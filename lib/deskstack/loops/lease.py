@@ -208,6 +208,15 @@ def _loop_of(number: int) -> str | None:
     return next((f.name for f in sorted(root.iterdir()) if f.is_dir() and number in _numbers(f)[:1]), None)
 
 
+def _own(folder: Path, named: str) -> dict:
+    """The current run of a loop, for a command that carries the number `named`. Callers hold the lock."""
+    current = _current(folder)
+    if current is None or str(current["run"]) != named or not live(current, clock.now()):
+        raise Refused(f"run {named!r} is not the current run of {folder.name}, has ended or is past its deadline; "
+                      f"start a new one with: deskstack loops begin {folder.name}")
+    return current
+
+
 @contextmanager
 def writing(loop: str | None, step: bool = True):
     """Hold the turn of `loop` for one write. Raises Refused before the write when the run lost its turn.
@@ -235,11 +244,7 @@ def writing(loop: str | None, step: bool = True):
         raise Refused(f"run {named!r} is not a current run; start a new one with: deskstack loops begin <loop>")
     folder = _folder(owner)
     with _locked(folder):
-        current = _current(folder)
-        if current is None or current["run"] != number or not live(current, clock.now()):
-            raise Refused(f"run {named!r} is not the current run of {owner}, has ended or is past its deadline; "
-                          f"start a new one with: deskstack loops begin {owner}")
-        yield Held(folder, current)
+        yield Held(folder, _own(folder, named))
 
 
 # --------------------------------------------------------------------------
@@ -274,10 +279,14 @@ def join(loop: str) -> None:
 
 
 def switch(loop: str, off: bool) -> None:
-    """Take a loop off the timetable and end its run, or put it back from now on."""
-    folder = _folder(loop)
+    """Take a loop off the timetable and end its run, or put it back from now on.
+
+    The owner's own command carries no run number and always works. With DESKSTACK_RUN set, only the
+    current run of this loop may do it.
+    """
+    folder, named = _folder(loop), os.environ.get("DESKSTACK_RUN")
     with _locked(folder):
-        current = _current(folder)
+        current = _own(folder, named) if named else _current(folder)
         if off and current:
             _end(folder, current, "failed")
         _set_member(folder, off)

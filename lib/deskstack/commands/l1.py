@@ -299,6 +299,15 @@ def _give(folder: Path, planned: dict, open_session: bool) -> list[dict]:
     return given
 
 
+def saved_facts() -> dict[str, list[dict]]:
+    """The facts that runs last queued or told, by event id. A meeting that changed its day has several."""
+    found: dict[str, list[dict]] = {}
+    for path in (store.home() / "briefs").glob("*/told.json"):
+        for event_id, facts in read_json(path).items():
+            found.setdefault(event_id, []).append(facts)
+    return found
+
+
 # --------------------------------------------------------------------------
 # notify
 
