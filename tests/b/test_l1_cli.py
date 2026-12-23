@@ -243,6 +243,32 @@ class CliTest(HomeCase):
         self.assertFalse((folder / "packets").exists())
         self.assertTrue((folder / "run.json").exists())
 
+    def test_a_sweep_ignores_a_packet_that_another_process_deletes_first(self):
+        folder = Path(self.home, "briefs", "2027-01-11", "packets")
+        folder.mkdir(parents=True)
+        for name in ("e1.json", "e2.json"):
+            (folder / name).write_text("{}", encoding="utf-8")
+        unlink = os.unlink
+
+        def raced(*args, **options):
+            unlink(*args, **options)   # the other process
+            unlink(*args, **options)
+
+        with mock.patch.object(os, "unlink", raced):
+            l1_cmd.sweep_packets(datetime.fromisoformat("2027-01-12T10:00:00+09:00"))
+        self.assertFalse(folder.exists())
+
+    def test_a_sweep_that_cannot_delete_a_packet_fails(self):
+        folder = Path(self.home, "briefs", "2027-01-11", "packets")
+        folder.mkdir(parents=True)
+        (folder / "e1.json").write_text("{}", encoding="utf-8")
+        folder.chmod(0o500)
+        try:
+            with self.assertRaises(PermissionError):
+                l1_cmd.sweep_packets(datetime.fromisoformat("2027-01-12T10:00:00+09:00"))
+        finally:
+            folder.chmod(0o700)
+
     def test_a_date_that_is_not_a_calendar_day_writes_nothing(self):
         with tempfile.TemporaryDirectory() as outer:
             home = Path(outer, "home")
