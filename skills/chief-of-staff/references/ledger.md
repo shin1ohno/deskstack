@@ -136,9 +136,8 @@ attempt and prints a check ID; (3) read the check output, then run
 envelope-v1 tasks (build/ops/plan/deferred) `accepted` is refused unless the
 current attempt's latest recorded check has exit status 0 and `--check` names
 it; read-only review tasks (`--task-kind review`, `repository_read`) skip
-`check`. A new attempt starts with no checks. Never chain the check, `check`
-and `accepted` in one command line: the ID exists so that acceptance follows
-reading the result.
+`check`. A new attempt starts with no checks. The ID exists so that acceptance
+follows reading the result.
 
 After a failed review use `update --state retry --note ... --evidence ...`; at
 the attempt limit it becomes `needs-user` automatically, and `attempt` refuses
@@ -166,16 +165,14 @@ same plan file; never run `prepare` again into the existing directory or
 silently switch to a default launch. For a changed launch choice, prepare into
 a new unique directory after reconciling the task.
 The default `list` includes unreported terminal results; call `reported` (it
-clears `report_pending`) only after delivering the update. Earlier status
-updates do not hide a later accepted result.
+clears `report_pending`) only after delivering the update.
 
 `list --owner` opens only that owner's task files while the disposable
 `<state-dir>/.owner-index` matches every `task.json`, else the whole ledger.
 
 `list --brief` prints only `id`, `topic`, `state`, `owner`, `linear`,
 `updated_at`, `report_pending`, `waiting_on` and `max_attempts` of each task, in
-place of the whole records; `waivers` is the same. Use `show <task-id>` for the
-rest of a record.
+place of the whole records; `waivers` is the same.
 
 For a verified pane move, use `bind <task-id> --owner <owner> --pane <new-pane>
 --rebind --evidence <observed-move>`; without `--rebind` a changed pane is refused.
@@ -184,9 +181,9 @@ are archived and cleared, so observe and review the replacement again. Fresh
 worker restrictions still apply to it, including panes recorded before a handoff
 across sockets. `--rebind` requires an already bound, different pane; the
 invalidated session log and envelope sha256 are refused on resubmission.
-Have the replacement worker write a fresh envelope with new evidence and summary;
-the old file under another name is not fresh. Re-arm the wait only after
-reconciling the old envelope file; its existence is not a new result.
+Have the replacement worker write a fresh envelope with new evidence and summary.
+Re-arm the wait only after reconciling the old envelope file; its existence is
+not a new result.
 
 Transfer ownership explicitly with `handoff <task-id> --owner <current-owner>
 --to <new-owner> --note <handoff-reason>`. Only the new owner can mutate afterward;
@@ -324,8 +321,10 @@ live tasks and those with a queued or parked request. Undo a run only with
 
 `"skills_records": "on"` in the client config lets a personal host (backend
 `dual` or `remote`) send the main points of received skills reports to the
-ledger service. The default is off, and no command sends one yet. The docstring
-of `scripts/ledger_client.py` has the details.
+ledger service. The default is off. On a dual host `receive` only queues the
+record; the next task write or `ledger_client.py drain` sends it. If queueing
+fails, `receive` still succeeds and says why in `skills_record_error`. The
+docstring of `scripts/ledger_client.py` has the details.
 
 ## Writing an independent check
 

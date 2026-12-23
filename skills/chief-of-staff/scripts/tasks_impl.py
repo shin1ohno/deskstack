@@ -1514,6 +1514,39 @@ def require_skills_record(root, task, attempt, args):
     return counts
 
 
+def hand_over_skills_record(root, task, counts):
+    """Give the main points of the attempt just received to the ledger service: through the outbox of a dual host,
+    directly where the service is authoritative. counts is what require_skills_record returned. Call it after
+    save_task, so that the service knows the attempt.
+
+    Returns None when the record is handed over and when this host sends none (a files ledger, or a client config
+    without "skills_records"), else one line that says why it is missing. Never raises: the receive stands."""
+    try:
+        store, keep = ledger_at(root), None
+        if service_authoritative(store):
+            if store.config.get("skills_records"):
+                keep = store.skills_record
+        else:
+            mirror = dual_mirror(root)
+            if mirror is not None and mirror.config.get("skills_records"):
+                keep = mirror.skills_received
+        if keep is None:
+            return None
+        attempt = task["attempts"][-1]
+        path = task_path(root, task["id"]).parent / ("skills-report-%d.json" % attempt["number"])
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            report = None   # a waived attempt may have no readable report; its waiver is still a record
+        answer = keep(task["owner"], load_ledger_client().skills_record(task, attempt, report, counts))
+        if not isinstance(answer, dict) or answer["stopped"] == "queued":   # only the mirror answers with a dict
+            return None
+        why = answer["stopped"] + ": " + answer.get("reason", "")
+    except Exception as error:  # noqa: BLE001 - the envelope is received; its record never fails the command
+        why = type(error).__name__ + ": " + str(error)
+    return " ".join(why.split())
+
+
 def clear_wait(task):
     """A wait-on record belongs to one needs-user period; any transition ends it."""
     return task.pop("waiting_on", None)
@@ -5018,6 +5051,9 @@ def run(args, root):
         result = {"task_id": task["id"], "state": task["state"], "envelope": envelope}
         if skills is not None:
             result["skills"] = skills
+        missing = hand_over_skills_record(root, task, skills)
+        if missing is not None:
+            result["skills_record_error"] = missing
         if stored:
             result["blobs"] = stored
         return result
