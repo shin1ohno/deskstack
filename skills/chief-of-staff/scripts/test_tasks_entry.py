@@ -129,7 +129,7 @@ record = lambda: {"state": "queued", "history": []}
 a, b = record(), record()
 one.event(a, "x"); two.event(b, "x")
 print(json.dumps({"patched": a["updated_at"], "other": b["updated_at"] == "patched", "name": tasks.run.__module__,
-                  "file": one.__file__.rsplit("/", 1)[1], "apart": one.COMMAND is not two.COMMAND,
+                  "file": one.__file__.rsplit("/", 1)[-1], "apart": one.COMMAND is not two.COMMAND,
                   "impl_imported": "tasks_impl" in sys.modules, "program": one.run.__code__.co_filename.rsplit("/", 1)[1]}))
 """)
         self.assertEqual(answer, {"patched": "patched", "other": False, "name": "tasks", "file": "tasks.py",
