@@ -15,7 +15,8 @@ from tests import REPO_ROOT
 WORKFLOW = (REPO_ROOT / ".github/workflows/cos.yml").read_text(encoding="utf-8")
 SCRIPTS = REPO_ROOT / "skills/chief-of-staff/scripts"
 VERDICTS = {"cos-ledger-tests": "ledger-tests", "cos-placement-mutations": "mutations"}
-GATES = {"placement": ("test_mutate_worker_placement", "GATES"), "quota-agy": ("test_mutate_quota_agy", "MUTATIONS")}
+# {gate: (runner, its list of mutants, the key of a mutant's name)}
+GATES = {"placement": ("test_mutate_worker_placement", "GATES", "id"), "quota-agy": ("test_mutate_quota_agy", "MUTATIONS", 0)}
 
 
 def job(name):
@@ -29,6 +30,12 @@ def matrix():
     for gate, shard, of in re.findall(r"^ +- \{gate: ([\w-]+), shard: (\d+), of: (\d+)\}$", job("mutations"), re.M):
         rows[gate].append((int(shard), int(of)))
     return rows
+
+
+def step(name, text):
+    """The text of the job's one step with this name."""
+    found, = [part for part in text.split("\n      - ") if part.startswith(f"name: {name}\n")]
+    return found.rstrip("\n") + "\n"
 
 
 def load(module):
@@ -48,15 +55,17 @@ class MutationShards(unittest.TestCase):
 
     def test_the_shards_deal_every_mutant_to_exactly_one_shard(self):
         for gate, shards in matrix().items():
-            name, attribute = GATES[gate]
+            name, attribute, key = GATES[gate]
             module = load(name)
             rows = getattr(module, attribute)
             self.assertGreater(len(rows), 400, gate)
             dealt = [id(row) for index, of in shards for row in rows[module.shard(f"{index}/{of}")]]
             self.assertEqual(sorted(dealt), sorted(id(row) for row in rows), gate)
+            # The runner compares the names of its own shard only.
+            self.assertEqual(len({row[key] for row in rows}), len(rows), f"{gate}: two mutants share a name")
 
     def test_a_shard_outside_the_range_is_refused(self):
-        for name, _ in GATES.values():
+        for name, _, _ in GATES.values():
             module = load(name)
             for text in ("0/3", "4/3", "1", "1/0", "a/b", ""):
                 with self.subTest(module=name, text=text), self.assertRaises(ValueError):
@@ -64,17 +73,22 @@ class MutationShards(unittest.TestCase):
 
     def test_each_gate_has_a_step_that_passes_its_shard_to_its_runner(self):
         # A step whose condition names no gate is skipped, and a job of skipped steps is green.
-        steps = job("mutations").split("\n      - ")
-        for gate, (name, _) in GATES.items():
-            step, = [step for step in steps if f"        if: matrix.gate == '{gate}'\n" in step]
-            command = re.search(rf"python3 \S*/{name}\.py\"(?:.*\\\n)*.*", step).group(0)
-            self.assertIn('--shard "$SHARD"', command)
+        for gate, (name, _, _) in GATES.items():
+            text = step(f"Chief of Staff {gate.replace('quota-agy', 'quota/agy')} mutation gate", job("mutations"))
+            self.assertEqual(re.findall(r"^        if: (.*)$", text, re.M), [f"matrix.gate == '{gate}'"])
+            self.assertIn("          SHARD: ${{ matrix.shard }}/${{ matrix.of }}\n", text)
+            command = re.search(rf"python3 \S*/{name}\.py\"(?:.*\\\n)*.*\n", text).group(0)
+            self.assertTrue(text.endswith(command), "the runner's exit status is not the step's")
+            self.assertTrue(command.endswith(' --shard "$SHARD"\n'), command)
 
 
 class LedgerShards(unittest.TestCase):
     def test_the_two_shards_run_every_test_file_once(self):
-        text = job("ledger-tests")
-        self.assertIn("        shard: [1, 2]\n", text)
+        self.assertIn("\n      matrix:\n        shard: [1, 2]\n    steps:\n", job("ledger-tests"))
+        text = step("Chief of Staff task ledger regression suite", job("ledger-tests"))
+        self.assertIn("          SHARD: ${{ matrix.shard }}\n", text)
+        self.assertNotIn("        if:", text)
+        self.assertTrue(text.endswith(' xargs -P 4 -n 1 python3 -m unittest -v < "$files"\n'), text)
         script = re.search(r"^ +find .*?(?= > \"\$files\")", text, re.M | re.S).group(0)
         listed = []
         for shard in ("1", "2"):
@@ -94,11 +108,13 @@ class Verdicts(unittest.TestCase):
             self.assertIn(f"    needs: {shards}\n    if: always()\n", text)
             self.assertIn(f"          RESULT: ${{{{ needs.{shards}.result }}}}\n", text)
             self.assertNotIn("continue-on-error", text + job(shards))
+            self.assertNotIn("        if:", text)
 
     def test_only_success_passes(self):
+        # GitHub reports 'abandoned', which its documentation does not list, when no runner takes a shard.
         for verdict in VERDICTS:
             script = re.search(r"^        run: (.*)$", job(verdict), re.M).group(1)
-            for result in ("success", "failure", "cancelled", "skipped", ""):
+            for result in ("success", "failure", "cancelled", "skipped", "abandoned", ""):
                 run = subprocess.run(["bash", "-e", "-c", script], capture_output=True,
                                      env={"PATH": "/usr/bin:/bin", "RESULT": result})
                 self.assertEqual(run.returncode == 0, result == "success", (verdict, result))
