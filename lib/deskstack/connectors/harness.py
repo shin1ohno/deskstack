@@ -1,0 +1,702 @@
+"""Harness connector: records the harness read through its own MCP connectors (contracts/connector.md).
+
+Three parts:
+
+1. Normalizers: one pure function per source tool, from the tool's answer to a `Page` of records.
+2. The stage: what one run read, under DESKSTACK_HOME/stage. `deskstack ingest` writes it.
+3. `HarnessConnector`: `list` and `get` over the stage.
+
+    stage/lock                    serializes writers
+    stage/runs/<run>/run.json     deadline, holder and end of the run
+    stage/runs/<run>/pages/       one file per tool answer: how far it got, subjects, people, times, links
+    stage/runs/<run>/bodies/      the texts of the same answers
+
+`bodies/` is deleted when the run ends. After a kill, the start of the next run deletes it. The rest is
+deleted INDEX_DAYS after the run last wrote. Text from a source is data: it is stored, never interpreted,
+and never part of an error message.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone, tzinfo
+from email.utils import parseaddr
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
+
+from deskstack import clock, contracts, people, store as state
+from deskstack.connectors.base import (STORES, ConnectorIncomplete, ConnectorUnavailable, Query,
+                                       ReadOnlyConnector)
+
+INDEX_DAYS = 14
+MAX_BODY = 100_000      # record.schema.json body.text
+MAX_TITLE = 200
+MAX_DISPLAY = 80
+MAX_PEOPLE = 1000
+MAX_FILE = 50_000_000   # bytes of a saved answer
+SELF = "p-self"
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+FAIL_REASONS = ("not_connected", "tool_error", "unreadable", "timed_out")
+MESSAGE_STORES = ("mail", "chat")  # a message never changes, so an earlier run's index stays true
+
+
+class Unreadable(Exception):
+    """The answer is not what this tool returns."""
+
+
+class RunClosed(Exception):
+    """The run was never opened, has ended or is past its deadline."""
+
+
+@dataclass(frozen=True)
+class Reader:
+    """What a normalizer may know besides the answer: the time, and who is who."""
+    now: datetime
+    people: dict[str, dict] = field(default_factory=dict)  # address -> entry of the people map
+    self_ids: frozenset[str] = frozenset()                 # the owner's addresses and account ids
+
+
+@dataclass(frozen=True)
+class Page:
+    """One tool answer. `token` and `next` chain the pages of one read."""
+    records: list[dict]
+    token: str | None = None                    # the page that was asked for; None is the first
+    next: str | None = None                     # the page that follows, when there is one
+    range: tuple[datetime, datetime] | None = None  # None: a detail read, which covers no period
+    unread: tuple[str, ...] = ()                # threads the answer names but does not return in full
+    fetched: str | None = None                  # the thread a detail read returned in full
+
+
+# --------------------------------------------------------------------------
+# 1. Normalizers
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def _text(value, limit: int) -> str:
+    """`value` as storable text. A lone surrogate, which JSON allows, would break every later write."""
+    return value[:limit].encode("utf-8", "replace").decode("utf-8") if isinstance(value, str) else ""
+
+
+def _line(value, limit: int) -> str:
+    return _text(" ".join(value.split()) if isinstance(value, str) else "", limit)
+
+
+def _source_id(row: dict) -> str:
+    value = row["id"]
+    if not isinstance(value, str) or not 0 < len(value) <= 1024:
+        raise Unreadable
+    return value
+
+
+def _rows(answer, key: str, envelope: frozenset[str]) -> list[dict]:
+    """The list under `key`. Without it the answer is empty only when it is `{}` or a known envelope."""
+    if not isinstance(answer, dict) or "error" in answer or "errors" in answer:
+        raise Unreadable
+    if key not in answer:
+        if answer and not answer.keys() & envelope:
+            raise Unreadable
+        return []
+    rows = answer[key]
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise Unreadable
+    return rows
+
+
+def _zone(name, fallback: tzinfo) -> tzinfo:
+    try:
+        return ZoneInfo(name) if name else fallback
+    except (KeyError, ValueError, OSError, TypeError):
+        return fallback
+
+
+def _moment(value: str, zone: tzinfo) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)).astimezone(zone)
+
+
+def _links(*candidates: tuple[str, object, object]) -> list[dict]:
+    """(rel, url, title) triples as links. Anything that is not one https URL is left out."""
+    links = []
+    for rel, url, title in candidates:
+        if isinstance(url, str) and len(url) <= 4000 and re.fullmatch(r"https://[^/\s]+(/\S*)?", url):
+            links.append({"rel": rel, "url": url, **({"title": _line(title, MAX_TITLE)} if title else {})})
+    return links[:20]
+
+
+def _body(text, whole: bool = True) -> dict:
+    kept = _text(text, MAX_BODY)
+    cut = isinstance(text, str) and len(text) > MAX_BODY
+    return {"role": "data", "text": kept, **({} if whole and not cut else {"truncated": True})}
+
+
+def _person(reader: Reader, account: str, name=None, is_self: bool = False) -> dict:
+    """A person by address or account id. Someone outside the people map gets a stable hashed id."""
+    account = account.strip().lower()
+    known = reader.people.get(account, {})
+    if is_self or account in reader.self_ids:
+        person_id = SELF
+    else:
+        person_id = known.get("person_id") or "p-" + _hash(account)
+    display = known.get("display") or _line(name, MAX_DISPLAY) or _line(account, MAX_DISPLAY)
+    person = {"person_id": person_id, "display": display}
+    if re.fullmatch(r"[^@\s]+@[^@\s]+", account) and len(account) <= 320:
+        person["address"] = account
+    return person
+
+
+def _record(store: str, kind: str, source_id: str, title, at: datetime, updated: datetime, **parts) -> dict:
+    return {"v": 1, "id": f"{store}:{_hash(source_id)}", "source_id": source_id, "store": store, "kind": kind,
+            "title": _line(title, MAX_TITLE), "at": clock.stamp(at), "updated_at": clock.stamp(updated), **parts}
+
+
+RESPONSES = {"accepted": "accepted", "declined": "declined", "tentative": "tentative",
+             "needsAction": "needs_action"}
+
+
+def _is_calendar(address: str) -> bool:
+    """Rooms and shared calendars have an address like a person's."""
+    return address.lower().endswith(".calendar.google.com")
+
+
+def _slot(slot: dict, zone: tzinfo) -> datetime:
+    if "dateTime" in slot:
+        return _moment(slot["dateTime"], _zone(slot.get("timeZone"), zone)).astimezone(zone)
+    return _moment(slot["date"], zone)
+
+
+def _event(row: dict, zone: tzinfo, reader: Reader) -> dict:
+    source_id = _source_id(row)
+    start, end = _slot(row["start"], zone), _slot(row["end"], zone)
+    organizer = row.get("organizer") or {}
+    host = (organizer.get("email") or "").lower()
+    attendees, response = [], None
+    for guest in row.get("attendees") or []:
+        address = guest.get("email") or ""
+        if guest.get("resource") or _is_calendar(address):
+            continue
+        entry = {"person": _person(reader, address or guest.get("displayName") or "", guest.get("displayName"),
+                                   bool(guest.get("self"))),
+                 "response": RESPONSES.get(guest.get("responseStatus"), "needs_action")}
+        if guest.get("organizer") or (host and address.lower() == host):
+            entry["organizer"] = True
+        if entry["person"]["person_id"] == SELF:
+            response = entry["response"]
+        attendees.append(entry)
+    if host and not organizer.get("self") and not _is_calendar(host) \
+            and not any(a.get("organizer") for a in attendees):
+        attendees.append({"person": _person(reader, host, organizer.get("displayName")),
+                          "response": "accepted", "organizer": True})
+    data = {"start": clock.stamp(start), "end": clock.stamp(end),
+            "self_response": response or ("accepted" if organizer.get("self") else "needs_action"),
+            "self_only": all(a["person"]["person_id"] == SELF for a in attendees),
+            "description": _text(row.get("description"), MAX_BODY),
+            "status": "cancelled" if row.get("status") == "cancelled" else "confirmed"}
+    if "date" in row["start"]:
+        data["all_day"] = True
+    if row.get("recurringEventId"):
+        # "This and following" edits continue a series under <id>_R<start>. It is still the same meeting.
+        data["series_id"] = "s-" + _hash(re.sub(r"_R\d{8}(T\d{6}Z?)?$", "", row["recurringEventId"]))
+    files = [("attachment", f.get("fileUrl") or f.get("url"), f.get("title")) for f in row.get("attachments") or []]
+    updated = row.get("updated") or row.get("created")
+    return _record("calendar", "event", source_id, row.get("summary"), start,
+                   _moment(updated, zone) if updated else start,
+                   people={"attendees": attendees[:MAX_PEOPLE]},
+                   links=_links(("self", row.get("htmlLink"), None), *files),
+                   body=_body(row.get("description")), data=data)
+
+
+def calendar_events(answer, args: dict, reader: Reader) -> Page:
+    """Google Calendar `list_events`. An empty period has no `events` key."""
+    rows = _rows(answer, "events", frozenset({"accessRole", "summary", "timeZone", "updated", "nextPageToken"}))
+    zone = _zone(answer.get("timeZone") or args.get("timeZone"), reader.now.tzinfo)
+    since = _moment(args["startTime"], zone) if args.get("startTime") else reader.now
+    until = _moment(args["endTime"], zone) if args.get("endTime") else since + timedelta(days=7)
+    # A cancelled occurrence may come without its times. There is no meeting to report then.
+    records = [_event(row, zone, reader) for row in rows if row.get("status") != "cancelled" or "start" in row]
+    return Page(records, args.get("pageToken") or None, answer.get("nextPageToken") or None, (since, until))
+
+
+MACHINE_LABELS = {"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES"}
+MACHINE_SENDER = re.compile(r"(no-?reply|do-?not-?reply|notifications?|mailer-daemon|postmaster|bounces?|"
+                            r"alerts?|newsletter)([+._-].*)?")
+
+
+def _message(row: dict, thread: dict, reader: Reader) -> dict:
+    source_id, zone = _source_id(row), reader.now.tzinfo
+    url = row.get("viewUrl") or thread.get("viewUrl")
+    # The link names the account it opens in, which is the owner's address.
+    owner = {a.lower() for a in parse_qs(urlsplit(url or "").query).get("authuser", []) if "@" in a}
+    reader = Reader(reader.now, reader.people, reader.self_ids | owner)
+    names = {n["emailAddress"].lower(): n.get("displayName") for n in row.get("addressDisplayNames") or []
+             if n.get("emailAddress")}
+
+    def person(value: str) -> dict:
+        name, address = parseaddr(value)
+        address = address or value
+        return _person(reader, address, name or names.get(address.lower()))
+
+    sender = person(row["sender"])
+    to = [person(v) for v in row.get("toRecipients") or []]
+    cc = [person(v) for v in row.get("ccRecipients") or []]
+    labels = set(row.get("labelIds") or [])
+    at = _moment(row["date"], zone)
+    local = sender.get("address", "").split("@")[0]
+    data = {"thread_id": "t-" + _hash(row.get("threadId") or _source_id(thread)),
+            "sent_by_self": "SENT" in labels or sender["person_id"] == SELF,
+            "direct_to_self": any(p["person_id"] == SELF for p in to),
+            "automated": bool(labels & MACHINE_LABELS or MACHINE_SENDER.fullmatch(local))}
+    files = _links(*(("attachment", url, f.get("filename")) for f in row.get("attachments") or []))
+    if files:
+        data["attachments"] = files
+    body = _body(row["plaintextBody"]) if "plaintextBody" in row else _body(row.get("snippet"), whole=False)
+    return _record("mail", "message", source_id, row.get("subject"), at, at,
+                   people={"from": sender, "to": to[:MAX_PEOPLE], "cc": cc[:MAX_PEOPLE]},
+                   links=_links(("self", url, None)), body=body, data=data)
+
+
+def _messages(thread: dict, reader: Reader) -> tuple[list[dict], bool]:
+    """The records of one thread, and whether every message the answer returned could be dated."""
+    rows = [m for m in thread.get("messages") or [] if "DRAFT" not in (m.get("labelIds") or [])]
+    dated = [m for m in rows if m.get("date")]
+    return [_message(m, thread, reader) for m in dated], len(dated) == len(rows)
+
+
+_DAY = re.compile(r"(?<![-\w])(after|newer|before|older):\"?(\d{4})[/-](\d{1,2})[/-](\d{1,2})")
+_SECONDS = re.compile(r"(?<![-\w])(after|newer|before|older):(\d{9,11})(?!\d)")
+_AGE = re.compile(r"(?<![-\w])(newer_than|older_than):(\d{1,5})([hdmy])")
+_UNIT = {"h": timedelta(hours=1), "d": timedelta(days=1), "m": timedelta(days=30), "y": timedelta(days=365)}
+
+
+def _mail_period(query: str, now: datetime) -> tuple[datetime, datetime]:
+    """The period a Gmail query names: from the epoch until now where it names no bound."""
+    bounds = [(word, datetime(int(y), int(m), int(d), tzinfo=now.tzinfo)) for word, y, m, d in _DAY.findall(query)]
+    bounds += [(word, datetime.fromtimestamp(int(s), now.tzinfo)) for word, s in _SECONDS.findall(query)]
+    bounds += [(word, now - int(n) * _UNIT[unit]) for word, n, unit in _AGE.findall(query)]
+    since = [at for word, at in bounds if word.startswith(("after", "newer"))]
+    until = [at for word, at in bounds if word.startswith(("before", "older"))]
+    return max(since, default=EPOCH), min([*until, now])
+
+
+def mail_search(answer, args: dict, reader: Reader) -> Page:
+    """Gmail `search_threads`. It returns at most five messages of a thread, and never a full text."""
+    rows = _rows(answer, "threads", frozenset({"resultCountEstimate", "nextPageToken", "omittedContent"}))
+    records, unread = [], []
+    for thread in rows:
+        found, dated = _messages(thread, reader)
+        records += found
+        if not dated or len(thread.get("messages") or []) < thread.get("messageCount", 1):
+            unread.append(_hash(_source_id(thread)))
+    return Page(records, args.get("pageToken") or None, answer.get("nextPageToken") or None,
+                _mail_period(str(args.get("query") or ""), reader.now), tuple(unread))
+
+
+def mail_thread(answer, args: dict, reader: Reader) -> Page:
+    """Gmail `get_thread`: every message of one thread, with its text."""
+    rows = _rows(answer, "messages", frozenset({"id"}))
+    records, dated = _messages(answer, reader)
+    if not rows or not dated:
+        raise Unreadable
+    return Page(records, fetched=_hash(_source_id(answer)))
+
+
+# Workflow state names are free text. These are Linear's defaults; any other name counts as open.
+STATES = {"in progress": "in_progress", "in review": "in_progress", "started": "in_progress",
+          "done": "done", "completed": "done",
+          "canceled": "cancelled", "cancelled": "cancelled", "duplicate": "cancelled"}
+
+
+def _issue(row: dict, mine: bool, reader: Reader) -> dict:
+    zone = reader.now.tzinfo
+    status = row.get("status")
+    status = status.get("name") if isinstance(status, dict) else status
+    updated = _moment(row["updatedAt"], zone)
+    assignee, creator = row.get("assignee") or {}, row.get("creator") or {}
+    data = {"key": row["identifier"], "state": STATES.get(str(status).lower(), "open"),
+            "assignee_is_self": bool(assignee) and (mine or str(assignee.get("id")).lower() in reader.self_ids)}
+    closed = row.get("completedAt") or row.get("canceledAt")
+    if closed:
+        data["closed_at"] = clock.stamp(_moment(closed, zone))
+    group = {"from": _person(reader, str(creator["id"]), creator.get("name"))} if creator.get("id") else {}
+    return _record("linear", "issue", _source_id(row), row["title"],
+                   _moment(row["createdAt"], zone) if row.get("createdAt") else updated, updated,
+                   people=group, links=_links(("self", row.get("url"), None)),
+                   body=_body(row.get("description"), whole="description" in row), data=data)
+
+
+def linear_issues(answer, args: dict, reader: Reader) -> Page:
+    """Linear `ListIssues`. The `User` view with facet `assigned` is read as the owner's own list."""
+    rows = _rows(answer, "issues", frozenset({"page", "totalCount", "generatedFilter"}))
+    view = args.get("view") or {}
+    mine = view.get("type") == "User" and view.get("facet") == "assigned"
+    page = answer.get("page") or {}
+    offset = page.get("offset", args.get("skip") or 0)
+    end = offset + page.get("count", len(rows))
+    more = page.get("hasMore") or end < answer.get("totalCount", 0)
+    return Page([_issue(row, mine, reader) for row in rows if not row.get("trashed")],
+                str(offset) if offset else None, str(end) if more else None, (EPOCH, reader.now))
+
+
+# Tool name -> (store, normalizer). Only tools whose real answers were seen. The Slack connector was signed
+# out then, so chat has no entry and stays unavailable.
+TOOLS = {
+    "mcp__claude_ai_Google_Calendar__list_events": ("calendar", calendar_events),
+    "mcp__claude_ai_Gmail__search_threads": ("mail", mail_search),
+    "mcp__claude_ai_Gmail__get_thread": ("mail", mail_thread),
+    "mcp__claude_ai_Linear__ListIssues": ("linear", linear_issues),
+}
+PAGING_ARGS = frozenset({"pageToken", "pageSize", "skip", "limit"})
+
+
+# --------------------------------------------------------------------------
+# From a hook event to a page
+
+
+SAVED_TO = re.compile(r"saved to:?\s*(/\S+)")
+
+
+def _saved_answer(note: str, transcript: str | None) -> str:
+    """The text of an answer the harness replaced by a note, read only from this session's own folder."""
+    match = SAVED_TO.search(note)
+    if not match or not transcript:
+        raise Unreadable
+    folder = Path(transcript).with_suffix("").resolve()
+    path = Path(match.group(1).rstrip(".,")).resolve()
+    if not path.is_relative_to(folder) or not path.is_file() or path.stat().st_size > MAX_FILE:
+        raise Unreadable
+    return path.read_text(encoding="utf-8")
+
+
+def _answer(response, transcript: str | None):
+    """The JSON value a tool answered: given as text, as text parts, or as a note that names a file."""
+    if isinstance(response, dict) and isinstance(response.get("content"), list):
+        response = response["content"]
+    if isinstance(response, list):
+        response = "".join(part["text"] for part in response if part.get("type") == "text")
+    if not isinstance(response, str):
+        return response
+    try:
+        value = json.loads(response)
+    except ValueError:
+        return _answer(_saved_answer(response, transcript), None)
+    return _answer(value, None) if isinstance(value, list) else value
+
+
+def read_event(event: dict, reader: Reader,
+               transcript: str | None = None) -> tuple[str, str, Page | None, str | None]:
+    """(store, read key, page, failure reason) of one hook event. KeyError when the tool is not a known read."""
+    store, normalize = TOOLS[event["tool_name"]]
+    args = event.get("tool_input") or {}
+    asked = {k: v for k, v in args.items() if k not in PAGING_ARGS}
+    key = _hash(json.dumps([event["tool_name"], asked], sort_keys=True))
+    if event.get("hook_event_name") == "PostToolUseFailure":
+        return store, key, None, "tool_error"
+    try:
+        page = normalize(_answer(event.get("tool_response"), transcript), args, reader)
+        schema = contracts.load_schema("record")
+        if any(contracts.validate(record, schema) for record in page.records):
+            raise Unreadable
+    except (Unreadable, KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError, RecursionError):
+        # The boundary: whatever is wrong with an answer, the source counts as not read.
+        return store, key, None, "unreadable"
+    return store, key, page, None
+
+
+# --------------------------------------------------------------------------
+# 2. The stage
+
+
+def _stage() -> Path:
+    root = state.home() / "stage"
+    for folder in (root, root / "runs"):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        folder.chmod(0o700)
+    return root
+
+
+@contextmanager
+def _locked():
+    fd = os.open(_stage() / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _write(path: Path, value) -> None:
+    """Write a file of mode 0600 in one step, so that a reader never sees a part of it."""
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.parent.chmod(0o700)
+    temp = path.with_suffix(".tmp")
+    temp.unlink(missing_ok=True)
+    # ASCII escapes keep any text writable, whatever the source sent.
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as handle:
+        json.dump(value, handle, separators=(",", ":"))
+    os.replace(temp, path)
+
+
+def _read(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _run_dir(run: int) -> Path:
+    return _stage() / "runs" / str(run)
+
+
+def _runs() -> list[int]:
+    """Every run on the stage, newest first."""
+    return sorted((int(p.name) for p in (_stage() / "runs").iterdir() if p.name.isdecimal()), reverse=True)
+
+
+def _run_state(run: int) -> dict | None:
+    try:
+        return _read(_run_dir(run) / "run.json")
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _open(run_state: dict | None, now: datetime) -> bool:
+    """A run is open until it ends, passes its deadline or loses its holder process."""
+    return (run_state is not None and not run_state["ended"] and now < clock.parse(run_state["expires_at"])
+            and (run_state["pid"] is None or _exists(run_state["pid"])))
+
+
+def _close(run: int, run_state: dict) -> None:
+    """Refuse further writes first, then delete the bodies. A second call finishes what a crash left."""
+    if not run_state["ended"]:
+        _write(_run_dir(run) / "run.json", {**run_state, "ended": True})
+    bodies = _run_dir(run) / "bodies"
+    if bodies.exists():
+        shutil.rmtree(bodies)
+
+
+def _sweep(now: datetime) -> None:
+    for run in _runs():
+        run_state = _run_state(run)
+        if run_state is None or clock.parse(run_state["written_at"]) <= now - timedelta(days=INDEX_DAYS):
+            shutil.rmtree(_run_dir(run))
+        elif not _open(run_state, now):
+            _close(run, run_state)
+
+
+def begin(run: int, expires_at: datetime, pid: int | None = None) -> None:
+    """Open a run, or move the deadline of an open one. Deletes what earlier runs left behind."""
+    now = clock.now()
+    with _locked():
+        _sweep(now)
+        run_state = _run_state(run)
+        if run_state is not None and run_state["ended"]:
+            raise RunClosed(run)
+        if run_state is not None and pid is None:
+            pid = run_state["pid"]
+        _run_dir(run).mkdir(mode=0o700, exist_ok=True)
+        _run_dir(run).chmod(0o700)
+        _write(_run_dir(run) / "run.json", {"expires_at": clock.stamp(expires_at), "pid": pid, "ended": False,
+                                            "written_at": clock.stamp(now)})
+
+
+def end(run: int) -> None:
+    """Delete the bodies of a run and refuse further writes to it."""
+    with _locked():
+        run_state = _run_state(run)
+        if run_state is not None:
+            _close(run, run_state)
+
+
+def _index(record: dict) -> dict:
+    """The part of a record that outlives its run: no body and no description."""
+    data = {k: v for k, v in record["data"].items() if k != "description"}
+    return {**record, "body": {"role": "data", "text": "", "truncated": True}, "data": data}
+
+
+def save(run: int, store: str, key: str, page: Page | None, failed: str | None = None) -> None:
+    """Add one tool answer, or one failure, to an open run."""
+    now = clock.now()
+    page = page or Page([])
+    with _locked():
+        run_state = _run_state(run)
+        if not _open(run_state, now):
+            raise RunClosed(run)
+        folder = _run_dir(run)
+        number = max((int(p.stem) for p in folder.glob("pages/*.json")), default=0) + 1
+        # The page file goes last: a crash before it leaves only a body file, which `end` and `begin` delete.
+        _write(folder / "bodies" / f"{number}.json",
+               {r["id"]: {"body": r["body"], "description": r["data"].get("description")} for r in page.records})
+        _write(folder / "pages" / f"{number}.json", {
+            "store": store, "read": key, "failed": failed, "read_at": clock.stamp(now), "token": page.token,
+            "next": page.next, "range": [clock.stamp(t) for t in page.range] if page.range else None,
+            "unread": list(page.unread), "fetched": page.fetched,
+            "cut": any(len(r["body"]["text"]) >= MAX_BODY for r in page.records),
+            "records": [_index(r) for r in page.records]})
+        _write(folder / "run.json", {**run_state, "written_at": clock.stamp(now)})
+
+
+def _pages(run: int, store: str | None = None) -> list[dict]:
+    """The answers of one run in the order they were saved, with their texts while the run keeps them."""
+    folder, pages = _run_dir(run), []
+    for path in sorted(folder.glob("pages/*.json"), key=lambda p: int(p.stem)):
+        try:
+            page = _read(path)
+        except FileNotFoundError:
+            continue  # its 14 days ended while this run was being read
+        if store is not None and page["store"] != store:
+            continue
+        try:
+            bodies = _read(folder / "bodies" / path.name)
+        except FileNotFoundError:
+            bodies = {}
+        for record in page["records"]:
+            kept = bodies.get(record["id"])
+            if kept:
+                record["body"] = kept["body"]
+                if kept["description"] is not None:
+                    record["data"]["description"] = kept["description"]
+        pages.append(page)
+    return pages
+
+
+ANY_READ = "*"  # the read key of a failure that names a store and no call
+
+
+def _fold(run: int, store: str, pages: list[dict]) -> tuple[dict, dict[str, dict]] | None:
+    """(batch.schema.json batch, records by id) of one store, or None when nobody read it.
+
+    Pages with one read key are one read: a first page starts it again, and the page its last page asked
+    for continues it. The store is complete when every read reached its last page and every thread a
+    search left out was read. When every read failed, the store failed.
+    """
+    reads: dict[str, dict] = {}  # read key -> {"failed": reason} or {"next": token, "pages": [...]}
+    for page in pages:
+        known = reads.get(page["read"])
+        if page["failed"]:
+            if page["token"] is None and (known is None or "failed" in known):
+                reads[page["read"]] = {"failed": page["failed"]}
+            continue
+        reads.pop(ANY_READ, None)
+        if page["token"] is None:
+            reads[page["read"]] = {"next": page["next"], "pages": [page]}
+        elif known is None or "failed" in known:
+            reads[page["read"]] = {"next": page["token"], "pages": [page]}  # its first page is missing
+        else:
+            if known["next"] == page["token"]:
+                known["next"] = page["next"]
+            known["pages"].append(page)
+    if not reads:
+        return None
+    good = [r for r in reads.values() if "failed" not in r]
+    used = [page for read in good for page in read["pages"]]
+    records: dict[str, dict] = {}
+    for record in (record for page in used for record in page["records"]):
+        before = records.get(record["id"])
+        if before and record["body"].get("truncated") and not before["body"].get("truncated"):
+            record = {**record, "body": before["body"]}
+        records[record["id"]] = record
+    ranges = [page["range"] for page in used if page["range"]]
+    unread = {t for page in used for t in page["unread"]} - {page["fetched"] for page in used}
+    now = pages[-1]["read_at"]
+    batch = {"v": 1, "run": run, "store": store, "read_at": now, "status": "complete", "count": len(records),
+             "range": {"since": min((r[0] for r in ranges), key=clock.parse, default=now),
+                       "until": min((r[1] for r in ranges), key=clock.parse, default=now)}}
+    if not good:
+        batch.update(status="failed", reason=next(iter(reads.values()))["failed"])
+    elif not ranges or unread or len(good) < len(reads) or any(r["next"] for r in good):
+        batch.update(status="truncated", reason="more_pages")
+    elif any(page["cut"] for page in used):
+        batch.update(status="truncated", reason="body_cut")
+    return batch, records
+
+
+def batches(run: int) -> list[dict]:
+    """One batch per store the run read or tried to read."""
+    folded = (_fold(run, store, _pages(run, store)) for store in STORES)
+    return [found[0] for found in folded if found]
+
+
+def reader(config: dict) -> Reader:
+    """The people map and the owner's accounts (config `self_ids`: addresses and account ids)."""
+    try:
+        known = people.load(config.get("map_dir")).people
+    except (people.MapError, ValueError):
+        known = ()
+    mine = {p["address"].lower() for p in known if p["role"] == "self" and "address" in p}
+    return Reader(clock.now(), {p["address"].lower(): p for p in known if "address" in p},
+                  frozenset(mine | {str(i).lower() for i in config.get("self_ids", [])}))
+
+
+# --------------------------------------------------------------------------
+# 3. The connector
+
+
+def _people_ids(record: dict) -> set[str]:
+    group = record["people"]
+    persons = [group["from"]] if "from" in group else []
+    persons += group.get("to", []) + group.get("cc", []) + [a["person"] for a in group.get("attendees", [])]
+    return {p["person_id"] for p in persons if "person_id" in p}
+
+
+def _matches(record: dict, query: Query) -> bool:
+    data = record["data"]
+    needle = query.text.casefold() if query.text is not None else ""
+    return ((query.since is None or clock.parse(record["updated_at"]) >= query.since)
+            and (query.until is None or clock.parse(record["at"]) < query.until)
+            and (not query.person_ids or bool(_people_ids(record) & set(query.person_ids)))
+            and (query.thread_id is None or data.get("thread_id") == query.thread_id)
+            and (query.series_id is None or data.get("series_id") == query.series_id)
+            and (needle in record["title"].casefold() or needle in record["body"]["text"].casefold()))
+
+
+class HarnessConnector(ReadOnlyConnector):
+    """What an open run read from one store. The run is DESKSTACK_RUN, else the newest open run with the store."""
+
+    def __init__(self, store: str, config: dict | None = None):
+        self.store = store
+        now, named = clock.now(), os.environ.get("DESKSTACK_RUN")
+        candidates = [run for run in _runs() if _open(_run_state(run), now) and named in (None, "", str(run))]
+        found = next((f for f in (_fold(run, store, _pages(run, store)) for run in candidates) if f), None)
+        if found is None:
+            raise ConnectorUnavailable(store, "no open run has read it")
+        batch, self._records = found
+        if batch["status"] == "failed":
+            raise ConnectorUnavailable(store, batch["reason"])
+        self._missing = batch.get("reason")
+        if store in MESSAGE_STORES:
+            for run in _runs():
+                if run != batch["run"]:
+                    for page in _pages(run, store):
+                        for record in page["records"]:
+                            self._records.setdefault(record["id"], record)
+
+    def list(self, query: Query) -> list[dict]:
+        rows = [r for r in self._records.values() if _matches(r, query)]
+        rows.sort(key=lambda r: (clock.parse(r["at"]), r["id"]))
+        rows = rows[: query.limit]
+        if self._missing:
+            raise ConnectorIncomplete(self.store, self._missing, rows)
+        return rows
+
+    def get(self, record_id: str) -> dict | None:
+        record = self._records.get(record_id)
+        if record is None and self._missing:
+            raise ConnectorIncomplete(self.store, self._missing, [])
+        return record

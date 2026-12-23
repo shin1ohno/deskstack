@@ -7,6 +7,7 @@ real Calendar, Gmail and Linear connectors returned on 2026-12-23.
 import contextlib
 import io
 import json
+import multiprocessing
 import os
 import stat
 import subprocess
@@ -317,7 +318,7 @@ class ReadStatusTest(IngestCase):
         self.assertEqual(self.batch("mail")["range"], {"since": "2027-01-10T10:00:00+09:00", "until": NOW})
 
     def test_a_tool_that_is_not_a_known_read_saves_nothing(self):
-        for tool in ("mcp__claude_ai_Gmail__send_message", "mcp__other__list_events", "Bash", ""):
+        for tool in ("mcp__claude_ai_Gmail__send_message", "mcp__other__list_events", "Bash", "", [], None):
             with self.subTest(tool=tool):
                 self.assertEqual(self.save(tool, {})[0], 2)
         self.assertEqual(self.cli("status", "--run", "1")[1]["batches"], [])
@@ -630,18 +631,27 @@ class StageTest(IngestCase):
 
     def test_parallel_hooks_lose_nothing(self):
         self.begin()
-        procs = []
-        for n in range(8):
-            hook = {"tool_name": SEARCH, "tool_input": {"query": f"q{n}"},
-                    "tool_response": json.dumps(search_answer((f"t{n}", 1, [message(f"m{n}", f"t{n}")])))}
-            proc = subprocess.Popen([sys.executable, str(REPO_ROOT / "bin" / "deskstack"), "ingest", "save", "--run",
-                                     "1"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
-            proc.stdin.write(json.dumps(hook))
-            procs.append(proc)
+        context = multiprocessing.get_context("fork")
+        barrier = context.Barrier(8)
+        procs = [context.Process(target=save_many, args=(barrier, n)) for n in range(8)]
         for proc in procs:
-            proc.stdin.close()
-        self.assertEqual([p.wait(timeout=60) for p in procs], [0] * 8)
-        self.assertEqual(len(self.records("mail")), 8)
+            proc.start()
+        for proc in procs:
+            proc.join(timeout=60)
+        self.assertEqual([p.exitcode for p in procs], [0] * 8)
+        self.assertEqual(len(self.records("mail")), 80)
+
+
+def save_many(barrier, worker):
+    """Ten hook events of one process, started together with the other processes."""
+    barrier.wait(timeout=30)
+    for n in range(10):
+        local = f"m{worker}-{n}"
+        hook = {"tool_name": SEARCH, "tool_input": {"query": local},
+                "tool_response": json.dumps(search_answer((local, 1, [message(local, local)])))}
+        with contextlib.redirect_stdout(io.StringIO()):
+            if ingest.main(["save", "--run", "1", "--event", json.dumps(hook)]):
+                sys.exit(1)
 
 
 class HarnessL1Test(IngestCase):

@@ -44,6 +44,18 @@ class ConnectorUnavailable(Exception):
         self.reason = reason
 
 
+class ConnectorIncomplete(ConnectorUnavailable):
+    """The store was read only in part. `records` holds what was read and matches the query.
+
+    A caller may show these records. It must not take a missing record for an
+    absent one, and must not move the starting point of its next read.
+    """
+
+    def __init__(self, store: str, reason: str, records: list[dict]):
+        super().__init__(store, reason)
+        self.records = records
+
+
 class ReadOnlyConnector:
     """Base class every connector implementation must extend."""
 

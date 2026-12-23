@@ -22,7 +22,7 @@ class Connector(Protocol):
     def list(self, query: Query) -> list[dict]: ...   # records valid against record.schema.json
     def get(self, record_id: str) -> dict | None: ...
 
-def open_connector(store: str, config: dict) -> Connector  # registry; config["connector"] in {"fake"}
+def open_connector(store: str, config: dict) -> Connector  # registry; config["connector"] in {"fake", "harness"}
 ```
 
 Rules:
@@ -38,9 +38,19 @@ Rules:
 4. `open_connector` raises `ConnectorUnavailable(store, reason)` when the store
    is not configured. Callers treat that as "source absent" (loop candidates,
    U8-1), never as an empty result.
-5. Registry values in v1: `"fake"` only. `"live"` is reserved (later scope,
-   plan.md): a live connector will normalize the harness connector's raw tool
-   output into the same record schema at the boundary.
+5. `list` raises `ConnectorIncomplete(store, reason, records)` when the store
+   was read only in part. `records` holds what was read and matches the query.
+   A caller may show these records. It must not take a missing record for an
+   absent one, and must not move the starting point of its next read. `get`
+   raises it for a record that is not among those read. The class extends
+   `ConnectorUnavailable`, so a caller that knows only rule 4 treats the store
+   as absent.
+6. `body.truncated` is `true` when the source has more text than the record,
+   or when the text was not read or not kept. A caller must not conclude
+   anything from what such a text does not say.
+7. Registry values in v1: `"fake"` and `"harness"`. Each one stands alone: a
+   store that `"harness"` cannot serve raises `ConnectorUnavailable` and is
+   never read from the fixtures. `"live"` is reserved.
 
 ## Fake connector (`lib/deskstack/connectors/fake.py`, stream C)
 
@@ -56,6 +66,91 @@ Rules:
 - Supports `DESKSTACK_SOURCES` (comma list of available stores, default all
   five) so an eval can remove a store (U8-1: no calendar). A removed store
   raises `ConnectorUnavailable`.
+
+## Harness connector (`lib/deskstack/connectors/harness.py`, bootstrap)
+
+Serves what the harness read through its own MCP connectors. deskstack holds
+no account key and calls no service. `deskstack ingest` receives each tool
+answer, normalizes it to records and keeps it on the stage.
+
+| Tool answer | Store |
+| --- | --- |
+| Google Calendar `list_events` | calendar |
+| Gmail `search_threads`, `get_thread` | mail |
+| Linear `ListIssues` | linear |
+
+`TOOLS` in the module holds the full tool names. An answer of any other tool
+is refused and nothing is saved. A tool joins the table only after its real
+answer was seen. The chat and docs stores have no entry yet, so they are
+unavailable.
+
+### Command
+
+| Call | Effect |
+| --- | --- |
+| `ingest begin --run N --expires-at T [--pid P]` | Opens run N, or moves the deadline of an open run. Deletes what earlier runs left. |
+| `ingest save --run N` | Reads one `PostToolUse` or `PostToolUseFailure` event on stdin and keeps its answer. `--event JSON` passes the event as an argument when no hook runs. |
+| `ingest fail --run N --store S --reason R` | Records that a store could not be read, for example `not_connected`. |
+| `ingest status --run N` | Prints one `batch.schema.json` object per store. |
+| `ingest end --run N` | Deletes the bodies of run N and refuses further writes to it. |
+
+`--run` defaults to `DESKSTACK_RUN`. `save` exits 0 when it kept the answer, 1
+when the read counts as failed, 2 when the input is not an event of a tool in
+the table and 3 when the run is not open. No output repeats text from a source.
+
+`tool_response` is the answer as JSON text, as a list of text parts, or as the
+note `... saved to <path>` that the harness writes for a large answer. The file
+is read only when it lies in the folder of the session that `transcript_path`
+names. An event passed with `--event` cannot name a file.
+
+### How far a read got
+
+The batch of a store covers every answer the run saved for it. Calls whose
+arguments differ only in paging are one read.
+
+| Status | When | Connector |
+| --- | --- | --- |
+| `complete` | Every read reached its last page. An empty answer is a complete read of nothing. | `list` returns the records |
+| `truncated`, `more_pages` | A page remains, a thread was not returned in full and `get_thread` did not follow, one read failed beside a good one, or only single threads were read. | `list` raises `ConnectorIncomplete` |
+| `truncated`, `body_cut` | A text is longer than 100,000 characters. | `list` raises `ConnectorIncomplete` |
+| `failed` | Every read failed. | `open_connector` raises `ConnectorUnavailable` |
+| no batch | Nobody read the store in this run. | `open_connector` raises `ConnectorUnavailable` |
+
+`range.since` is the earliest start that a read asked for. `range.until` is the
+earliest end, so a later read can start there without a gap. A search result
+holds only the first words of a message. Its record has `body.truncated`, and
+the read can still be complete.
+
+### Which run is served
+
+The connector serves the run that `DESKSTACK_RUN` names. Without it, the
+connector serves the newest open run that read the store, so two loops can
+share one read. A run is open until it ends, passes `--expires-at` or loses the
+process `--pid`. Mail of earlier runs is served too, without its text. Meetings
+and issues change, so only the current read counts for them.
+
+### What is kept, and for how long
+
+Everything lies under `DESKSTACK_HOME/stage`: directories 0700, files 0600.
+
+| Data | Deleted |
+| --- | --- |
+| Bodies and meeting descriptions | At `ingest end`. After a kill, by the next `ingest begin`, once the process `--pid` is gone or `--expires-at` has passed. |
+| Subjects, people, times, links | By the first `ingest begin` 14 days after the run last wrote |
+| Error texts, conference data and other fields | Never saved |
+
+### Identity
+
+- `id` is `<store>:` and a hash of the id in the source. `source_id` holds that
+  id. Thread and series ids are hashed too.
+- The owner is `p-self`. Calendar marks the owner itself. For mail the owner's
+  address comes from the message link, from the `self` entry of the people map
+  and from `self_ids` in `config.json`.
+- `assignee_is_self` is true for every issue of the `ListIssues` view `User`
+  with facet `assigned`, which a loop calls for the owner only. For any other
+  view it needs the owner's Linear user id in `self_ids`.
+- A person outside the people map gets an id made from a hash of the address,
+  so the same address has the same `person_id` in every store.
 
 ## Fake MCP server (`lib/deskstack/fake_mcp.py`, stream C)
 

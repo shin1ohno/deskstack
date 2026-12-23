@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import importlib
 
-from deskstack.connectors.base import (STORES, Connector, ConnectorUnavailable, Query,
-                                       ReadOnlyConnector)
+from deskstack.connectors.base import (STORES, Connector, ConnectorIncomplete, ConnectorUnavailable,
+                                       Query, ReadOnlyConnector)
 
-__all__ = ["REGISTRY", "STORES", "Connector", "ConnectorUnavailable", "Query",
+__all__ = ["REGISTRY", "STORES", "Connector", "ConnectorIncomplete", "ConnectorUnavailable", "Query",
            "ReadOnlyConnector", "load_class", "open_connector"]
 
 # config["connector"] -> "module:Class". "live" is reserved for later scope.
 REGISTRY = {
     "fake": "deskstack.connectors.fake:FakeConnector",
+    "harness": "deskstack.connectors.harness:HarnessConnector",
 }
 
 
