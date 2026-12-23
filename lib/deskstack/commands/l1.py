@@ -11,7 +11,7 @@ State lives under DESKSTACK_HOME/briefs/<date>/: `run.json` (the latest run
 document, brief.schema.json), `packets/<event>.json` (material for
 meeting-prep, deleted the day after the meetings), `plan.json` (notices
 planned by the last tick), `told.json` (meeting facts as last told),
-`evening.json` (when an evening run last told about the day), `filled.json`
+`covered.json` (when a run last told about the whole day), `filled.json`
 (facts of meetings whose brief meeting-prep filled) and `answer.json` (the
 owner's triage answer).
 
@@ -33,8 +33,8 @@ import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from deskstack import clock, decisions, ledger, outbound, people, store
-from deskstack.connectors import STORES, ConnectorIncomplete, ConnectorUnavailable, Query, open_connector
+from deskstack import clock, decisions, envprobe, ledger, outbound, people, store
+from deskstack.connectors import STORES, ConnectorIncomplete, ConnectorUnavailable, Query, harness, open_connector
 from deskstack.loops import l1, lease
 
 SOURCE_REF = "L1:{date}"
@@ -54,6 +54,13 @@ def config() -> dict:
     cfg.setdefault("connector", "fake")
     cfg.setdefault("sources", list(STORES))
     return cfg
+
+
+def settings(cfg: dict) -> dict:
+    """The `l1` part of the configuration, with the batch time that the timetable of L1 uses."""
+    entry = next(entry for entry in envprobe.loops_config()["loops"] if entry["loop"] == l1.LOOP)
+    own = cfg.get("l1", {})
+    return {**l1.DEFAULT_CONFIG, **own, "batch_at": l1.batch_time(l1.timetable(entry, own))}
 
 
 def open_all(cfg: dict) -> dict:
@@ -151,6 +158,16 @@ def choices_for(answer: dict | None, views: list[dict]) -> dict:
 # tick
 
 
+def _calendar_reaches(cfg: dict, until: datetime) -> bool:
+    """Whether the calendar was read up to `until`. The connector names one reason, and a cut text comes first."""
+    if cfg["connector"] != "harness":
+        return True
+    run = os.environ.get("DESKSTACK_RUN")
+    batches = harness.batches(int(run)) if run else []
+    period = next((b["range"] for b in batches if b["store"] == "calendar"), None)
+    return period is not None and clock.parse(period["since"]) < until <= clock.parse(period["until"])
+
+
 def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]:
     now = clock.now()
     cfg = config()
@@ -159,7 +176,7 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
         return 1, {"error": "calendar is not available; loop L1 needs a calendar (U8-1)",
                    "missing_sources": ["calendar"]}
     sweep_packets(now)
-    l1_config = {**l1.DEFAULT_CONFIG, **cfg.get("l1", {})}
+    l1_config = settings(cfg)
     target_day = l1.target_date(now, day, l1_config["batch_at"])
     target = target_day.isoformat()
     day_after = datetime.combine(target_day + timedelta(days=1), time(), now.tzinfo)
@@ -168,9 +185,11 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
     except ConnectorIncomplete as exc:
         # A cut text leaves every meeting in place. For any other reason a meeting may be missing, and the
         # question, the briefs and the notices would all rest on a day that looks emptier than it is.
-        if exc.reason != "body_cut":
-            return 1, {"error": f"the calendar was read only in part ({exc.reason})",
-                       "missing_sources": ["calendar"]}
+        reason = exc.reason
+        if reason == "body_cut" and not _calendar_reaches(cfg, day_after):
+            reason = "not_covered"
+        if reason != "body_cut":
+            return 1, {"error": f"the calendar was read only in part ({reason})", "missing_sources": ["calendar"]}
         events = exc.records
     views = l1.classify_events(events, now, target)
     folder = day_dir(target)
@@ -224,11 +243,12 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
     write_json(folder / "run.json", doc)
 
     told = read_json(folder / "told.json", {})
-    evening = read_json(folder / "evening.json")
+    covered = read_json(folder / "covered.json")
     plan = l1.notify_plan(views, now, l1_config, previous_facts=told, watch_until=_watch_until(cfg),
-                          evening_run=clock.parse(evening["run_at"]) if evening else None)
+                          covered_at=clock.parse(covered["run_at"]) if covered else None)
     planned = {"run_at": doc["run_at"], "plan": plan, "facts": {v["event_id"]: v["facts"] for v in views},
-               "evening": l1.is_evening_run(now, target_day, l1_config["batch_at"])}
+               "covers": (l1.is_evening_run(now, target_day, l1_config["batch_at"])
+                          or target_day == now.date() and covered is None)}
     write_json(folder / "plan.json", planned)
     queued = _give(folder, planned, open_session=False) if closed else []
     result = {
@@ -246,8 +266,7 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
 
 
 def _target(day: str | None) -> str:
-    batch_at = config().get("l1", {}).get("batch_at", l1.DEFAULT_CONFIG["batch_at"])
-    return l1.target_date(clock.now(), day, batch_at).isoformat()
+    return l1.target_date(clock.now(), day, settings(config())["batch_at"]).isoformat()
 
 
 def _trigger(now, target: str) -> str:
@@ -274,8 +293,8 @@ def _give(folder: Path, planned: dict, open_session: bool) -> list[dict]:
     for notice in given:
         told[notice["event_id"]] = planned["facts"][notice["event_id"]]
     write_json(folder / "told.json", told)
-    if planned.get("evening"):
-        write_json(folder / "evening.json", {"run_at": planned["run_at"]})
+    if planned["covers"]:
+        write_json(folder / "covered.json", {"run_at": planned["run_at"]})
     return given
 
 
@@ -402,7 +421,7 @@ def show(day: str | None) -> tuple[int, dict]:
 # CLI
 
 
-def _day(text: str) -> str:
+def calendar_day(text: str) -> str:
     """A YYYY-MM-DD argument. Anything else could name a directory outside DESKSTACK_HOME."""
     try:
         if date.fromisoformat(text).isoformat() == text:
@@ -434,7 +453,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="deskstack l1", description="Loop L1: meeting briefs")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("tick")
-    p.add_argument("--date", type=_day)
+    p.add_argument("--date", type=calendar_day)
     p.add_argument("--closed", action="store_true", help="no session is open: queue the notices")
     p.add_argument("--open", action="store_true", help="a session is open (default)")
     p.add_argument("--trigger", choices=["evening_batch", "new_within_3h", "changed", "manual"])
@@ -442,14 +461,14 @@ def main(argv: list[str]) -> int:
     p.add_argument("item_id")
     p.add_argument("key", choices=["A", "B", "C", "keep"])
     p = sub.add_parser("brief")
-    p.add_argument("date", type=_day)
+    p.add_argument("date", type=calendar_day)
     p.add_argument("file")
     p = sub.add_parser("validate-brief")
     p.add_argument("file")
     p = sub.add_parser("notify")
-    p.add_argument("--date", type=_day)
+    p.add_argument("--date", type=calendar_day)
     p = sub.add_parser("show")
-    p.add_argument("--date", type=_day)
+    p.add_argument("--date", type=calendar_day)
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:

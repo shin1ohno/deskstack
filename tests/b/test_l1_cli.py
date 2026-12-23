@@ -217,7 +217,8 @@ class CliTest(HomeCase):
         self.assertEqual(run(l1_cmd, "tick", "--closed")[1]["queued"], 0)  # the day is covered from here on
         self.state.at("2027-01-13T13:00:00+09:00")
         _, out = run(l1_cmd, "tick", "--closed")
-        self.assertEqual([p["line"][:15] for p in out["planned_notices"]], ["16:00 追加 が新しく入"])
+        self.assertEqual(out["queued"], 1)
+        self.assertIn("16:00 追加 が新しく入りました", out["planned_notices"][0]["line"])
 
     def test_the_morning_after_an_evening_run_tells_nothing_again(self):
         run(l1_cmd, "tick")

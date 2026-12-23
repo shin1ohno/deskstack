@@ -7,11 +7,12 @@ succeeded. Only the latest passed time counts, so any number of missed times mak
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+from typing import Iterable
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 WORKING_DAYS = WEEKDAYS[:5]
 WORKING_HOURS = (time(9), time(19))  # contracts/conventions.md, "Time"
-RETRY_AFTER = timedelta(minutes=30)  # a loop that keeps failing must not start a model at every check
+RETRY_AFTER = timedelta(minutes=30)  # doubled by each further failure: a night or a weekend must not cost many runs
 
 
 class Unsupported(Exception):
@@ -30,9 +31,13 @@ def timetable(entry: dict) -> dict:
     return table
 
 
+def is_working_day(day: date) -> bool:
+    return WEEKDAYS[day.weekday()] in WORKING_DAYS
+
+
 def next_working_day(day: date) -> date:
     day += timedelta(days=1)
-    while WEEKDAYS[day.weekday()] not in WORKING_DAYS:
+    while not is_working_day(day):
         day += timedelta(days=1)
     return day
 
@@ -63,15 +68,16 @@ def following(table: dict, now: datetime) -> datetime | None:
 
 
 def due(table: dict, now: datetime, added: datetime | None, succeeded: datetime | None = None,
-        failed: datetime | None = None) -> datetime | None:
+        failed: Iterable[datetime] = ()) -> datetime | None:
     """The passed time that still needs a run, or None.
 
-    `added` is when the loop joined the timetable. Earlier times are not its own. `succeeded` and
-    `failed` are the starts of the last run that succeeded and of the last one that failed.
+    `added` is when the loop joined the timetable. Earlier times are not its own. `succeeded` is the
+    start of the last run that succeeded, `failed` the starts of the runs that did not.
     """
     slot = latest(table, now)
     if slot is None or added is None or slot < added or (succeeded and succeeded >= slot):
         return None
-    if failed and failed >= slot and now < failed + RETRY_AFTER:
+    tries = [start for start in failed if start >= slot]
+    if tries and now < max(tries) + RETRY_AFTER * 2 ** (len(tries) - 1):
         return None
     return slot

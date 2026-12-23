@@ -93,6 +93,19 @@ class LoopsCase(unittest.TestCase):
             code = loops_cmd.main(list(argv))
         return code, json.loads(out.getvalue()) if out.getvalue() else None
 
+    def read_calendar(self, begun, answer):
+        event = {"hook_event_name": "PostToolUse", "tool_name": begun["reads"][0]["tool"],
+                 "tool_input": begun["reads"][0]["input"], "tool_response": json.dumps(answer)}
+        subprocess.run([DESKSTACK, "ingest", "save", "--hook"], input=json.dumps(event), text=True, check=True,
+                       stdout=subprocess.DEVNULL, env={**os.environ, "DESKSTACK_RUN": str(begun["run"])})
+
+    def tick(self, begun, *argv):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(begun["run"])}), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = l1_cmd.main(["tick", *argv])
+        return code, json.loads(out.getvalue())
+
     def on_the_timetable(self):
         """The first check only puts the loop on the timetable."""
         self.assertEqual(self.cli("run"), (0, {"ran": []}))
@@ -141,7 +154,7 @@ class RunTest(LoopsCase):
         self.on_the_timetable()
         self.at("17:00")
         self.behave("silent")
-        for moment in ("17:00", "17:30", "18:00"):
+        for moment in ("17:00", "17:30", "18:30"):
             self.at(moment)
             self.cli("run")
         denied = [call["args"][call["args"].index("--disallowedTools") + 1].split(",") for call in self.calls()]
@@ -277,42 +290,40 @@ class MissedEveningTest(HalfHourlyCase):
                          [("2027-01-13T05:30", "immediate")])
 
     def test_a_loop_that_keeps_failing_starts_few_sessions_over_a_weekend(self):
-        self.state.at("2027-01-15T09:00:00+09:00")
-        self.on_the_timetable_from_now()
-        now, end, starts = clock.parse("2027-01-15T18:30:00+09:00"), clock.parse("2027-01-18T09:00:00+09:00"), 0
+        self.state.at("2027-01-15T08:00:00+09:00")
+        self.on_the_timetable()
+        now, end = clock.parse("2027-01-15T18:30:00+09:00"), clock.parse("2027-01-18T09:00:00+09:00")
         with mock.patch.object(loops_cmd, "_session", side_effect=loops_cmd.Failed("no_result")) as session:
             while now < end:
                 self.state.at(clock.stamp(now))
                 self.cli("run")
                 now += timedelta(minutes=10)
-            starts = session.call_count
-        self.assertGreater(starts, 1)
-        self.assertLess(starts, 10)
-
-    def on_the_timetable_from_now(self):
-        with mock.patch.object(loops_cmd, "_session", side_effect=loops_cmd.Failed("no_result")):
-            self.cli("run")
+        self.assertGreater(session.call_count, 1)
+        self.assertLess(session.call_count, 10)
 
 
 class EveningTimeTest(LoopsCase):
     """The time on the timetable and the time from which L1 prepares the next day are one value."""
-
-    def assert_tells_tomorrow_at(self, moment):
-        self.on_the_timetable()
-        self.at(moment)
-        self.assertEqual([r["state"] for r in self.cli("run")[1]["ran"]], ["succeeded"])
-        self.assertEqual([q["channel"] for q in notices.pending()], ["evening"])
 
     def test_a_later_time_in_the_configuration_moves_the_run(self):
         (self.home / "config.json").write_text(json.dumps({"connector": "harness", "l1": {"batch_at": "20:00"}}))
         self.at("17:30")
         self.assertEqual(self.cli("run"), (0, {"ran": []}))
         self.assertEqual(self.cli("list")[1]["loops"][0]["next"], TUESDAY + "20:00:00+09:00")
-        self.assert_tells_tomorrow_at("20:00")
+        self.at("20:00")
+        self.assertEqual([r["state"] for r in self.cli("run")[1]["ran"]], ["succeeded"])
+        self.assertEqual([q["channel"] for q in notices.pending()], ["evening"])
 
     def test_an_earlier_time_on_the_timetable_moves_the_evening(self):
         self.ROWS = [{**L1_ROW, "schedule": {"at": ["08:00", "16:00"]}}]
-        self.assert_tells_tomorrow_at("16:00")
+        self.on_the_timetable()
+        self.assertEqual(self.cli("list")[1]["loops"][0]["next"], TUESDAY + "16:00:00+09:00")
+        for moment, day in (("15:59", "2027-01-12"), ("16:00", "2027-01-13")):
+            self.at(moment)
+            begun = self.cli("begin", "L1")[1]  # in this process, which holds the timetable of this test
+            self.read_calendar(begun, calendar_answer(("k", "Kite", "2027-01-13")))
+            self.assertEqual(self.tick(begun)[1]["for_date"], day)
+            self.cli("end", "L1", "--run", str(begun["run"]))
 
 
 class TwoLoopsTest(LoopsCase):
@@ -384,24 +395,11 @@ class SessionTest(LoopsCase):
         self.assertEqual((code, ended["state"]), (0, "succeeded"))
         self.assertEqual(self.cli("begin", "L1")[0], 0)
 
-    def read_calendar(self, begun, answer):
-        event = {"hook_event_name": "PostToolUse", "tool_name": begun["reads"][0]["tool"],
-                 "tool_input": begun["reads"][0]["input"], "tool_response": json.dumps(answer)}
-        subprocess.run([DESKSTACK, "ingest", "save", "--hook"], input=json.dumps(event), text=True, check=True,
-                       stdout=subprocess.DEVNULL, env={**os.environ, "DESKSTACK_RUN": str(begun["run"])})
-
-    def tick(self, begun, day):
-        out = io.StringIO()
-        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(begun["run"])}), \
-             contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = l1_cmd.main(["tick", "--date", day, "--trigger", "manual"])
-        return code, json.loads(out.getvalue())
-
     def test_a_session_about_a_later_day_reads_that_day(self):
         code, begun = self.cli("begin", "L1", "--date", "2027-01-20")
         self.assertEqual((code, begun["reads"][0]["input"]["endTime"]), (0, "2027-01-21T00:00:00+09:00"))
         self.read_calendar(begun, calendar_answer(("k", "Kite", "2027-01-20")))
-        code, out = self.tick(begun, "2027-01-20")
+        code, out = self.tick(begun, "--date", "2027-01-20")
         self.assertEqual((code, [row["title"] for row in out.get("triage", [])]), (0, ["Kite"]))
 
     def test_a_long_invitation_does_not_hide_that_a_day_was_not_read(self):
@@ -409,10 +407,10 @@ class SessionTest(LoopsCase):
         answer = calendar_answer(("k", "Kite", "2027-01-13"))
         answer["events"][0]["description"] = "x" * (harness.MAX_BODY + 1)
         self.read_calendar(begun, answer)
-        code, out = self.tick(begun, "2027-01-20")
+        code, out = self.tick(begun, "--date", "2027-01-20")
         self.assertEqual((code, out["missing_sources"]), (1, ["calendar"]))
         self.assertFalse((self.home / "briefs" / "2027-01-20").exists())
-        self.assertEqual(self.tick(begun, "2027-01-13")[0], 0)
+        self.assertEqual(self.tick(begun, "--date", "2027-01-13")[0], 0)
 
     def test_a_session_can_give_up(self):
         begun = self.cli("begin", "L1")[1]

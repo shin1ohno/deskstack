@@ -24,7 +24,7 @@ from datetime import date, datetime, time, timedelta
 
 from deskstack import clock, contracts, notices, store
 from deskstack.connectors.base import ConnectorIncomplete, ConnectorUnavailable, Query
-from deskstack.loops.schedule import next_working_day
+from deskstack.loops import schedule
 
 SELF = "p-self"
 LOOP = "L1"
@@ -149,11 +149,28 @@ def _change(event: dict, events: list[dict]) -> str:
     return "unchanged_recurring"
 
 
+def timetable(entry: dict, config: dict) -> dict:
+    """The schedule of L1. Its last fixed time is the batch time, from which a run prepares the next day.
+
+    `batch_at` under `l1` in config.json moves that time. Both the timetable and `batch_time` come from
+    here, so a run always starts when the evening begins.
+    """
+    table = schedule.timetable(entry)
+    fixed = sorted(table.get("at", [DEFAULT_CONFIG["batch_at"]]))
+    return {**table, "at": [*fixed[:-1], config.get("batch_at", fixed[-1])]}
+
+
+def batch_time(table: dict) -> str:
+    return table["at"][-1]
+
+
 def target_date(now: datetime, for_date: str | None = None, batch_at: str = DEFAULT_CONFIG["batch_at"]) -> date:
-    """The day a run prepares: `for_date`, else the next working day from the batch time on, else today."""
+    """The day a run prepares: `for_date`, else today until the batch time of a working day, else the next one."""
     if for_date:
         return date.fromisoformat(for_date)
-    return next_working_day(now.date()) if now.time() >= time.fromisoformat(batch_at) else now.date()
+    if schedule.is_working_day(now.date()) and now.time() < time.fromisoformat(batch_at):
+        return now.date()
+    return schedule.next_working_day(now.date())
 
 
 def is_evening_run(now: datetime, target: date, batch_at: str = DEFAULT_CONFIG["batch_at"]) -> bool:
@@ -161,19 +178,22 @@ def is_evening_run(now: datetime, target: date, batch_at: str = DEFAULT_CONFIG["
     return target > now.date() and target == target_date(now, batch_at=batch_at)
 
 
-def reads(now: datetime) -> list[dict]:
-    """The connector calls that give a run at `now` what it needs, whichever day it prepares.
+def reads(now: datetime, for_date: str | None = None) -> list[dict]:
+    """The connector calls that give a run at `now` what it needs to prepare `for_date`, else today or the next day.
 
     The calendar is one period that ends at a midnight, because the last meeting of a day may end at
     any minute of it. The mail search names dates only: any other term would leave mail out, and the
     connector would then not count the period as read (contracts/connector.md).
     """
-    first = now.date() - timedelta(days=DEFAULT_CONFIG["lookback_days"])
-    last = next_working_day(now.date()) + timedelta(days=1)
-    since, until = (clock.stamp(datetime.combine(day, time(), now.tzinfo)) for day in (first, last))
+    days = [now.date(), schedule.next_working_day(now.date())]
+    if for_date:
+        days.append(date.fromisoformat(for_date))
+    lookback = timedelta(days=DEFAULT_CONFIG["lookback_days"])
+    since, until = (clock.stamp(datetime.combine(day, time(), now.tzinfo))
+                    for day in (min(days) - lookback, max(days) + timedelta(days=1)))
     return [
         {"tool": "mcp__claude_ai_Google_Calendar__list_events", "input": {"startTime": since, "endTime": until}},
-        {"tool": "mcp__claude_ai_Gmail__search_threads", "input": {"query": f"after:{first:%Y/%m/%d}"}},
+        {"tool": "mcp__claude_ai_Gmail__search_threads", "input": {"query": f"after:{now.date() - lookback:%Y/%m/%d}"}},
     ]
 
 
@@ -472,18 +492,20 @@ def _queued() -> set[tuple[str, str]]:
 
 def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
                 previous_facts: dict | None = None, watch_until: datetime | None = None,
-                evening_run: datetime | None = None) -> list[dict]:
+                covered_at: datetime | None = None) -> list[dict]:
     """Notices this run should give, each at most once per meeting state (GT03).
 
     `views` are classified and triaged (they carry `class`). Rules: a meeting
-    of the next working day is told by the first run after the batch time,
-    however late that run is; a same-day meeting not told yet is told once it
-    starts within `immediate_within_minutes`, unless `evening_run` already
-    covered it; a meeting already told whose facts changed is told at once
-    with only what changed. A state already told, or already waiting in the
-    queue, is skipped. `evening_run` is the time of the last evening run that
-    told about today, None when there was none. In the watch period an empty
-    plan becomes one "変化なし" line that is shown but not recorded.
+    of the next working day is told by the first run after the batch time or
+    on a day off; when no run told about today in advance, the first run of
+    today tells every meeting that is left; a meeting of today that appeared
+    or changed after that is told once it starts within
+    `immediate_within_minutes`; a meeting already told whose facts changed is
+    told at once with only what changed. A state already told, or already
+    waiting in the queue, is skipped. `covered_at` is the time of the last
+    run that told about the whole day, None when there was none. In the watch
+    period an empty plan becomes one "変化なし" line that is shown but not
+    recorded.
     """
     config = {**DEFAULT_CONFIG, **(config or {})}
     previous_facts = previous_facts or {}
@@ -506,10 +528,10 @@ def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
             if not is_evening_run(now, start.date(), config["batch_at"]):
                 continue
             channel = "evening"
-        elif key in told:
+        elif key in told or covered_at is None:
             channel = "immediate"
         elif (start - now <= timedelta(minutes=config["immediate_within_minutes"])
-              and (evening_run is None or clock.parse(view["event"]["updated_at"]) > evening_run)):
+              and clock.parse(view["event"]["updated_at"]) > covered_at):
             channel = "immediate"
         else:
             continue
@@ -518,7 +540,7 @@ def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
             fields = changed_fields(previous_facts.get(view["event_id"], {}), view["facts"])
             what = "、".join(FIELD_JA[f] for f in fields) if previous_facts.get(view["event_id"]) else "内容"
             line = f"{when} {view['title']}: {what}が変わりました（{CLASS_JA[cls]}）"
-        elif channel == "immediate" and evening_run is not None:
+        elif channel == "immediate" and covered_at is not None:
             line = f"{when} {view['title']} が新しく入りました（{CLASS_JA[cls]}）"
         else:
             line = f"{when} {view['title']}: {CLASS_JA[cls]}（{WHY_JA[view.get('why', view['change'])]}）"
