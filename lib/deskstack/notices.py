@@ -65,11 +65,18 @@ def enqueue(loop: str, subject_key: str, state_hash_value: str, channel: str, li
 
 
 def pending() -> list[dict]:
-    """Queued notices that no later queue line has flushed or dropped."""
-    lines = store.read_all("queue")
-    done = {(q["subject_key"], q["state_hash"]) for q in lines if "flushed_at" in q}
-    return [q for q in lines
-            if "flushed_at" not in q and (q["subject_key"], q["state_hash"]) not in done]
+    """Queued notices that no later queue line has flushed or dropped, each state at its last place.
+
+    A closing line closes only what was queued before it. A subject that returns to an earlier state is
+    therefore pending again, after the states that it had in between.
+    """
+    held: dict[tuple[str, str], dict] = {}
+    for line in store.read_all("queue"):
+        state = (line["subject_key"], line["state_hash"])
+        held.pop(state, None)
+        if "flushed_at" not in line:
+            held[state] = line
+    return list(held.values())
 
 
 def mark_flushed(entry: dict, dropped_reason: str | None = None) -> dict:

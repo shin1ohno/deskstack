@@ -101,6 +101,11 @@ unavailable.
 when the read counts as failed, 2 when the input is not an event of a tool in
 the table and 3 when the run is not open. No output repeats text from a source.
 
+With `DESKSTACK_RUN` set, each call but `status` holds the lock of the loop that
+owns the run while it writes (gate GT27, `deskstack.loops.lease`). It exits 3 and
+writes nothing when that run is not the current one, has ended or is past its
+deadline, or when `--run` names another run.
+
 `tool_response` is the answer as JSON text, as a list of text parts, or as the
 note `... saved to <path>` that the harness writes for a large answer. The file
 is read only with `--hook`, and only when it lies in the folder of the session
