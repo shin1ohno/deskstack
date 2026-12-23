@@ -197,6 +197,13 @@ def task_path(root, task_id):
     return ledger_at(root).task_path(task_id)
 
 
+def task_files(root, task_id):
+    """The directory of the task's files (brief, envelope, skills report). It is under the ledger root on every
+    backend: the SQLite store holds only the record, and its runtime is the FileStore over that root."""
+    store = ledger_at(root)
+    return getattr(store, "runtime", store).task_dir(task_id)
+
+
 def validate_slug(slug):
     if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
         raise ValueError("slug must match ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
@@ -362,7 +369,7 @@ def blob_reference(store, value, what, task, root):
     except Exception as error:  # noqa: BLE001 - ledger_model.Unavailable and friends: fail closed
         raise ValueError(f"{what} blob cannot be read: {value}: {type(error).__name__}") from None
     roots = attempt_evidence_roots(task, root)   # main's containment roots, and its historical-context gate
-    if sha not in ledger_store.contained_blob_shas(task, task_path(root, task["id"]).parent, roots):
+    if sha not in ledger_store.contained_blob_shas(task, task_files(root, task["id"]), roots):
         raise ValueError(f"{what} blob is not contained evidence of this attempt: {value}; store it with "
                          "`inbox.py blob` from the task directory or the attempt's checkout")
     return sha
@@ -1370,7 +1377,7 @@ def attempt_execution_cwd(task, attempt):
 
 def attempt_evidence_roots(task, root):
     attempt = task['attempts'][-1]
-    roots = [attempt_execution_cwd(task, attempt), task_path(root, task['id']).parent.resolve()]
+    roots = [attempt_execution_cwd(task, attempt), task_files(root, task['id']).resolve()]
     # Attempts reserved before the work root existed record none and keep the two roots above.
     work = (attempt.get('execution_context') or {}).get('work_root')
     return roots + [Path(work)] if work else roots
@@ -1492,7 +1499,7 @@ def require_skills_record(root, task, attempt, args):
     gate = attempt.get("skills_gate")
     if gate is None:
         return None
-    directory = task_path(root, task["id"]).parent
+    directory = task_files(root, task["id"])
     number = attempt["number"]
     brief = directory / ("brief-%d.md" % number)
     if gate["state"] == "waived" and not (brief.is_file() and re.search(rb"^Skills:", brief.read_bytes(), re.M)):
@@ -1631,7 +1638,7 @@ def read_envelope(path, task, root, allow_deferred=False, stored=None):
     if not isinstance(questions, list) or len(questions) > 8 or any(not isinstance(q, str) or len(q.encode("utf-8")) > 600 for q in questions):
         raise ValueError("invalid open questions")
     if blobs is not None and stored is not None:
-        brief = task_path(root, task["id"]).parent / ("brief-%d.md" % len(task["attempts"]))
+        brief = task_files(root, task["id"]) / ("brief-%d.md" % len(task["attempts"]))
         extra = [str(brief)] if brief.is_file() and not brief.is_symlink() else []
         stored.update(envelope_blobs(blobs, data, digest, envelope, extra))
     return envelope, digest

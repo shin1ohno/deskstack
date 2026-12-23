@@ -26,7 +26,8 @@ GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-c", "init.defaultBranch=main", *args], cwd=cwd,
+    """Run git to its end: auto-maintenance would go on in the background and change the repository."""
+    return subprocess.run(["git", "-c", "init.defaultBranch=main", "-c", "maintenance.auto=false", *args], cwd=cwd,
                            env=GIT_ENV, check=True, capture_output=True, text=True).stdout
 
 
@@ -39,6 +40,7 @@ class PruneTest(unittest.TestCase):
         self.root.mkdir()
         self.origin = self.tmp / "origin.git"
         git(self.tmp, "init", "--bare", "-q", str(self.origin))
+        git(self.origin, "config", "maintenance.auto", "false")  # a push does not pass git()'s -c options on
         seed = self.tmp / "seed"
         git(self.tmp, "clone", "-q", str(self.origin), str(seed))
         (seed / "a.txt").write_text("one\n")
@@ -404,6 +406,30 @@ class PruneTest(unittest.TestCase):
     def test_missing_task_is_an_error(self):
         out = self.run_prune("b" * 16, ok=False)
         self.assertEqual(out["skipped"], {"missing": 1})
+
+
+class GitHelperTest(unittest.TestCase):
+    setUp = PruneTest.setUp
+
+    def test_git_starts_no_maintenance(self):
+        """`git commit` and the receiving side of `git push` start `git maintenance run --auto --detach`. It holds
+        objects/maintenance.lock after git() has returned (git 2.56), so a test that walks the repository can lose
+        the file between listing and reading it. Here maintenance would run before git() returns and leave a
+        commit graph, so its absence needs no waiting."""
+        seed = self.tmp / "seed"
+        graphs = [repo / "objects" / "info" / "commit-graphs" for repo in (seed / ".git", self.origin)]
+        for repo in (seed, self.origin):
+            git(repo, "config", "maintenance.autoDetach", "false")
+            git(repo, "config", "maintenance.commit-graph.enabled", "true")
+            git(repo, "config", "maintenance.commit-graph.auto", "-1")   # due at every run
+
+        def commit_and_push(*options):
+            git(seed, *options, "commit", "-q", "--allow-empty", "-m", "next")
+            git(seed, "push", "-q", "origin", "HEAD:main")
+            return [path.exists() for path in graphs]
+        self.assertEqual(commit_and_push(), [False, False])
+        git(self.origin, "config", "maintenance.auto", "true")
+        self.assertEqual(commit_and_push("-c", "maintenance.auto=true"), [True, True], "the check sees no maintenance")
 
 
 def age(path, days):
