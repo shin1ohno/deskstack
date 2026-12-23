@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from tests import REPO_ROOT  # noqa: F401  (puts lib/ on sys.path)
@@ -63,10 +64,59 @@ class ValidateTest(unittest.TestCase):
         record["at"] = "2027-01-13T10:00:00"
         self.assertNotEqual(contracts.validate(record, self.schema), [])
 
-    def test_url_outside_example_domain_is_rejected(self):
+    def test_record_of_a_real_source_passes(self):
+        record = calendar_record(all_day=True, series_id="s-" + "0f" * 16)
+        record.update(id="calendar:" + "0f" * 16, source_id="abc123DEF_20270113T010000Z")
+        record["people"] = {"attendees": [
+            {"person": {"display": f"Guest {n}", "address": f"Guest.{n}+kite@example.com"},
+             "response": "accepted"} for n in range(60)]}
+        record["links"] = [{"rel": "self", "url": "https://example.com/calendar/event?eid=QWJj&ctz=Asia/Tokyo"}]
+        record["body"] = {"role": "data", "text": "あ" * 20000, "truncated": True}
+        self.assertEqual(contracts.validate(record, self.schema), [])
+
+    def test_issue_key_of_any_team_passes(self):
         record = calendar_record()
-        record["links"] = [{"rel": "self", "url": "https://" + "docs.other.test/x"}]
+        record.update(id="linear:i-1", store="linear", kind="issue")
+        for key, accepted in (("AB1-160", True), ("SMP-1", True), ("ab-1", False), ("AB1", False)):
+            with self.subTest(key=key):
+                record["data"] = {"key": key, "state": "open", "assignee_is_self": True}
+                self.assertEqual(contracts.validate(record, self.schema) == [], accepted)
+
+    def test_links_must_be_https_and_addresses_must_be_addresses(self):
+        for url in ("http://example.com/x", "javascript:alert(1)", "https://example.com/a b", "https://"):
+            with self.subTest(url=url):
+                record = calendar_record()
+                record["links"] = [{"rel": "self", "url": url}]
+                self.assertNotEqual(contracts.validate(record, self.schema), [])
+        record = calendar_record()
+        record["people"] = {"from": {"display": "青木", "address": "aoki"}}
         self.assertNotEqual(contracts.validate(record, self.schema), [])
+
+
+class PersonTest(unittest.TestCase):
+    """The people map holds real people; the committed fixture registry holds fictional ones only."""
+
+    def errors(self, definition, **changes):
+        root = contracts.load_schema("internal")
+        person = {"person_id": "p-aoki", "display": "青木", "role": "peer", **changes}
+        return contracts.validate(person, root["$defs"][definition], root=root)
+
+    def test_map_accepts_any_address(self):
+        self.assertEqual(self.errors("person", address="Aoki.Kite+x@example.com"), [])
+        self.assertNotEqual(self.errors("person", address="aoki"), [])
+
+    def test_fixture_person_is_limited_to_the_sample_company(self):
+        self.assertEqual(self.errors("fixture_person", address="aoki@sample.example"), [])
+        self.assertNotEqual(self.errors("fixture_person", address="aoki@example.com"), [])
+
+    def test_every_committed_person_is_a_fixture_person(self):
+        root = contracts.load_schema("internal")
+        path = REPO_ROOT / "fixtures" / "sample-co" / "02-people-and-map" / "people.json"
+        people = json.loads(path.read_text(encoding="utf-8"))
+        self.assertGreater(len(people), 0)
+        for person in people:
+            with self.subTest(person=person["person_id"]):
+                self.assertEqual(contracts.validate(person, root["$defs"]["fixture_person"], root=root), [])
 
 
 class FixtureRecordTest(unittest.TestCase):
