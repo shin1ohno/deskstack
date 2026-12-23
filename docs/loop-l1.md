@@ -82,12 +82,14 @@ These commands make the check before they write: `l1 tick`, `l1 notify`,
 `l1 brief`, `l1 answer`, `digest flush`, `ingest begin|save|fail|end`,
 `decide record`, `ledger open|update|close`, `board --fold`,
 `board --format agent-board-html`, `journal end`, `env probe` and
-`setup ask|approve|register`. `loops end` ends only the run it names.
+`setup ask|approve|register`. `loops end` ends only the run it names, and
+refuses when `DESKSTACK_RUN` names another one.
 `loops off` and `loops on` refuse a number that is not the current run of that
 loop, and they always work without one. A command that belongs to no single
 loop holds the lock of the loop whose run `DESKSTACK_RUN` names. Without
-`DESKSTACK_RUN` it takes no lock and never waits for a run. Commands that only
-read do not check.
+`DESKSTACK_RUN` it takes no lock and never waits for a run. The one exception is
+`digest flush`: it holds the lock of L1, so it waits for a write of L1, but not
+for its run. Commands that only read do not check.
 
 ## Steps of one run
 
@@ -166,8 +168,8 @@ recorded.
 
 ## Flushing the queue (LC-1)
 
-`digest.flush(now, connectors, ledger_items, saved_facts)` reads every pending queue line
-in queue order and checks it before it is shown (gate GT25):
+`digest.flush(now, connectors, ledger_items, moved)` reads every pending queue
+line in queue order and checks it before it is shown (gate GT25):
 
 | Recheck kind | Dropped as `resolved` when |
 | --- | --- |
@@ -176,17 +178,22 @@ in queue order and checks it before it is shown (gate GT25):
 | `record_unchanged` | the record is gone, or was closed or cancelled after queueing; a record otherwise updated after queueing is dropped as `superseded` |
 | `always` | never |
 
-An older line about a subject that has a newer line is `superseded`. So is a
-line about a meeting that no longer starts at the time the line names. The next
-run tells the new time when the owner does not know it. The queued time comes
-from `told.json`, where the state hash of the line finds the facts. Without
-them the time is not compared. A line
+An older line about a subject that has a newer line is `superseded`. A line
 already told in an open session is `already_notified`. When the store cannot
 be read now, the line is shown with `（今の状態は未確認）` and is never dropped.
 Every shown line is recorded in `notices.jsonl` with channel `on_open`.
 Every line, shown or dropped, gets a closing queue line, so a second flush
 shows nothing. A line is claimed before it is shown, so sessions that open
 together show it once.
+
+A meeting that is still ahead but no longer starts at the queued time is told at
+its time of now, because no later run is sure to tell it. The flush classifies
+the meeting as a run would, records that state in `notices.jsonl` and saves its
+facts in `told.json`, so the next run does not repeat it. When the owner was
+last told the state of now, the move was undone and the line is dropped as
+`superseded`. The queued time comes from `told.json`, where the state hash of
+the line finds the facts. Without them the time is not compared and the queued
+line is shown.
 
 ## Commands
 

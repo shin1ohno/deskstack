@@ -327,6 +327,9 @@ def begin(loop: str, day: str | None) -> dict:
 
 
 def end(loop: str, number: int, failed: bool) -> dict:
+    named = os.environ.get("DESKSTACK_RUN")
+    if named and named != str(number):
+        raise lease.Refused(f"run {named!r} may not end run {number}")
     wanted = "failed" if failed else "succeeded"
     run = lease.finish(loop, number, wanted)
     harness.end(number)

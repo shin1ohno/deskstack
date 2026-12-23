@@ -482,14 +482,34 @@ def _state_hash(facts: dict, cls: str) -> str:
     return notices.state_hash({"facts": facts, "class": cls})
 
 
-def queued_start(entry: dict, known: list[dict]) -> datetime | None:
-    """When the meeting of a queued notice was to start, as the notice says.
+def _queued_state(entry: dict, saved: list[dict]) -> tuple[dict, str] | None:
+    """The facts and the class that a queued notice states.
 
-    A queue line holds only the hash of its facts. `known` are the facts that runs saved; the ones with
+    A queue line holds only their hash. `saved` are the facts that runs saved for the meeting; the ones with
     that hash are those of the notice. None when no run saved them, for example for another loop.
     """
-    facts = next((f for f in known if entry["state_hash"] in {_state_hash(f, cls) for cls in CLASS_JA}), None)
-    return clock.parse(facts["start"]) if facts else None
+    return next(((facts, cls) for facts in saved for cls in CLASS_JA
+                 if _state_hash(facts, cls) == entry["state_hash"]), None)
+
+
+def moved_notice(entry: dict, view: dict, saved: list[dict], now: datetime) -> dict | None:
+    """What to tell instead of a queued notice whose meeting starts at another time now.
+
+    `view` is the meeting as it is now, classified and triaged as a run would do it, so the next run finds
+    its state told. None when the meeting is still at the queued time, or when that time is not known.
+    `line` is None when the owner was last told the state of now: the move was undone.
+    """
+    state = _queued_state(entry, saved)
+    if state is None or clock.parse(state[0]["start"]) == _start(view["event"]):
+        return None
+    queued_facts, queued_cls = state
+    key, facts = entry["subject_key"], view["facts"]
+    # A run never tells a no_brief meeting. The owner was to hear of this one, so it keeps its class.
+    cls = view["class"] if view["class"] in CLASS_JA else queued_cls
+    line = None
+    if all(notices.should_notify(key, _state_hash(facts, known)) for known in CLASS_JA):
+        line = _line(view, cls, now, queued_facts if key in _notified_keys() else None)
+    return {"event_id": view["event_id"], "facts": facts, "state_hash": _state_hash(facts, cls), "line": line}
 
 
 def _subject_key(event_id: str) -> str:
@@ -503,6 +523,22 @@ def _notified_keys() -> set[str]:
 def _queued() -> dict[str, str]:
     """The state that the queue will tell about each subject: the last one that waits in it."""
     return {q["subject_key"]: q["state_hash"] for q in notices.pending()}
+
+
+def _line(view: dict, cls: str, now: datetime, changed_from: dict | None, new: bool = False) -> str:
+    """The line about one meeting. `changed_from` are its earlier facts when the owner was told about it before."""
+    start = _start(view["event"]).astimezone(now.tzinfo)
+    day_word = "明日" if start.date() == now.date() + timedelta(days=1) else start.strftime("%m/%d")
+    when = start.strftime("%H:%M") if start.date() == now.date() else f"{day_word} {start:%H:%M}"
+    if changed_from is not None:
+        fields = changed_fields(changed_from, view["facts"])
+        what = "、".join(FIELD_JA[f] for f in fields) if changed_from else "内容"
+        line = f"{when} {view['title']}: {what}が変わりました（{CLASS_JA[cls]}）"
+    elif new:
+        line = f"{when} {view['title']} が新しく入りました（{CLASS_JA[cls]}）"
+    else:
+        line = f"{when} {view['title']}: {CLASS_JA[cls]}（{WHY_JA[view.get('why', view['change'])]}）"
+    return line[:300]
 
 
 def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
@@ -541,8 +577,6 @@ def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
         known = queued[key] == digest if key in queued else not notices.should_notify(key, digest)
         if known:
             continue
-        hhmm = start.strftime("%H:%M")
-        day_word = "明日" if start.date() == now.date() + timedelta(days=1) else start.strftime("%m/%d")
         if start.date() > now.date():
             if not is_evening_run(now, start.date(), config["batch_at"]):
                 continue
@@ -554,16 +588,9 @@ def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
             channel = "immediate"
         else:
             continue
-        when = f"{day_word} {hhmm}" if start.date() != now.date() else hhmm
-        if key in told:
-            fields = changed_fields(previous_facts.get(view["event_id"], {}), view["facts"])
-            what = "、".join(FIELD_JA[f] for f in fields) if previous_facts.get(view["event_id"]) else "内容"
-            line = f"{when} {view['title']}: {what}が変わりました（{CLASS_JA[cls]}）"
-        elif channel == "immediate" and covered_at is not None and key not in queued:
-            line = f"{when} {view['title']} が新しく入りました（{CLASS_JA[cls]}）"
-        else:
-            line = f"{when} {view['title']}: {CLASS_JA[cls]}（{WHY_JA[view.get('why', view['change'])]}）"
-        plan.append({"subject_key": key, "state_hash": digest, "channel": channel, "line": line[:300],
+        line = _line(view, cls, now, previous_facts.get(view["event_id"], {}) if key in told else None,
+                     new=channel == "immediate" and covered_at is not None and key not in queued)
+        plan.append({"subject_key": key, "state_hash": digest, "channel": channel, "line": line,
                      "event_id": view["event_id"], "record": True})
     if not plan and watch_until is not None and now < watch_until:
         plan.append({"subject_key": "l1:watch", "state_hash": notices.state_hash({"at": clock.stamp(now)}),

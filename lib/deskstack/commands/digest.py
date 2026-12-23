@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from deskstack import clock, digest, ledger
-from deskstack.commands.l1 import config, open_all, saved_facts
-from deskstack.loops import lease
+from deskstack.commands.l1 import config, moved_notice, open_all, remember_moved, saved_facts
+from deskstack.loops import l1, lease
 
 
 def main(argv: list[str]) -> int:
@@ -25,9 +26,14 @@ def main(argv: list[str]) -> int:
         parser.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
+    # What L1 told is changed here too, so the owner's flush waits for a write of L1, but never for its run.
+    loop = None if os.environ.get("DESKSTACK_RUN") else l1.LOOP
     try:
-        with lease.writing(None):
-            result = digest.flush(clock.now(), open_all(config()), ledger.fold(), saved_facts())
+        with lease.writing(loop, step=False):
+            now, connectors, saved = clock.now(), open_all(config()), saved_facts()
+            result = digest.flush(now, connectors, ledger.fold(),
+                                  lambda entry: moved_notice(entry, connectors, saved, now))
+            remember_moved(result["moved"], now)
     except lease.Refused as exc:
         print(f"deskstack digest: [{exc.gate}] {exc}", file=sys.stderr)
         print(json.dumps({"error": f"[{exc.gate}] {exc}", "gate": exc.gate}, ensure_ascii=False))

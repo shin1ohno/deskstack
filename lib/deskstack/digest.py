@@ -3,8 +3,7 @@
 Gate GT25: every queued notice is checked against the current state of what
 it is about before it is shown (principle 22). A notice whose subject has
 since been resolved is dropped with `dropped_reason: resolved`; an older
-notice about a subject that has a newer one, or about a meeting that is no
-longer at the time the notice names, is dropped as `superseded`; one
+notice about a subject that has a newer one is dropped as `superseded`; one
 the owner was already told in an open session is dropped as
 `already_notified`. Everything else is shown once, in the first output of
 the session, and recorded in notices.jsonl so it is not told again.
@@ -13,10 +12,10 @@ the session, and recorded in notices.jsonl so it is not told again.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Callable
 
 from deskstack import clock, notices
 from deskstack.connectors.base import ConnectorUnavailable
-from deskstack.loops import l1
 
 OPEN_STATES = ("todo", "doing", "waiting", "needs-user")
 
@@ -41,12 +40,10 @@ def _closed(record: dict) -> bool:
     return data.get("state") in ("done", "cancelled") or data.get("status") == "cancelled"
 
 
-def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str, dict],
-            saved_facts: dict[str, list[dict]] | None = None) -> str:
+def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> str:
     """'show', 'resolved', 'superseded' or 'unknown' for one queued notice.
 
-    `ledger_items` maps item_id to the folded current state of that item, `saved_facts` an event id to the
-    meeting facts that runs saved for it. Without the facts of a notice its time is not compared.
+    `ledger_items` maps item_id to the folded current state of that item.
     """
     rule = entry.get("recheck") or {"kind": "always"}
     kind, ref = rule.get("kind", "always"), rule.get("ref", "")
@@ -66,10 +63,7 @@ def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str
         data = record.get("data", {})
         if data.get("status") == "cancelled" or data.get("self_response") == "declined":
             return "resolved"
-        start, queued = clock.parse(data["start"]), l1.queued_start(entry, (saved_facts or {}).get(ref, []))
-        if start <= now:
-            return "resolved"
-        return "show" if queued in (None, start) else "superseded"  # the next run tells the new time
+        return "show" if clock.parse(data["start"]) > now else "resolved"
     if kind == "record_unchanged":
         if clock.parse(record["updated_at"]) <= clock.parse(entry["at"]):
             return "show"
@@ -78,27 +72,37 @@ def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str
 
 
 def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
-          saved_facts: dict[str, list[dict]] | None = None) -> dict:
+          moved: Callable[[dict], dict | None] = lambda entry: None) -> dict:
     """Check every pending queued notice, close it in the queue, and return what to show.
 
-    Returns {"lines": [...], "shown": [...], "dropped": [{entry, reason}], "unchecked": [...]}.
-    A notice whose store cannot be read now is shown with a note that it was
-    not checked, never silently dropped. Each notice is claimed before it is
-    shown, so sessions that open together show it once (GT03).
+    Returns {"lines": [...], "shown": [...], "dropped": [{entry, reason}], "unchecked": [...], "moved": [...]}.
+    `moved` says what to tell instead of an entry whose meeting has moved (`loops.l1.moved_notice`). The
+    meeting is then told at its time of now, unless the owner was last told that state. `moved` in the result
+    holds the notices that were told this way. A notice whose store cannot be read now is shown with a note
+    that it was not checked, never silently dropped. Each notice is claimed before it is shown, so sessions
+    that open together show it once (GT03).
     """
     pending = sorted(notices.pending(), key=lambda q: clock.parse(q["at"]))  # stable: queue order
     latest = {}
     for entry in pending:
         latest[entry["subject_key"]] = entry
-    shown, dropped, unchecked, lines = [], [], [], []
+    shown, dropped, unchecked, replaced, lines = [], [], [], [], []
     for entry in pending:
         verdict = "superseded"
         if latest[entry["subject_key"]] is entry:
-            verdict = recheck(entry, now, connectors, ledger_items, saved_facts)
-        line = entry["line"] if verdict != "unknown" else f"{entry['line']}（今の状態は未確認）"
+            verdict = recheck(entry, now, connectors, ledger_items)
+        try:
+            current = moved(entry) if verdict == "show" else None
+        except ConnectorUnavailable:
+            current, verdict = None, "unknown"
+        if current and current["line"] is None:
+            verdict = "superseded"
+        line = current["line"] if current else entry["line"]
+        if verdict == "unknown":
+            line = f"{line}（今の状態は未確認）"
         reason = verdict if verdict in ("resolved", "superseded") else None
-        if reason is None and notices.claim(entry["loop"], entry["subject_key"], entry["state_hash"], "on_open",
-                                            line[:300]) is None:
+        if reason is None and notices.claim(entry["loop"], entry["subject_key"], (current or entry)["state_hash"],
+                                            "on_open", line[:300]) is None:
             reason = "already_notified"
         notices.mark_flushed(entry, dropped_reason=reason)
         if reason:
@@ -106,8 +110,10 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
             continue
         if verdict == "unknown":
             unchecked.append(entry)
+        if current:
+            replaced.append(current)
         shown.append(entry)
         lines.append(line)
     if lines:
         lines.insert(0, f"閉じていた間の動き {len(lines)} 件（{clock.stamp(now)} に確認）")
-    return {"lines": lines, "shown": shown, "dropped": dropped, "unchecked": unchecked}
+    return {"lines": lines, "shown": shown, "dropped": dropped, "unchecked": unchecked, "moved": replaced}
