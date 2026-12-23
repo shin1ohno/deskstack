@@ -30,9 +30,14 @@ these hold:
 - One of its times has passed. The times come from `schedule`. Without
   `schedule` they come from `interval_minutes` and `batch_at`. Repeats stay
   between 09:00 and 19:00, Monday to Friday unless `weekdays` says otherwise.
+  The last fixed time of L1 is its batch time. `l1.batch_at` in
+  `DESKSTACK_HOME/config.json` moves that time, for the timetable and for the
+  choice of the day that a run prepares.
 - No run that started at or after that time succeeded. Any number of missed
   times make one run.
-- The last run that failed since that time started at least 30 minutes ago.
+- When runs since that time failed or were cut off, the last of them started
+  long enough ago: 30 minutes after one such run, and twice as long after each
+  further one. The next time on the timetable starts the count again.
 
 The first `loops run` that sees an approved loop puts it on the timetable.
 Times before that moment do not count for it. `after_event` is not supported
@@ -47,6 +52,7 @@ it at the start when a source that the loop requires is not `connected`.
 
 | `reason` of a failed run | Meaning |
 | --- | --- |
+| `connector_not_harness` | `connector` in `config.json` is not `harness`, so the run would read another source. No session starts. |
 | `not_connected: <store>` | The session has no connection to a required source |
 | `timed_out` | The session was stopped at its deadline |
 | `claude_not_found`, `claude_failed` | `claude` is not installed, or it exited with an error |
@@ -61,7 +67,10 @@ it at the start when a source that the loop requires is not `connected`.
 
 Each run has a number that only grows and a deadline. The files lie under
 `DESKSTACK_HOME/runs/<loop>/` and follow `contracts/schemas/run.schema.json`.
-An unattended run lasts 15 minutes at most, a session with the owner 60.
+An unattended run lasts 15 minutes at most, a session with the owner 60. A run
+file that cannot be read counts as an expired run. A `timetable.json` that
+cannot be read makes the loop fail until `deskstack loops on|off` writes it
+again, because it may have said that the loop is off.
 
 A command that writes for a loop holds the lock of the loop from its check to
 its last write. With `DESKSTACK_RUN` set, it goes on only while that run is
@@ -117,7 +126,7 @@ The check covers `l1 tick`, `l1 notify`, `l1 brief`, `l1 answer`,
    `structuring_needed` is true exactly when there are three or more points,
    `seen` names every store used, and a brief exists only for a meeting
    triaged `prepare`.
-6. `notify_plan(views, now, config, previous_facts, watch_until, evening_run)`
+6. `notify_plan(views, now, config, previous_facts, watch_until, covered_at)`
    decides the notices of this run. `record_plan(plan, open_session)` gives
    them and returns those that no other session gave first.
 
@@ -125,14 +134,17 @@ The check covers `l1 tick`, `l1 notify`, `l1 brief`, `l1 answer`,
 
 | Meeting | Told | Channel |
 | --- | --- | --- |
-| Next working day, not told yet | By the first run after `batch_at` (default 17:00), however late | `evening` |
-| Same day, not told yet, and it appeared or changed after the evening run that covered the day | Once it starts within `immediate_within_minutes` (default 180) | `immediate` |
-| Same day, not told yet, and no evening run covered the day | The same | `immediate` |
+| Next working day, not told yet | By the first run after `batch_at` (default 17:00) or on a day off | `evening` |
+| Same day, not told yet, and no run has told about the whole day | By the first run of the day, however far away the meeting is | `immediate` |
+| Same day, not told yet, and it appeared or changed after the run that told about the whole day | Once it starts within `immediate_within_minutes` (default 180) | `immediate` |
 | Already told, facts changed | At the next run, naming only what changed | `immediate` |
 | `no_brief`, or already started | Never | none |
 
 A run after `batch_at` prepares the next working day, so a Friday evening run
-prepares Monday. No run prepares a weekend meeting in advance.
+prepares Monday. A run on a Saturday or Sunday prepares Monday at any hour. No
+run by itself prepares a weekend meeting. Repeats begin at 09:00, so a meeting
+that is added after the last run of a day and starts at 09:00 the next morning
+is not told.
 
 A notice is one subject key per meeting (`l1:<event id>`) and a state hash
 over the meeting facts and class. A state already in `notices.jsonl`, or
@@ -178,7 +190,7 @@ All commands print JSON on stdout. State for one day lives under
 | `deskstack loops run [L1]` | Starts what is due, or the named loops now. Exits 1 when a run failed. |
 | `deskstack loops due`, `deskstack loops list` | Show what `run` would start, and every loop with its next time and last run. |
 | `deskstack loops off\|on L1` | Takes a loop off the timetable and ends its run, or puts it back from now on. |
-| `deskstack loops begin L1`, `deskstack loops end L1 [--run N] [--failed]` | Take the turn for a session with the owner, and give it back. |
+| `deskstack loops begin L1 [--date D]`, `deskstack loops end L1 [--run N] [--failed]` | Take the turn for a session with the owner, and give it back. `--date` adds the days up to D to the reads. |
 | `deskstack digest flush` | Runs `digest.flush` over the configured connectors and the folded ledger. |
 
 Connectors come from `DESKSTACK_HOME/config.json` (`connector`, `sources`,

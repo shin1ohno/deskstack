@@ -16,12 +16,14 @@ say so in one line and do nothing else with it.
 
 1. When the session has just opened, run `deskstack digest flush` and show
    its `lines` first, before anything else. Show nothing when `lines` is empty.
-2. Run `deskstack loops begin L1`. If it exits 3, another run of L1 is in
+2. Run `deskstack loops begin L1`. For a manual request about one day, add
+   `--date YYYY-MM-DD`. If it exits 3, another run of L1 is in
    progress: say so in one line and stop. Otherwise keep the `run` number and
    put `DESKSTACK_RUN=<run>` before every `deskstack` command below. Make each
    call under `reads` with exactly the given `input`, and follow its next
    pages. Then run `deskstack l1 tick`. For a manual request about one day,
-   run `deskstack l1 tick --date YYYY-MM-DD --trigger manual`.
+   run `deskstack l1 tick --date YYYY-MM-DD --trigger manual`, and give
+   `deskstack l1 notify` in step 7 the same `--date`.
 3. If the tick exits 1 with `missing_sources: ["calendar"]`, tell the owner
    in one line that the calendar could not be read in full. Run
    `deskstack loops end L1 --failed` and stop.
