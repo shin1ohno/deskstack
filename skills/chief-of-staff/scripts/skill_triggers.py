@@ -770,12 +770,12 @@ def ledger_records(state_dir, since=None):
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
     import ledger_store
-    from datetime import datetime
     try:
         config = ledger_store.read_client_config() or {}
         if not config.get("skills_records") or ledger_store.ledger_root_of(config) != Path(state_dir).resolve():
             return None, None
         import ledger_client   # only here: most ledgers have no service, and the import takes time
+        from ledger_model import stamp_time
         refusal = ledger_client.skills_record_refusal(config)
         if refusal:
             return None, refusal
@@ -791,7 +791,7 @@ def ledger_records(state_dir, since=None):
     except Exception as exc:   # noqa: BLE001 - the files answer instead, and stats prints why
         return None, collapse("%s: %s" % (type(exc).__name__, exc))
     return [record for record in records
-            if since is None or datetime.fromisoformat(record["attempt_created_at"]).timestamp() >= since], None
+            if since is None or stamp_time(record["attempt_created_at"]).timestamp() >= since], None
 
 
 def count_entries(out, task, entries):
