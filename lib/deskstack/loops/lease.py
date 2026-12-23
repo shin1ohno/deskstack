@@ -158,10 +158,14 @@ def _end(folder: Path, run: dict, state: str) -> dict:
 
 
 def finish(loop: str, number: int, state: str) -> dict:
-    """End a run and return it as it now stands."""
+    """End a run and return it as it now stands. A run that had already ended keeps its result."""
     folder = _folder(loop)
     with _locked(folder):
-        return _end(folder, _read(folder, number), state)
+        try:
+            run = _read(folder, number)
+        except FileNotFoundError:
+            raise Refused(f"there is no run {number} of {loop}") from None
+        return _end(folder, run, state)
 
 
 class Held:
