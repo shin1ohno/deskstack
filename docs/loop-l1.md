@@ -78,10 +78,12 @@ the current one, still running and before its deadline. It exits 3 otherwise.
 Without `DESKSTACK_RUN`, a step of the loop is refused while a run is in
 progress. `l1 answer` is not, because the owner's decision must not wait.
 
-Every `deskstack` command that writes makes this check: `l1 tick`, `l1 notify`,
-`l1 brief`, `l1 answer`, `digest flush`, `loops`, `ingest`, `decide record`,
-`ledger open|update|close`, `board --fold`, `board --format agent-board-html`,
-`journal end`, `env probe` and `setup ask|approve|register`. A command that
+These commands make the check before they write: `l1 tick`, `l1 notify`,
+`l1 brief`, `l1 answer`, `digest flush`, `ingest begin|save|fail|end`,
+`decide record`, `ledger open|update|close`, `board --fold`,
+`board --format agent-board-html`, `journal end`, `env probe` and
+`setup ask|approve|register`. `loops end` ends only the run it names.
+`loops off` and `loops on` are the owner's switches and check no number. A command that
 belongs to no single loop holds the lock of the loop whose run
 `DESKSTACK_RUN` names. Without `DESKSTACK_RUN` it takes no lock and never
 waits for a run. Commands that only read do not check.
