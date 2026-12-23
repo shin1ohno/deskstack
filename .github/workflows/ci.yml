@@ -56,3 +56,24 @@ jobs:
           else
             echo "SKIP: eval runner not merged yet (stream C, step C2)"
           fi
+
+  # The loop host has only Python 3.9, so the suites of the check job also run there. The privacy and ownership checks
+  # read the tree and the history, not the interpreter, and run once.
+  check-python39:
+    # setup-python has builds of Python 3.9 for ubuntu-22.04 and ubuntu-24.04 only.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.9"
+      - name: unit tests
+        run: python3 -m unittest discover -s tests -t . -v
+      - name: contracts check
+        run: bin/deskstack contracts check
+      - name: unit-tier evals
+        run: bin/deskstack eval run --tier unit
