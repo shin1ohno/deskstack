@@ -3,9 +3,11 @@
 import contextlib
 import io
 import json
+import multiprocessing
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -17,6 +19,7 @@ from deskstack.connectors.base import ConnectorIncomplete, ConnectorUnavailable
 from deskstack.loops import lease
 
 DAY = "2027-01-13"
+FORK = multiprocessing.get_context("fork")
 RECORDS: dict[str, list[dict]] = {}
 PARTIAL: dict[str, str] = {}  # store -> the reason why its read is not complete
 
@@ -323,12 +326,99 @@ class MovedBackTest(HomeCase):
         self.assertEqual(flushed["dropped"], [{"subject_key": "l1:calendar:launch", "reason": "superseded"}])
         self.assertEqual(self.tick_closed(10)["queued"], 0)
 
-    def test_a_meeting_that_moved_on_is_told_at_its_new_time_by_the_next_run(self):
+    def assert_told_once(self, text, *later):
+        """A session that opens now is told one line with `text`, and neither a later run nor session repeats it."""
+        lines = self.opened()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(text, lines[0])
+        for moment in later:
+            self.state.at(moment)
+            code, out = run(l1_cmd, "tick", "--closed")
+            self.assertEqual((code, out["queued"]), (0, 0), moment)
+        self.assertEqual(self.opened(), [])
+        self.assertEqual(notices.pending(), [])
+
+    def test_a_meeting_that_moved_on_is_told_at_its_new_time_when_the_session_opens(self):
+        morning = [f"{DAY}T{hour:02}:{minute}:00+09:00" for hour in range(9, 17) for minute in ("00", "30")]
+        for start, moved_at, opened_at, text, later in (
+                (f"{DAY}T09:00", "2027-01-12T19:30", "2027-01-12T20:00", "明日 09:00 ローンチ判断: 読むだけ", morning),
+                (f"{DAY}T08:50", f"{DAY}T08:00", f"{DAY}T08:30", "08:50 ローンチ判断: 読むだけ", morning),
+                ("2027-01-12T20:00", "2027-01-12T17:10", "2027-01-12T17:20", "20:00 ローンチ判断: 読むだけ",
+                 ["2027-01-12T17:30:00+09:00", "2027-01-12T18:30:00+09:00", *morning[:2]]),
+                (f"{DAY}T16:00", f"{DAY}T08:00", f"{DAY}T08:30", "16:00 ローンチ判断: 読むだけ", morning)):
+            with self.subTest(start=start, opened_at=opened_at):
+                self.tearDown()
+                self.setUp()
+                self.tick_closed(10)
+                end = (datetime.fromisoformat(start) + timedelta(hours=1)).isoformat(timespec="minutes")
+                RECORDS["calendar"] = [event("launch", f"{start}:00+09:00", f"{end}:00+09:00", "ローンチ判断",
+                                             people=(OGAWA,), updated_at=f"{moved_at}:00+09:00")]
+                self.state.at(f"{opened_at}:00+09:00")
+                self.assert_told_once(text, *later)
+
+    def test_a_meeting_that_moved_again_says_that_its_time_changed(self):
+        self.tick_closed(10)
+        self.opened()
+        self.tick_closed(15)
+        self.place(16)
+        self.assert_told_once("16:00 ローンチ判断: 時刻が変わりました", "2027-01-12T17:30:00+09:00")
+
+    def test_a_move_that_also_changes_the_triage_is_told_once(self):
+        self.tick_closed(10)
+        self.place(15, attachments=("launch-plan",))
+        self.assert_told_once("15:00 ローンチ判断: ブリーフあり", "2027-01-12T17:30:00+09:00")
+
+    def test_a_move_after_the_owner_chose_not_to_go_is_told_once(self):
+        self.place(10)
+        _, out = run(l1_cmd, "tick", "--closed")
+        self.assertEqual(run(l1_cmd, "answer", out["question"]["item_id"], "B")[0], 0)
+        self.place(15)
+        self.assert_told_once("15:00 ローンチ判断: 出ない", "2027-01-12T17:30:00+09:00")
+
+    def test_a_change_after_a_flush_told_the_move_names_only_itself(self):
         self.tick_closed(10)
         self.place(15)
-        self.assertEqual(self.opened(), [])
-        self.assertEqual(self.tick_closed(15)["queued"], 1)
-        self.assertIn("15:00 ローンチ判断", self.opened()[0])
+        self.opened()
+        self.tick_closed(15, attachments=("launch-plan",))
+        lines = self.opened()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("15:00 ローンチ判断: 資料が変わりました", lines[0])
+
+    def test_a_calendar_that_fails_during_the_flush_loses_no_notice(self):
+        self.tick_closed(10)
+        self.place(15)
+        event_now, reads = RECORDS["calendar"][0], []
+
+        def get(connector, record_id):
+            reads.append(record_id)
+            if len(reads) > 1:
+                raise ConnectorUnavailable("calendar", "timeout")
+            return event_now
+
+        with mock.patch.object(MemoryConnector, "get", get):
+            code, out = run(digest_cmd, "flush")
+        self.assertEqual((code, out["unchecked"]), (0, ["l1:calendar:launch"]))
+        self.assertIn("今の状態は未確認", out["lines"][1])
+
+    def test_a_flush_waits_for_a_write_of_the_loop_and_not_for_its_run(self):
+        self.tick_closed(10)
+        self.place(15)
+        lease.acquire("L1", 15)
+        locked, results = FORK.Event(), FORK.Queue()
+
+        def open_later():
+            locked.wait(30)
+            results.put(self.opened())
+
+        session = FORK.Process(target=open_later)  # started first: a fork inherits a lock that is held
+        session.start()
+        self.addCleanup(session.kill)
+        with lease.writing("L1", step=False):
+            locked.set()
+            session.join(0.5)
+            self.assertTrue(session.is_alive())
+        self.assertEqual(len(results.get(timeout=30)), 1)
+        session.join(30)
 
     def test_a_queued_meeting_at_its_time_is_told_whatever_else_changed(self):
         self.tick_closed(10)
