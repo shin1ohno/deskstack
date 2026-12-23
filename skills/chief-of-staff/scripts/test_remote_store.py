@@ -24,6 +24,8 @@ from unittest import mock
 import ledger_client
 import ledger_model as model
 import ledger_store
+import remote_store
+from test_ledger_import import skills_record
 
 A, B, C = "a" * 16, "b" * 16, "c" * 16
 OWNER, OTHER = "hc:default#t1", "hc:default#t2"
@@ -33,7 +35,7 @@ LIVE = {"schema": 1, "boundary": "personal", "backend": "remote", "region": "ap-
         "roles": ROLES, "source_profile": "test", "session_name": "lab-dev"}
 
 
-from test_site import use_fixture_site  # noqa: E402  (personal host, legacy session, repository root)
+from test_site import FIXTURE_WORK_HOSTS, use_fixture_site  # noqa: E402  (personal host, legacy session, repository root)
 use_fixture_site()
 
 
@@ -547,6 +549,65 @@ class TimeLimitTest(RemoteCase):
                 store.save_task(new_task(A))
                 self.assertEqual(silent, [])
                 self.assertEqual(store.read_task(A)["id"], A)
+
+
+class SkillsRecordTest(RemoteCase):
+    """The direct write of a skills record: this store has no outbox, so the service answers the command itself."""
+
+    def store(self, **fields):
+        """A store whose client config has fields, with task A and its first attempt in the service."""
+        config = {**json.loads(self.one.config.read_text()), **fields}
+        self.one.config.write_text(json.dumps(config))
+        store = self.one.open()
+        task = new_task(A, attempts=[{"number": 1, "nonce": "1" * 16, "pane": "w2:p1"}], state="needs-user")
+        request = ledger_client.mirror_request(None, model.render_task(task), "attempt")
+        store.remote.submit(request["arguments"]["command"])   # an import: a save may not start with an attempt
+        return store
+
+    def month(self, store):
+        return store.remote.skills_records("2026-12")["records"]
+
+    def test_a_record_is_written_to_the_service_and_a_resend_adds_nothing(self):
+        store, record = self.store(skills_records="on"), skills_record(A)
+        first, again = store.skills_record(OWNER, record), store.skills_record(OWNER, record)
+        self.assertEqual([(answer.existing, answer.applied) for answer in (first, again)],
+                         [(False, True), (True, False)])
+        self.assertEqual(self.month(store), [record])
+
+    def test_without_the_switch_or_on_a_work_host_nothing_is_sent(self):
+        store = self.store()
+        wire = Wire(store)
+        with self.assertRaises(ValueError):
+            store.skills_record(OWNER, skills_record(A))
+        store = self.store(skills_records="on")
+        work = Wire(store)
+        with mock.patch.object(ledger_client, "hostname", return_value=FIXTURE_WORK_HOSTS[0]):
+            with self.assertRaises(ValueError):
+                store.skills_record(OWNER, skills_record(A))
+        self.assertEqual((wire.ops(), work.ops(), self.month(store)), ([], [], []))
+
+    def test_a_lost_answer_is_asked_for_again(self):
+        store = self.store(skills_records="on")
+        wire = Wire(store, after={"skills_record": lose()})
+        store.skills_record(OWNER, skills_record(A))
+        self.assertEqual(wire.ops(), ["skills_record"] * 2)
+        self.assertEqual(self.month(store), [skills_record(A)])
+
+    def test_one_receive_time_with_two_bodies_is_a_conflict_that_is_not_retried(self):
+        store = self.store(skills_records="on")
+        store.skills_record(OWNER, skills_record(A))
+        wire = Wire(store)
+        with self.assertRaises(remote_store.ServiceConflict):
+            store.skills_record(OWNER, skills_record(A, gate="waived"))
+        self.assertEqual(wire.ops(), ["skills_record"])
+        self.assertEqual(self.month(store), [skills_record(A)])
+
+    def test_a_record_with_a_path_is_refused_before_it_is_sent(self):
+        store = self.store(skills_records="on")
+        wire = Wire(store)
+        with self.assertRaises(ValueError):
+            store.skills_record(OWNER, skills_record(A, path="/srv/sample"))
+        self.assertEqual(wire.ops(), [])
 
 
 class LeaseTest(RemoteCase):

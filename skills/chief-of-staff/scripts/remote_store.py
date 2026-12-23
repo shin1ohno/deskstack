@@ -325,6 +325,22 @@ class RemoteStore(ledger_store.FileStore):
         if held is not None and held.sha256 != base.sha256:
             raise model.Conflict(seq, "save_diverged")
 
+    # --- skills records ------------------------------------------------------------------
+
+    def skills_record(self, controller, record):
+        """Store one received attempt's skills record (ledger_core.LocalLedger.skills_record) in the service. ValueError
+        when the client config or this host does not send skills records, or when the record is refused. One receive
+        time with two bodies is a ServiceConflict, which a resend cannot change."""
+        from ledger_core import Posted
+        refusal = client.skills_record_refusal(self.config)
+        if refusal is not None:
+            raise ValueError(refusal)
+        with service_errors():
+            model.skills_record_item(record)
+            answer = self._ask(lambda ends: self.remote.skills_record(controller, record, deadline=ends),
+                               self.clock() + SAVE_SECONDS, client.TIMEOUT)
+        return Posted(tuple(answer["key"]), existing=answer["existing"], applied=answer["applied"])
+
     # --- the highest seqs seen -----------------------------------------------------------
 
     @contextlib.contextmanager
