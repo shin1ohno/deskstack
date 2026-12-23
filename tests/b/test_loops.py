@@ -150,19 +150,6 @@ class RunTest(LoopsCase):
         self.assertTrue(Path(call["cwd"]).is_relative_to(self.home))
         self.assertEqual(int(call["run"]), lease.runs("L1")[0]["run"])
 
-    def test_the_session_hands_over_large_answers_whole(self):
-        # Above its limit the harness saves an answer to a file that no rule ties to this session.
-        self.on_the_timetable()
-        self.at("17:00")
-        for own, expected in ((None, "1000000"), ("25000", "1000000"), ("1000000", "1000000"), ("2000000", "2000000"),
-                              ("", "1000000"), ("many", "1000000"), ("-1", "1000000")):
-            with self.subTest(own=own), mock.patch.dict(os.environ):
-                os.environ.pop("MAX_MCP_OUTPUT_TOKENS", None)
-                if own is not None:
-                    os.environ["MAX_MCP_OUTPUT_TOKENS"] = own
-                self.cli("run", "L1")
-                self.assertEqual(self.calls()[-1]["answer_limit"], expected)
-
     def test_a_tool_that_a_session_reported_is_denied_by_name_from_then_on(self):
         self.on_the_timetable()
         self.at("17:00")

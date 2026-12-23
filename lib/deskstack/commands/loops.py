@@ -43,7 +43,6 @@ DESKSTACK = str(REPO_ROOT / "bin" / "deskstack")
 RUN_MINUTES = 15               # the turn of an unattended run
 SESSION_SECONDS = 14 * 60      # its session ends before the turn does, so it can never outlive it
 OWNER_MINUTES = 60             # the turn of a session with the owner, who takes time to answer
-ANSWER_TOKENS = 1_000_000      # a connector answer up to this size reaches the hook whole (contracts/connector.md)
 
 
 @dataclass(frozen=True)
@@ -198,12 +197,6 @@ def _arguments(procedure: Procedure, observed: list[str]) -> list[str]:
     return args
 
 
-def _answer_limit() -> str:
-    """The user's own limit when it is larger than ours, else ours."""
-    own = os.environ.get("MAX_MCP_OUTPUT_TOKENS", "")
-    return own if own.isdecimal() and int(own) > ANSWER_TOKENS else str(ANSWER_TOKENS)
-
-
 def _events(process: subprocess.Popen, deadline: float) -> Iterator[dict]:
     """The JSON lines a session writes, until it closes its output. Never waits past the deadline."""
     rest = b""
@@ -234,8 +227,7 @@ def _session(entry: dict, run: int) -> None:
     process = subprocess.Popen(
         [_claude(), *_arguments(procedure, observed)], cwd=_launch_folder(), stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, start_new_session=True,
-        env={**os.environ, "DESKSTACK_RUN": str(run), "MCP_CONNECTION_NONBLOCKING": "false",
-             "MAX_MCP_OUTPUT_TOKENS": _answer_limit()})
+        env={**os.environ, "DESKSTACK_RUN": str(run), "MCP_CONNECTION_NONBLOCKING": "false"})
     deadline, started = time.monotonic() + SESSION_SECONDS, False
     try:
         for event in _events(process, deadline):

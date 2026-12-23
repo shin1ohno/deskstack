@@ -31,8 +31,7 @@ def ingest(deskstack, tool, tool_input, answer):
 
 with (FOLDER / "calls.jsonl").open("a") as log:
     log.write(json.dumps({"args": ARGS, "cwd": os.getcwd(), "in_folder": os.listdir(), "run": os.environ["DESKSTACK_RUN"],
-                          "nonblocking": os.environ.get("MCP_CONNECTION_NONBLOCKING"),
-                          "answer_limit": os.environ.get("MAX_MCP_OUTPUT_TOKENS")}) + "\n")
+                          "nonblocking": os.environ.get("MCP_CONNECTION_NONBLOCKING")}) + "\n")
 servers = {"claude.ai Google Calendar": "connected", "claude.ai Gmail": "connected", "claude.ai Slack": "needs-auth"}
 if MODE in ("hangs", "signed_out", "leaves_child"):  # a child that must not outlive the session
     (FOLDER / "child").write_text(str(subprocess.Popen(["sleep", "60"]).pid))

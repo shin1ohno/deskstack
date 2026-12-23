@@ -22,10 +22,17 @@ env:
   SKILL_IN_SETUP: cookbooks/claude-code/files/skills/chief-of-staff
   PSTACK_IN_SETUP: cookbooks/pstack/files
 
+# cos-ledger-tests and cos-placement-mutations are required checks. Each is a verdict over the shards that do its
+# work, and tests/cos/test_ci_shards.py holds that the shards cover everything.
 jobs:
-  cos-ledger-tests:
+  ledger-tests:
+    name: ledger tests ${{ matrix.shard }}/2
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,12 +155,31 @@ jobs:
           mkdir -p "$(dirname "setup/$PSTACK_IN_SETUP")"
           cp -a deskstack/skills/chief-of-staff "setup/$SKILL_IN_SETUP"
           cp -a deskstack/vendor/pstack "setup/$PSTACK_IN_SETUP"
+      # The largest files are dealt first, one to each shard in turn, so the shards take about the same time.
       - name: Chief of Staff task ledger regression suite
         working-directory: setup
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          find "$SKILL_IN_SETUP/scripts" -maxdepth 1 -name 'test_*.py' ! -name 'test_mutate_*.py' -print0 \
-            | sort -z \
-            | env PYTHONPATH="$SKILL_IN_SETUP/scripts" xargs -0 -P 4 -n 1 python3 -m unittest -v
+          set -o pipefail
+          files="$RUNNER_TEMP/ledger-tests.txt"
+          find "$SKILL_IN_SETUP/scripts" -maxdepth 1 -name 'test_*.py' ! -name 'test_mutate_*.py' -printf '%s %p\n' \
+            | sort -k1,1nr -k2 | awk -v shard="$SHARD" 'NR % 2 == shard % 2 { print $2 }' > "$files"
+          echo "shard $SHARD/2: $(wc -l < "$files") files"
+          test -s "$files"
+          env PYTHONPATH="$SKILL_IN_SETUP/scripts" xargs -P 4 -n 1 python3 -m unittest -v < "$files"
+
+  cos-ledger-tests:
+    needs: ledger-tests
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every ledger test shard succeeded
+        env:
+          RESULT: ${{ needs.ledger-tests.result }}
+        run: echo "ledger-tests ended '$RESULT'"; [ "$RESULT" = success ]
 
   # One conformance suite against SqliteItemStore and DynamoItemStore on DynamoDB Local, plus the invariant negative
   # controls on both. Offline: no AWS account or credentials are involved; DynamoDB Local accepts any signature.
@@ -231,9 +257,19 @@ jobs:
           python3 "$SKILL_IN_SETUP/scripts/test_mutate_ledger_invariants.py" \
             --output "$out" || { tail -n 60 "$out/00-baseline.log"; exit 1; }
 
-  cos-placement-mutations:
+  mutations:
+    name: mutations ${{ matrix.gate }} ${{ matrix.shard }}/${{ matrix.of }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {gate: placement, shard: 1, of: 3}
+          - {gate: placement, shard: 2, of: 3}
+          - {gate: placement, shard: 3, of: 3}
+          - {gate: quota-agy, shard: 1, of: 2}
+          - {gate: quota-agy, shard: 2, of: 2}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -263,10 +299,23 @@ jobs:
         run: |
           mkdir -p "$HOME/tmp"
           ./bin/setup
-      - name: Chief of Staff placement and quota/agy mutation gates
+      - name: Chief of Staff placement mutation gate
+        if: matrix.gate == 'placement'
         working-directory: setup
         env:
           PYTHONDONTWRITEBYTECODE: "1"
+          SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+        run: |
+          evidence=$(mktemp -d)
+          export COS_STATE_DIR="$evidence/state"
+          python3 "$SKILL_IN_SETUP/scripts/test_mutate_worker_placement.py" --output "$evidence/mutations" --jobs 4 \
+            --shard "$SHARD"
+      - name: Chief of Staff quota/agy mutation gate
+        if: matrix.gate == 'quota-agy'
+        working-directory: setup
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          SHARD: ${{ matrix.shard }}/${{ matrix.of }}
           # The quota/agy gate runs every mutant except the 17 whose test is setup's bin/test-worker-profiles. That
           # script imports the fixture site from this tree but builds its codex fixture repositories under another home
           # directory name, so its baseline fails here. A setup test is the only one that kills those mutants, and
@@ -303,13 +352,17 @@ jobs:
           mapfile -t only < "$evidence/quota-agy-only.txt"
           only_args=()
           for name in "${only[@]}"; do only_args+=(--only "$name"); done
-          python3 "$SKILL_IN_SETUP/scripts/test_mutate_worker_placement.py" --output "$evidence/mutations" --jobs 4 &
-          p1=$!
           python3 "$SKILL_IN_SETUP/scripts/test_mutate_quota_agy.py" --output "$evidence/quota-agy-mutations" \
-            "${only_args[@]}" &
-          p2=$!
-          # `wait p1 p2` would return only the status of p2.
-          status=0
-          wait "$p1" || status=1
-          wait "$p2" || status=1
-          exit "$status"
+            "${only_args[@]}" --shard "$SHARD"
+
+  cos-placement-mutations:
+    needs: mutations
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every mutation shard succeeded
+        env:
+          RESULT: ${{ needs.mutations.result }}
+        run: echo "mutations ended '$RESULT'"; [ "$RESULT" = success ]
