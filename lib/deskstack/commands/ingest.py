@@ -1,7 +1,7 @@
 """`deskstack ingest`: keep what one run read through the harness connectors (contracts/connector.md).
 
     deskstack ingest begin --run N --expires-at T [--pid P]
-    deskstack ingest save --run N [--event JSON]    (default: one hook event on stdin)
+    deskstack ingest save --run N [--hook]    (one hook event on stdin)
     deskstack ingest fail --run N --store S --reason R
     deskstack ingest status --run N
     deskstack ingest end --run N
@@ -40,10 +40,11 @@ def save(run: int, text: str, from_hook: bool) -> tuple[int, dict]:
         return 2, {"error": "the input is not a hook event"}
     if str(event.get("tool_name")) not in harness.TOOLS:
         return 2, {"error": "the tool is not a known read tool"}
-    # Only the harness may name a file to read. An --event argument is written by a model.
+    # Only the harness may name a file to read. Without --hook the event was written by a model.
     transcript = event.get("transcript_path") if from_hook else None
-    name, key, page, failed = harness.read_event(event, harness.reader(config()), transcript)
-    harness.save(run, name, key, page, failed)
+    reader = harness.reader(config())
+    name, key, page, failed = harness.read_event(event, reader, transcript)
+    harness.save(run, name, key, page, failed, reader.now)
     return (1 if failed else 0), {"batch": _batch(run, name), **({"error": failed} if failed else {})}
 
 
@@ -62,7 +63,8 @@ def main(argv: list[str]) -> int:
         command.add_argument("--run", type=_run, default=os.environ.get("DESKSTACK_RUN") or None)
     commands["begin"].add_argument("--expires-at", type=clock.parse, required=True)
     commands["begin"].add_argument("--pid", type=_run, help="the process that holds the run")
-    commands["save"].add_argument("--event", help="the hook event as JSON, when no hook runs")
+    commands["save"].add_argument("--hook", action="store_true",
+                                  help="the harness wrote the event, so it may name the file of a large answer")
     commands["fail"].add_argument("--store", choices=STORES, required=True)
     commands["fail"].add_argument("--reason", choices=harness.FAIL_REASONS, required=True)
     try:
@@ -78,9 +80,9 @@ def main(argv: list[str]) -> int:
         if args.cmd == "begin":
             harness.begin(args.run, args.expires_at, args.pid)
         elif args.cmd == "save":
-            code, result = save(args.run, sys.stdin.read() if args.event is None else args.event, args.event is None)
+            code, result = save(args.run, sys.stdin.read(), args.hook)
         elif args.cmd == "fail":
-            harness.save(args.run, args.store, harness.ANY_READ, None, args.reason)
+            harness.save(args.run, args.store, harness.ANY_READ, harness.Page([]), args.reason)
             result = {"batch": _batch(args.run, args.store)}
         elif args.cmd == "status":
             result["batches"] = harness.batches(args.run)

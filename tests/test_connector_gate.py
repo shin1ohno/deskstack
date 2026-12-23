@@ -436,6 +436,7 @@ class CoverageTest(IngestCase):
             ("calendar", CALENDAR, calendar_answer(), {"eventType": ["FOCUS_TIME"]}),
             ("calendar", CALENDAR, calendar_answer(), {"calendarId": "team@sample.example"}),
             ("calendar", CALENDAR, calendar_answer(), {"someNewFilter": True}),
+            ("mail", SEARCH, {}, {"query": "newer_than:2d", "someNewFilter": True}),
             *(("mail", SEARCH, {}, {"query": q}) for q in (
                 "in:inbox", "from:aoki@sample.example newer_than:2d", "newer_than:2d -category:promotions",
                 "newer_than:2d OR subject:Kite", "-newer_than:2d", "Kite", "after:2027/01/10 before:2027/01/05")),
@@ -541,9 +542,8 @@ class CoverageTest(IngestCase):
         rows = [(f"t{n}", 1, [message(f"m{n:03d}", f"t{n}", date=f"2027-01-{1 + n // 30:02d}T{n % 24:02d}:00:00Z")])
                 for n in range(250)]
         self.save(SEARCH, search_answer(*rows))
-        everything = self.records("mail")
+        everything = self.records("mail", connectors.Query(limit=250))
         self.assertEqual(len(everything), 250)
-        self.assertEqual(self.records("mail", connectors.Query(limit=250)), everything)
         self.assertEqual(self.assert_incomplete("mail", connectors.Query(limit=200)), everything[50:])
 
 
@@ -716,6 +716,14 @@ class NormalizeTest(IngestCase):
         self.save(ISSUES, {"issues": rows, "page": {"offset": 0, "count": 4}}, {"view": {"type": "All"}})
         states = {r["source_id"]: r["data"]["state"] for r in self.records("linear")}
         self.assertEqual([states[r["id"]] for r in rows], ["done", "cancelled", "open", "in_progress"])
+
+    def test_a_part_of_an_issue_text_is_marked(self):
+        for wanted, cut in (({"limit": 5}, True), ({"grep": "Kite"}, True), (True, False)):
+            with self.subTest(wanted=wanted):
+                self.save(ISSUES, {"issues": [issue(1, description="Kite")], "page": {"offset": 0, "count": 1}},
+                          {"view": {"type": "All"}, "select": {"description": wanted}})
+                body = next(r["body"] for r in self.records("linear"))
+                self.assertIs(body.get("truncated", False), cut)
 
     def test_a_sender_who_poses_as_the_owner_did_not_send_as_the_owner(self):
         for labels, sent in ((["INBOX"], False), (["SENT"], True), (None, True)):

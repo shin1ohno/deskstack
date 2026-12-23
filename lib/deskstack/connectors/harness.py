@@ -70,9 +70,10 @@ class Page:
     records: list[dict]
     token: str | None = None                    # the page that was asked for; None is the first
     next: str | None = None                     # the page that follows, when there is one
-    range: tuple[datetime, datetime] | None = None  # None: a detail read, which covers no period
-    unread: tuple[str, ...] = ()                # threads the answer names but does not return in full
-    fetched: str | None = None                  # the thread a detail read returned in full
+    range: tuple[datetime, datetime] | None = None  # the period read without a filter; None covers nothing
+    unread: tuple[tuple[str, int | None], ...] = ()  # threads the answer names but does not return in full
+    fetched: tuple[str, int] | None = None      # the thread a detail read returned; both with a message count
+    omitted: bool = False                       # the source says that it left something out
 
 
 # --------------------------------------------------------------------------
@@ -111,6 +112,11 @@ def _rows(answer, key: str, envelope: frozenset[str]) -> list[dict]:
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise Unreadable
     return rows
+
+
+def _unfiltered(args: dict, neutral: frozenset[str]) -> bool:
+    """Whether every argument that is set is known not to narrow the answer."""
+    return all(name in neutral or value in (None, "", [], {}) for name, value in args.items())
 
 
 def _zone(name, fallback: tzinfo) -> tzinfo:
@@ -216,6 +222,9 @@ def _event(row: dict, zone: tzinfo, reader: Reader) -> dict:
                    body=_body(row.get("description")), data=data)
 
 
+CALENDAR_NEUTRAL = frozenset({"calendarId", "startTime", "endTime", "timeZone", "orderBy", "pageSize", "pageToken"})
+
+
 def calendar_events(answer, args: dict, reader: Reader) -> Page:
     """Google Calendar `list_events`. An empty period has no `events` key."""
     rows = _rows(answer, "events", frozenset({"accessRole", "summary", "timeZone", "updated", "nextPageToken"}))
@@ -224,7 +233,10 @@ def calendar_events(answer, args: dict, reader: Reader) -> Page:
     until = _moment(args["endTime"], zone) if args.get("endTime") else since + timedelta(days=7)
     # A cancelled occurrence may come without its times. There is no meeting to report then.
     records = [_event(row, zone, reader) for row in rows if row.get("status") != "cancelled" or "start" in row]
-    return Page(records, args.get("pageToken") or None, answer.get("nextPageToken") or None, (since, until))
+    own = str(args.get("calendarId") or "primary").lower() in reader.self_ids | {"primary"}
+    covers = own and since < until and _unfiltered(args, CALENDAR_NEUTRAL)
+    return Page(records, args.get("pageToken") or None, answer.get("nextPageToken") or None,
+                (since, until) if covers else None)
 
 
 MACHINE_LABELS = {"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES"}
@@ -250,10 +262,12 @@ def _message(row: dict, thread: dict, reader: Reader) -> dict:
     to = [person(v) for v in row.get("toRecipients") or []]
     cc = [person(v) for v in row.get("ccRecipients") or []]
     labels = set(row.get("labelIds") or [])
+    # Anyone can write the owner's address into From. Only Gmail sets the label.
+    sent = "SENT" in labels if isinstance(row.get("labelIds"), list) else sender["person_id"] == SELF
     at = _moment(row["date"], zone)
     local = sender.get("address", "").split("@")[0]
     data = {"thread_id": "t-" + _hash(row.get("threadId") or _source_id(thread)),
-            "sent_by_self": "SENT" in labels or sender["person_id"] == SELF,
+            "sent_by_self": sent,
             "direct_to_self": any(p["person_id"] == SELF for p in to),
             "automated": bool(labels & MACHINE_LABELS or MACHINE_SENDER.fullmatch(local))}
     files = _links(*(("attachment", url, f.get("filename")) for f in row.get("attachments") or []))
@@ -272,20 +286,36 @@ def _messages(thread: dict, reader: Reader) -> tuple[list[dict], bool]:
     return [_message(m, thread, reader) for m in dated], len(dated) == len(rows)
 
 
-_DAY = re.compile(r"(?<![-\w])(after|newer|before|older):\"?(\d{4})[/-](\d{1,2})[/-](\d{1,2})")
-_SECONDS = re.compile(r"(?<![-\w])(after|newer|before|older):(\d{9,11})(?!\d)")
-_AGE = re.compile(r"(?<![-\w])(newer_than|older_than):(\d{1,5})([hdmy])")
+MAIL_NEUTRAL = frozenset({"query", "view", "includeTrash", "pageSize", "pageToken"})
+_DAY = re.compile(r"(after|newer|before|older):\"?(\d{4})[/-](\d{1,2})[/-](\d{1,2})\"?")
+_SECONDS = re.compile(r"(after|newer|before|older):(\d{9,11})")
+_AGE = re.compile(r"(newer_than|older_than):(\d{1,5})([hdmy])")
 _UNIT = {"h": timedelta(hours=1), "d": timedelta(days=1), "m": timedelta(days=30), "y": timedelta(days=365)}
+_ALL_MAIL = frozenset({"AND", "in:anywhere", "-in:spam", "-in:trash"})
 
 
-def _mail_period(query: str, now: datetime) -> tuple[datetime, datetime]:
-    """The period a Gmail query names: from the epoch until now where it names no bound."""
-    bounds = [(word, datetime(int(y), int(m), int(d), tzinfo=now.tzinfo)) for word, y, m, d in _DAY.findall(query)]
-    bounds += [(word, datetime.fromtimestamp(int(s), now.tzinfo)) for word, s in _SECONDS.findall(query)]
-    bounds += [(word, now - int(n) * _UNIT[unit]) for word, n, unit in _AGE.findall(query)]
-    since = [at for word, at in bounds if word.startswith(("after", "newer"))]
-    until = [at for word, at in bounds if word.startswith(("before", "older"))]
-    return max(since, default=EPOCH), min([*until, now])
+def _mail_period(query: str, now: datetime) -> tuple[datetime, datetime] | None:
+    """The period a Gmail query covers in full: from the epoch until now where it names no bound.
+
+    None when a term is neither a date nor in `_ALL_MAIL`. Any other term leaves mail of the period out.
+    """
+    since, until = EPOCH, now
+    for term in query.split():
+        if match := _DAY.fullmatch(term):
+            at = datetime(*map(int, match.groups()[1:]), tzinfo=now.tzinfo)
+        elif match := _SECONDS.fullmatch(term):
+            at = datetime.fromtimestamp(int(match[2]), now.tzinfo)
+        elif match := _AGE.fullmatch(term):
+            at = now - int(match[2]) * _UNIT[match[3]]
+        elif term in _ALL_MAIL:
+            continue
+        else:
+            return None
+        if match[1].startswith(("after", "newer")):
+            since = max(since, at)
+        else:
+            until = min(until, at)
+    return (since, until) if since < until else None
 
 
 def mail_search(answer, args: dict, reader: Reader) -> Page:
@@ -295,10 +325,12 @@ def mail_search(answer, args: dict, reader: Reader) -> Page:
     for thread in rows:
         found, dated = _messages(thread, reader)
         records += found
-        if not dated or len(thread.get("messages") or []) < thread.get("messageCount", 1):
-            unread.append(_hash(_source_id(thread)))
+        count = thread.get("messageCount")
+        if not dated or thread.get("omittedContent") or len(thread.get("messages") or []) < (count or 1):
+            unread.append((_hash(_source_id(thread)), count))
+    period = _mail_period(str(args.get("query") or ""), reader.now) if _unfiltered(args, MAIL_NEUTRAL) else None
     return Page(records, args.get("pageToken") or None, answer.get("nextPageToken") or None,
-                _mail_period(str(args.get("query") or ""), reader.now), tuple(unread))
+                period, tuple(unread), omitted=bool(answer.get("omittedContent")))
 
 
 def mail_thread(answer, args: dict, reader: Reader) -> Page:
@@ -307,22 +339,25 @@ def mail_thread(answer, args: dict, reader: Reader) -> Page:
     records, dated = _messages(answer, reader)
     if not rows or not dated:
         raise Unreadable
-    return Page(records, fetched=_hash(_source_id(answer)))
+    count = answer.get("messageCount") or len(rows)
+    return Page(records, fetched=(_hash(_source_id(answer)), count),
+                omitted=bool(answer.get("omittedContent")) or count > len(rows))
 
 
-# Workflow state names are free text. These are Linear's defaults; any other name counts as open.
+# Workflow state names are free text. These are Linear's defaults. The closing time decides any other name.
 STATES = {"in progress": "in_progress", "in review": "in_progress", "started": "in_progress",
           "done": "done", "completed": "done",
           "canceled": "cancelled", "cancelled": "cancelled", "duplicate": "cancelled"}
 
 
-def _issue(row: dict, mine: bool, reader: Reader) -> dict:
+def _issue(row: dict, mine: bool, whole: bool, reader: Reader) -> dict:
     zone = reader.now.tzinfo
     status = row.get("status")
     status = status.get("name") if isinstance(status, dict) else status
     updated = _moment(row["updatedAt"], zone)
     assignee, creator = row.get("assignee") or {}, row.get("creator") or {}
-    data = {"key": row["identifier"], "state": STATES.get(str(status).lower(), "open"),
+    unnamed = "cancelled" if row.get("canceledAt") else "done" if row.get("completedAt") else "open"
+    data = {"key": row["identifier"], "state": STATES.get(str(status).lower(), unnamed),
             "assignee_is_self": bool(assignee) and (mine or str(assignee.get("id")).lower() in reader.self_ids)}
     closed = row.get("completedAt") or row.get("canceledAt")
     if closed:
@@ -331,20 +366,29 @@ def _issue(row: dict, mine: bool, reader: Reader) -> dict:
     return _record("linear", "issue", _source_id(row), row["title"],
                    _moment(row["createdAt"], zone) if row.get("createdAt") else updated, updated,
                    people=group, links=_links(("self", row.get("url"), None)),
-                   body=_body(row.get("description"), whole="description" in row), data=data)
+                   body=_body(row.get("description"), whole=whole and "description" in row), data=data)
+
+
+LINEAR_NEUTRAL = frozenset({"view", "archiveMode", "orderBy", "orderDirection", "select", "limit", "skip"})
 
 
 def linear_issues(answer, args: dict, reader: Reader) -> Page:
-    """Linear `ListIssues`. The `User` view with facet `assigned` is read as the owner's own list."""
+    """Linear `ListIssues`. Only the view of all issues and the owner's assigned issues cover a period."""
     rows = _rows(answer, "issues", frozenset({"page", "totalCount", "generatedFilter"}))
     view = args.get("view") or {}
-    mine = view.get("type") == "User" and view.get("facet") == "assigned"
+    accounts = {i for i in reader.self_ids if "@" not in i}
+    # Without a known account id the view is taken for the owner's: a loop asks for no other person's.
+    mine = (view.get("type") == "User" and view.get("facet") == "assigned"
+            and (not accounts or str(view.get("userId")).lower() in accounts))
+    covers = ((mine or view.get("type") == "All") and args.get("archiveMode") in (None, "active", "all")
+              and _unfiltered(args, LINEAR_NEUTRAL))
+    whole = (args.get("select") or {}).get("description", True) is True  # else a window or a grep of the text
     page = answer.get("page") or {}
     offset = page.get("offset", args.get("skip") or 0)
     end = offset + page.get("count", len(rows))
     more = page.get("hasMore") or end < answer.get("totalCount", 0)
-    return Page([_issue(row, mine, reader) for row in rows if not row.get("trashed")],
-                str(offset) if offset else None, str(end) if more else None, (EPOCH, reader.now))
+    return Page([_issue(row, mine, whole, reader) for row in rows if not row.get("trashed")],
+                str(offset) if offset else None, str(end) if more else None, (EPOCH, reader.now) if covers else None)
 
 
 # Tool name -> (store, normalizer). Only tools whose real answers were seen. The Slack connector was signed
@@ -393,14 +437,18 @@ def _answer(response, transcript: str | None):
 
 
 def read_event(event: dict, reader: Reader,
-               transcript: str | None = None) -> tuple[str, str, Page | None, str | None]:
-    """(store, read key, page, failure reason) of one hook event. KeyError when the tool is not a known read."""
+               transcript: str | None = None) -> tuple[str, str, Page, str | None]:
+    """(store, read key, page, failure reason) of one hook event. KeyError when the tool is not a known read.
+
+    The page of a failure is empty. It names the page that was asked for, so that a retry can repair it.
+    """
     store, normalize = TOOLS[event["tool_name"]]
     args = event.get("tool_input") or {}
     asked = {k: v for k, v in args.items() if k not in PAGING_ARGS}
     key = _hash(json.dumps([event["tool_name"], asked], sort_keys=True))
+    failure = Page([], str(args.get("pageToken") or args.get("skip") or "") or None)
     if event.get("hook_event_name") == "PostToolUseFailure":
-        return store, key, None, "tool_error"
+        return store, key, failure, "tool_error"
     try:
         page = normalize(_answer(event.get("tool_response"), transcript), args, reader)
         schema = contracts.load_schema("record")
@@ -408,7 +456,7 @@ def read_event(event: dict, reader: Reader,
             raise Unreadable
     except (Unreadable, KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError, RecursionError):
         # The boundary: whatever is wrong with an answer, the source counts as not read.
-        return store, key, None, "unreadable"
+        return store, key, failure, "unreadable"
     return store, key, page, None
 
 
@@ -530,10 +578,10 @@ def _index(record: dict) -> dict:
     return {**record, "body": {"role": "data", "text": "", "truncated": True}, "data": data}
 
 
-def save(run: int, store: str, key: str, page: Page | None, failed: str | None = None) -> None:
-    """Add one tool answer, or one failure, to an open run."""
+def save(run: int, store: str, key: str, page: Page, failed: str | None = None,
+         read_at: datetime | None = None) -> None:
+    """Add one tool answer, or one failure, to an open run. `read_at` is the time its normalizer used."""
     now = clock.now()
-    page = page or Page([])
     with _locked():
         run_state = _run_state(run)
         if not _open(run_state, now):
@@ -544,9 +592,9 @@ def save(run: int, store: str, key: str, page: Page | None, failed: str | None =
         _write(folder / "bodies" / f"{number}.json",
                {r["id"]: {"body": r["body"], "description": r["data"].get("description")} for r in page.records})
         _write(folder / "pages" / f"{number}.json", {
-            "store": store, "read": key, "failed": failed, "read_at": clock.stamp(now), "token": page.token,
+            "store": store, "read": key, "failed": failed, "read_at": clock.stamp(read_at or now), "token": page.token,
             "next": page.next, "range": [clock.stamp(t) for t in page.range] if page.range else None,
-            "unread": list(page.unread), "fetched": page.fetched,
+            "unread": page.unread, "fetched": page.fetched, "omitted": page.omitted,
             "cut": any(len(r["body"]["text"]) >= MAX_BODY for r in page.records),
             "records": [_index(r) for r in page.records]})
         _write(folder / "run.json", {**run_state, "written_at": clock.stamp(now)})
@@ -572,65 +620,100 @@ def _pages(run: int, store: str | None = None) -> list[dict]:
                 record["body"] = kept["body"]
                 if kept["description"] is not None:
                     record["data"]["description"] = kept["description"]
-        pages.append(page)
+        pages.append({**page, "number": int(path.stem)})
     return pages
 
 
 ANY_READ = "*"  # the read key of a failure that names a store and no call
 
 
-def _fold(run: int, store: str, pages: list[dict]) -> tuple[dict, dict[str, dict]] | None:
-    """(batch.schema.json batch, records by id) of one store, or None when nobody read it.
+Period = tuple[datetime, datetime]
+
+
+def _merge(periods: list[Period]) -> list[Period]:
+    """The same time as periods in order that neither overlap nor touch."""
+    merged: list[Period] = []
+    for since, until in sorted(periods):
+        if merged and since <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], until))
+        else:
+            merged.append((since, until))
+    return merged
+
+
+@dataclass(frozen=True)
+class Fold:
+    """What one run knows about one store."""
+    batch: dict                 # batch.schema.json
+    records: dict[str, dict]    # by id
+    periods: list[Period]       # covered in full, merged. Empty unless every read reached its end
+    horizon: datetime | None    # the time of the reads that cover them: nothing later can have been seen
+
+
+def _whole_threads(pages: list[dict]) -> bool:
+    """Whether every thread a search left out was read after that search, or had not grown since."""
+    fetched = [(page["number"], *page["fetched"]) for page in pages if page["fetched"]]
+    return all(any(thread == left_out and (number > page["number"] or count == listed)
+                   for number, thread, count in fetched)
+               for page in pages for left_out, listed in page["unread"])
+
+
+def _fold(run: int, store: str, pages: list[dict]) -> Fold | None:
+    """What the saved answers of one run say about one store, or None when nobody read it.
 
     Pages with one read key are one read: a first page starts it again, and the page its last page asked
-    for continues it. The store is complete when every read reached its last page and every thread a
-    search left out was read. When every read failed, the store failed.
+    for continues it. A failure stays on the read until the same page succeeds or the read starts again.
+    The store is complete when every read reached its last page without a failure, a read covered a period,
+    and nothing was left out. When no read succeeded, the store failed.
     """
-    reads: dict[str, dict] = {}  # read key -> {"failed": reason} or {"next": token, "pages": [...]}
+    reads: dict[str, dict] = {}  # read key -> {"pages": [...], "next": token, "failed": {token: reason}}
     for page in pages:
-        known = reads.get(page["read"])
+        token = page["token"]
         if page["failed"]:
-            if page["token"] is None and (known is None or "failed" in known):
-                reads[page["read"]] = {"failed": page["failed"]}
+            read = reads.setdefault(page["read"], {"pages": [], "next": None, "failed": {}})
+            read["failed"][token] = page["failed"]
             continue
         reads.pop(ANY_READ, None)
-        if page["token"] is None:
-            reads[page["read"]] = {"next": page["next"], "pages": [page]}
-        elif known is None or "failed" in known:
-            reads[page["read"]] = {"next": page["token"], "pages": [page]}  # its first page is missing
-        else:
-            if known["next"] == page["token"]:
-                known["next"] = page["next"]
-            known["pages"].append(page)
+        if token is None:
+            reads[page["read"]] = {"pages": [page], "next": page["next"], "failed": {}}
+            continue
+        # Without a first page the read stays incomplete, whatever follows.
+        read = reads.setdefault(page["read"], {"pages": [], "next": token, "failed": {None: "more_pages"}})
+        read["failed"].pop(token, None)
+        if read["next"] == token or not read["pages"]:
+            read["next"] = page["next"]
+        read["pages"].append(page)
     if not reads:
         return None
-    good = [r for r in reads.values() if "failed" not in r]
-    used = [page for read in good for page in read["pages"]]
+    good = [read["pages"] for read in reads.values() if read["pages"]]
+    used = sorted((page for read in good for page in read), key=lambda page: page["number"])
     records: dict[str, dict] = {}
     for record in (record for page in used for record in page["records"]):
         before = records.get(record["id"])
         if before and record["body"].get("truncated") and not before["body"].get("truncated"):
             record = {**record, "body": before["body"]}
         records[record["id"]] = record
-    ranges = [page["range"] for page in used if page["range"]]
-    unread = {t for page in used for t in page["unread"]} - {page["fetched"] for page in used}
-    now = pages[-1]["read_at"]
-    batch = {"v": 1, "run": run, "store": store, "read_at": now, "status": "complete", "count": len(records),
-             "range": {"since": min((r[0] for r in ranges), key=clock.parse, default=now),
-                       "until": min((r[1] for r in ranges), key=clock.parse, default=now)}}
+    covering = [read[0] for read in good if read[0]["range"]]
+    periods = _merge([tuple(map(clock.parse, page["range"])) for page in covering])
+    read_at = (used or pages)[-1]["read_at"]
+    batch = {"v": 1, "run": run, "store": store, "read_at": read_at, "status": "complete", "count": len(records),
+             "range": {"since": clock.stamp(periods[0][0]) if periods else read_at,
+                       "until": clock.stamp(periods[0][1]) if periods else read_at}}
     if not good:
-        batch.update(status="failed", reason=next(iter(reads.values()))["failed"])
-    elif not ranges or unread or len(good) < len(reads) or any(r["next"] for r in good):
+        batch.update(status="failed", reason=next(iter(next(iter(reads.values()))["failed"].values())))
+    elif (not periods or any(read["next"] or read["failed"] for read in reads.values())
+          or any(page["omitted"] for page in used) or not _whole_threads(used)):
         batch.update(status="truncated", reason="more_pages")
+        periods = []
     elif any(page["cut"] for page in used):
         batch.update(status="truncated", reason="body_cut")
-    return batch, records
+    return Fold(batch, records, periods, min((clock.parse(page["read_at"]) for page in covering), default=None))
 
 
 def batches(run: int) -> list[dict]:
     """One batch per store the run read or tried to read."""
     folded = (_fold(run, store, _pages(run, store)) for store in STORES)
-    return [found[0] for found in folded if found]
+    return [found.batch for found in folded if found]
 
 
 def reader(config: dict) -> Reader:
@@ -676,23 +759,39 @@ class HarnessConnector(ReadOnlyConnector):
         found = next((f for f in (_fold(run, store, _pages(run, store)) for run in candidates) if f), None)
         if found is None:
             raise ConnectorUnavailable(store, "no open run has read it")
-        batch, self._records = found
-        if batch["status"] == "failed":
-            raise ConnectorUnavailable(store, batch["reason"])
-        self._missing = batch.get("reason")
+        if found.batch["status"] == "failed":
+            raise ConnectorUnavailable(store, found.batch["reason"])
+        self._missing = found.batch.get("reason")
+        self._records, self._read, self._periods = found.records, found, found.periods
         if store in MESSAGE_STORES:
-            for run in _runs():
-                if run != batch["run"]:
-                    for page in _pages(run, store):
-                        for record in page["records"]:
-                            self._records.setdefault(record["id"], record)
+            others = (_fold(run, store, _pages(run, store)) for run in _runs() if run != found.batch["run"])
+            earlier = [fold for fold in others if fold]
+            for fold in earlier:
+                for record in fold.records.values():
+                    self._records.setdefault(record["id"], record)
+            self._periods = _merge([period for fold in [found, *earlier] for period in fold.periods])
+
+    def _covers(self, query: Query) -> bool:
+        """Whether the period the query asks about was read in full. A bound it leaves open is that of the read."""
+        if not self._read.periods:
+            return False
+        since, until = self._read.periods[0][0], query.until
+        if self.store in MESSAGE_STORES and query.since:
+            since = query.since  # for other stores it bounds the last change, not the time of the record
+        if self.store == "calendar":
+            until = until or self._read.periods[-1][1]
+        else:  # nothing lies after the read, so a caller whose clock went on asks no more than that
+            until = min(until or self._read.horizon, self._read.horizon)
+        return since < until and any(start <= since and until <= end for start, end in self._periods)
 
     def list(self, query: Query) -> list[dict]:
         rows = [r for r in self._records.values() if _matches(r, query)]
         rows.sort(key=lambda r: (clock.parse(r["at"]), r["id"]))
-        rows = rows[: query.limit]
-        if self._missing:
-            raise ConnectorIncomplete(self.store, self._missing, rows)
+        reason = self._missing or (None if self._covers(query) else "not_covered")
+        if len(rows) > query.limit:
+            rows, reason = rows[len(rows) - query.limit:], reason or "limit"
+        if reason:
+            raise ConnectorIncomplete(self.store, reason, rows)
         return rows
 
     def get(self, record_id: str) -> dict | None:

@@ -39,7 +39,9 @@ Rules:
    is not configured. Callers treat that as "source absent" (loop candidates,
    U8-1), never as an empty result.
 5. `list` raises `ConnectorIncomplete(store, reason, records)` when the store
-   was read only in part. `records` holds what was read and matches the query.
+   was read only in part, when the query asks about a period that was not read
+   (`not_covered`), or when more than `limit` records match (`limit`: the
+   newest are kept). `records` holds what was read and matches the query.
    A caller may show these records. It must not take a missing record for an
    absent one, and must not move the starting point of its next read. `get`
    raises it for a record that is not among those read. The class extends
@@ -89,7 +91,7 @@ unavailable.
 | Call | Effect |
 | --- | --- |
 | `ingest begin --run N --expires-at T [--pid P]` | Opens run N, or moves the deadline of an open run. Deletes what earlier runs left. |
-| `ingest save --run N` | Reads one `PostToolUse` or `PostToolUseFailure` event on stdin and keeps its answer. `--event JSON` passes the event as an argument when no hook runs. |
+| `ingest save --run N [--hook]` | Reads one `PostToolUse` or `PostToolUseFailure` event on stdin and keeps its answer. Only a hook passes `--hook`. An event is never an argument, because other processes can read arguments. |
 | `ingest fail --run N --store S --reason R` | Records that a store could not be read, for example `not_connected`. |
 | `ingest status --run N` | Prints one `batch.schema.json` object per store. |
 | `ingest end --run N` | Deletes the bodies of run N and refuses further writes to it. |
@@ -100,8 +102,8 @@ the table and 3 when the run is not open. No output repeats text from a source.
 
 `tool_response` is the answer as JSON text, as a list of text parts, or as the
 note `... saved to <path>` that the harness writes for a large answer. The file
-is read only when it lies in the folder of the session that `transcript_path`
-names. An event passed with `--event` cannot name a file.
+is read only with `--hook`, and only when it lies in the folder of the session
+that `transcript_path` names.
 
 ### How far a read got
 
@@ -110,14 +112,33 @@ arguments differ only in paging are one read.
 
 | Status | When | Connector |
 | --- | --- | --- |
-| `complete` | Every read reached its last page. An empty answer is a complete read of nothing. | `list` returns the records |
-| `truncated`, `more_pages` | A page remains, a thread was not returned in full and `get_thread` did not follow, one read failed beside a good one, or only single threads were read. | `list` raises `ConnectorIncomplete` |
+| `complete` | Every read reached its last page, and one of them covers a period. An empty answer is a complete read of nothing. | `list` returns the records of the covered period |
+| `truncated`, `more_pages` | A page remains, a thread was not returned in full and `get_thread` did not follow, Gmail reports `omittedContent`, a read failed and no retry succeeded, or no read covers a period. | `list` raises `ConnectorIncomplete` |
 | `truncated`, `body_cut` | A text is longer than 100,000 characters. | `list` raises `ConnectorIncomplete` |
 | `failed` | Every read failed. | `open_connector` raises `ConnectorUnavailable` |
 | no batch | Nobody read the store in this run. | `open_connector` raises `ConnectorUnavailable` |
 
-`range.since` is the earliest start that a read asked for. `range.until` is the
-earliest end, so a later read can start there without a gap. A search result
+A read covers its period only when nothing narrows it. Any other read adds its
+records and covers nothing:
+
+| Store | A read that covers its period |
+| --- | --- |
+| calendar | The owner's own calendar, without `fullText` or `eventType`. Working locations and birthdays are not in the answer. |
+| mail | A `query` of dates only (`after`, `before`, `newer`, `older`, `newer_than`, `older_than`), or none. `in:anywhere`, `-in:spam`, `-in:trash` and `AND` may be added. |
+| linear | The view `All`, or `User` with facet `assigned` for the owner, without `filter`. |
+
+An argument that is not known counts as a filter. `range` is the first covered
+period without a gap, so a later read can start at `range.until`. `list`
+compares the query with every covered period. A bound that the query leaves
+open is the bound of what this run read. For mail, `since` counts as a bound,
+and the periods of earlier runs count too. `read_at` is the time of the last
+answer that was kept, not of a failure. `get` returns `None` for a record that
+was not read, whatever the period.
+
+A failed read keeps the records of its last success. It stays incomplete until
+the same page succeeds or the read starts again. A thread that a search left
+out must be read after that search, or with the message count that the search
+gave. A search result
 holds only the first words of a message. Its record has `body.truncated`, and
 the read can still be complete.
 
@@ -147,8 +168,12 @@ Everything lies under `DESKSTACK_HOME/stage`: directories 0700, files 0600.
   address comes from the message link, from the `self` entry of the people map
   and from `self_ids` in `config.json`.
 - `assignee_is_self` is true for every issue of the `ListIssues` view `User`
-  with facet `assigned`, which a loop calls for the owner only. For any other
-  view it needs the owner's Linear user id in `self_ids`.
+  with facet `assigned`, when `self_ids` holds that user id or holds no account
+  id at all. In the second case the connector cannot tell whose view it is, so
+  a loop must ask for the owner's only. Any other view needs the owner's Linear
+  user id in `self_ids`.
+- `sent_by_self` follows the Gmail label `SENT`. The sender's address decides
+  only when the answer has no labels.
 - A person outside the people map gets an id made from a hash of the address,
   so the same address has the same `person_id` in every store.
 
