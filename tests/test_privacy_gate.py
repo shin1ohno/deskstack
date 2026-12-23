@@ -1,5 +1,7 @@
 """GT07: personal and company information never enters the public repository."""
 
+from __future__ import annotations
+
 import importlib.util
 import os
 import subprocess
