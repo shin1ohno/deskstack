@@ -13,9 +13,12 @@ from tests.b.data import AOKI, MORI, OGAWA, ReadOnlyConnector, StateDir, event
 from deskstack import connectors, decisions, ledger, notices, store
 from deskstack.commands import digest as digest_cmd
 from deskstack.commands import l1 as l1_cmd
+from deskstack.connectors.base import ConnectorIncomplete, ConnectorUnavailable
+from deskstack.loops import lease
 
 DAY = "2027-01-13"
 RECORDS: dict[str, list[dict]] = {}
+PARTIAL: dict[str, str] = {}  # store -> the reason why its read is not complete
 
 
 class MemoryConnector(ReadOnlyConnector):
@@ -29,9 +32,14 @@ class MemoryConnector(ReadOnlyConnector):
         if query.until is not None:
             from deskstack import clock
             rows = [r for r in rows if clock.parse(r["at"]) < query.until]
-        return sorted(rows, key=lambda r: (r["at"], r["id"]))
+        rows = sorted(rows, key=lambda r: (r["at"], r["id"]))
+        if self.store in PARTIAL:
+            raise ConnectorIncomplete(self.store, PARTIAL[self.store], rows)
+        return rows
 
     def get(self, record_id):
+        if self.store in PARTIAL:
+            raise ConnectorIncomplete(self.store, PARTIAL[self.store], [])
         return next((r for r in RECORDS.get(self.store, []) if r["id"] == record_id), None)
 
 
@@ -56,16 +64,18 @@ def run(module, *argv):
     return code, json.loads(buffer.getvalue()) if buffer.getvalue().strip() else None
 
 
-class CliTest(unittest.TestCase):
+class HomeCase(unittest.TestCase):
     def setUp(self):
         self.state = StateDir("2027-01-12T17:00:00+09:00")
         self.home = self.state.__enter__()
         self.eval_run = tempfile.TemporaryDirectory()
         self.env = mock.patch.dict(os.environ, {"DESKSTACK_EVAL_RUN": self.eval_run.name})
         self.env.start()
+        os.environ.pop("DESKSTACK_RUN", None)
         self.registry = mock.patch.dict(connectors.REGISTRY, {"fake": f"{__name__}:MemoryConnector"})
         self.registry.start()
         RECORDS.clear()
+        PARTIAL.clear()
         RECORDS["calendar"] = calendar()
 
     def tearDown(self):
@@ -74,6 +84,8 @@ class CliTest(unittest.TestCase):
         self.eval_run.cleanup()
         self.state.__exit__(None, None, None)
 
+
+class CliTest(HomeCase):
     def test_tick_triages_asks_once_and_writes_packets(self):
         code, out = run(l1_cmd, "tick")
         self.assertEqual(code, 0)
@@ -173,6 +185,61 @@ class CliTest(unittest.TestCase):
         self.assertEqual([n["channel"] for n in told["notices"]], ["immediate"])
         self.assertEqual(notices.pending(), [])
 
+    def test_a_calendar_that_was_read_in_part_changes_nothing(self):
+        for reason in ("more_pages", "not_covered", "limit"):
+            PARTIAL["calendar"] = reason
+            with self.subTest(reason=reason):
+                code, out = run(l1_cmd, "tick", "--closed")
+                self.assertEqual((code, out["missing_sources"]), (1, ["calendar"]))
+        self.assertEqual((ledger.fold(), notices.pending()), ({}, []))
+        self.assertFalse(Path(self.home, "briefs", DAY, "run.json").exists())
+
+    def test_a_long_invitation_text_does_not_stop_the_run(self):
+        PARTIAL["calendar"] = "body_cut"  # every meeting is there, only one text is not whole
+        code, out = run(l1_cmd, "tick")
+        self.assertEqual((code, len(out["triage"])), (0, 4))
+
+    def test_an_answer_is_complete_when_the_calendar_cannot_be_read_any_more(self):
+        _, out = run(l1_cmd, "tick")
+        PARTIAL["calendar"] = "not_covered"
+        code, answered = run(l1_cmd, "answer", out["question"]["item_id"], "B")
+        self.assertEqual((code, len(answered["drafts"])), (0, 1))
+        self.assertTrue(ledger.fold()[out["question"]["item_id"]]["closed"])
+        self.assertTrue(Path(self.home, "briefs", DAY, "answer.json").exists())
+
+    def test_a_missed_evening_run_is_made_up_for_the_next_morning(self):
+        self.state.at("2027-01-13T08:00:00+09:00")
+        _, out = run(l1_cmd, "tick", "--closed")
+        self.assertEqual((out["for_date"], out["queued"]), (DAY, 2))  # 10:00 and 14:00: nobody told the day yet
+        RECORDS["calendar"].append(event("added", f"{DAY}T16:00:00+09:00", f"{DAY}T17:00:00+09:00", "追加",
+                                         people=(MORI,), updated_at=f"{DAY}T08:30:00+09:00"))
+        self.state.at("2027-01-13T09:00:00+09:00")
+        self.assertEqual(run(l1_cmd, "tick", "--closed")[1]["queued"], 0)  # the day is covered from here on
+        self.state.at("2027-01-13T13:00:00+09:00")
+        _, out = run(l1_cmd, "tick", "--closed")
+        self.assertEqual(out["queued"], 1)
+        self.assertIn("16:00 追加 が新しく入りました", out["planned_notices"][0]["line"])
+
+    def test_the_morning_after_an_evening_run_tells_nothing_again(self):
+        run(l1_cmd, "tick")
+        run(l1_cmd, "notify")
+        RECORDS["calendar"].append(event("known", f"{DAY}T09:30:00+09:00", f"{DAY}T10:00:00+09:00", "確認",
+                                         self_only=False, people=(MORI,), updated_at="2027-01-12T16:00:00+09:00"))
+        self.state.at("2027-01-13T08:00:00+09:00")
+        _, out = run(l1_cmd, "tick")
+        self.assertEqual(out["planned_notices"], [])
+
+    def test_packets_are_deleted_the_day_after_the_meeting(self):
+        run(l1_cmd, "tick")
+        folder = Path(self.home, "briefs", DAY)
+        self.state.at("2027-01-13T23:59:00+09:00")
+        run(l1_cmd, "tick")
+        self.assertTrue((folder / "packets").exists())
+        self.state.at("2027-01-14T08:00:00+09:00")
+        run(l1_cmd, "tick")
+        self.assertFalse((folder / "packets").exists())
+        self.assertTrue((folder / "run.json").exists())
+
     def test_a_date_that_is_not_a_calendar_day_writes_nothing(self):
         with tempfile.TemporaryDirectory() as outer:
             home = Path(outer, "home")
@@ -185,6 +252,55 @@ class CliTest(unittest.TestCase):
                     self.assertEqual(code, 2, argv)
             self.assertFalse(Path(outer, "outside").exists())
             self.assertFalse(Path(home, "briefs").exists())
+
+
+class LeaseGateTest(HomeCase):
+    def written(self):
+        """Every file of the state directory except the run files."""
+        return {p.relative_to(self.home).as_posix(): p.read_bytes() for p in Path(self.home).rglob("*")
+                if p.is_file() and p.relative_to(self.home).parts[0] != "runs"}
+
+    def test_an_old_number_writes_nothing(self):
+        _, out = run(l1_cmd, "tick")
+        run(l1_cmd, "tick", "--closed")
+        old = lease.acquire("L1", 15)["run"]
+        lease.finish("L1", old, "failed")
+        lease.acquire("L1", 15)
+        before = self.written()
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(old)}):
+            for module, *argv in ((l1_cmd, "tick"), (l1_cmd, "tick", "--closed"), (l1_cmd, "notify"),
+                                  (l1_cmd, "answer", out["question"]["item_id"], "A"),
+                                  (l1_cmd, "brief", DAY, "/dev/null"), (digest_cmd, "flush")):
+                with self.subTest(argv=argv):
+                    code, result = run(module, *argv)
+                    self.assertEqual((code, result["gate"]), (3, "GT27"))
+        self.assertEqual(self.written(), before)
+
+    def test_a_session_does_every_step_with_its_number(self):
+        number = lease.acquire("L1", 60)["run"]
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(number)}):
+            _, out = run(l1_cmd, "tick")
+            self.assertEqual(run(l1_cmd, "answer", out["question"]["item_id"], "A")[0], 0)
+            self.assertEqual(run(l1_cmd, "tick")[0], 0)
+            self.assertEqual(len(run(l1_cmd, "notify")[1]["notices"]), 2)
+            self.assertEqual(run(digest_cmd, "flush")[0], 0)
+        self.assertEqual(lease.runs("L1")[0]["state"], "running")
+
+    def test_a_closed_tick_ends_its_run_only_when_it_worked(self):
+        failing = lease.acquire("L1", 15)["run"]
+        PARTIAL["calendar"] = "more_pages"
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(failing)}):
+            self.assertEqual(run(l1_cmd, "tick", "--closed")[0], 1)
+            self.assertEqual(lease.runs("L1")[0]["state"], "running")
+            PARTIAL.clear()
+            self.assertEqual(run(l1_cmd, "tick", "--closed")[0], 0)
+            self.assertEqual(lease.runs("L1")[0]["state"], "succeeded")
+
+    def test_the_owner_can_answer_while_a_run_is_in_progress(self):
+        _, out = run(l1_cmd, "tick")
+        lease.acquire("L1", 15)
+        self.assertEqual(run(l1_cmd, "tick")[0], 3)
+        self.assertEqual(run(l1_cmd, "answer", out["question"]["item_id"], "A")[0], 0)
 
 
 if __name__ == "__main__":

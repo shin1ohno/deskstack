@@ -33,10 +33,48 @@ class NotifyPlanTest(unittest.TestCase):
         self.assertIn("ブリーフあり", plan[0]["line"])
         self.assertIn("読むだけ", plan[1]["line"])
 
-    def test_batch_window_ends_after_one_interval(self):
-        with StateDir():
-            views = views_at(tomorrow_meetings(), "2027-01-12T17:30:00+09:00", "2027-01-13")
-            self.assertEqual(l1.notify_plan(views, clock.parse("2027-01-12T17:30:00+09:00")), [])
+    def test_a_late_evening_run_still_tells_tomorrow(self):
+        late = "2027-01-12T22:40:00+09:00"
+        with StateDir(late):
+            plan = l1.notify_plan(views_at(tomorrow_meetings(), late, "2027-01-13"), clock.parse(late))
+        self.assertEqual([p["channel"] for p in plan], ["evening", "evening"])
+
+    def test_friday_evening_prepares_and_tells_monday(self):
+        friday = clock.parse("2027-01-15T17:00:00+09:00")
+        monday = event("mon", "2027-01-18T10:00:00+09:00", "2027-01-18T11:00:00+09:00", "週次", people=(MORI,))
+        self.assertEqual(l1.target_date(friday).isoformat(), "2027-01-18")
+        with StateDir(friday.isoformat()):
+            plan = l1.notify_plan(views_at([monday], friday.isoformat(), "2027-01-18"), friday)
+        self.assertEqual([(p["event_id"], p["channel"]) for p in plan], [("calendar:mon", "evening")])
+        self.assertTrue(plan[0]["line"].startswith("01/18 10:00"), plan[0]["line"])
+
+    def test_a_weekend_run_prepares_and_tells_monday_at_any_hour(self):
+        monday = event("mon", "2027-01-18T09:00:00+09:00", "2027-01-18T10:00:00+09:00", "週次", people=(MORI,))
+        for moment in ("2027-01-16T11:00:00+09:00", "2027-01-17T20:00:00+09:00"):
+            with self.subTest(moment=moment), StateDir(moment):
+                self.assertEqual(l1.target_date(clock.parse(moment)).isoformat(), "2027-01-18")
+                plan = l1.notify_plan(views_at([monday], moment, "2027-01-18"), clock.parse(moment))
+                self.assertEqual([(p["event_id"], p["channel"]) for p in plan], [("calendar:mon", "evening")])
+
+    def test_the_whole_day_is_told_in_the_morning_when_no_run_covered_it(self):
+        known = event("known", "2027-01-12T18:00:00+09:00", "2027-01-12T19:00:00+09:00", "顔合わせ", people=(OGAWA,),
+                      updated_at="2027-01-08T09:00:00+09:00")
+        now = "2027-01-12T09:00:00+09:00"
+        with StateDir(now):
+            views = views_at([known], now, "2027-01-12")
+            missed = l1.notify_plan(views, clock.parse(now))
+            covered = l1.notify_plan(views, clock.parse(now), covered_at=clock.parse("2027-01-11T17:00:00+09:00"))
+        self.assertEqual([p["channel"] for p in missed], ["immediate"])
+        self.assertNotIn("新しく入りました", missed[0]["line"])
+        self.assertEqual(covered, [])
+
+    def test_the_evening_starts_at_the_configured_time(self):
+        now = clock.parse("2027-01-12T16:10:00+09:00")
+        self.assertEqual(l1.target_date(now, batch_at="16:00").isoformat(), "2027-01-13")
+        with StateDir(now.isoformat()):
+            views = views_at(tomorrow_meetings(), now.isoformat(), "2027-01-13")
+            self.assertEqual(len(l1.notify_plan(views, now, {"batch_at": "16:00"})), 2)
+            self.assertEqual(l1.notify_plan(views, now), [])
 
     def test_new_meeting_within_three_hours_is_told_at_once(self):
         late = event("late", "2027-01-12T15:00:00+09:00", "2027-01-12T16:00:00+09:00", "B 社との打ち合わせ",
@@ -52,15 +90,17 @@ class NotifyPlanTest(unittest.TestCase):
                      updated_at="2027-01-12T12:00:00+09:00")
         with StateDir():
             views = views_at([late], "2027-01-12T13:00:00+09:00", "2027-01-12")
-            self.assertEqual(l1.notify_plan(views, clock.parse("2027-01-12T13:00:00+09:00")), [])
-            self.assertEqual(len(l1.notify_plan(views, clock.parse("2027-01-12T15:30:00+09:00"))), 1)
+            covered = clock.parse("2027-01-11T17:00:00+09:00")
+            self.assertEqual(l1.notify_plan(views, clock.parse("2027-01-12T13:00:00+09:00"), covered_at=covered), [])
+            self.assertEqual(len(l1.notify_plan(views, clock.parse("2027-01-12T15:30:00+09:00"), covered_at=covered)), 1)
 
     def test_same_day_meeting_known_at_last_evening_batch_is_not_told_again(self):
         known = event("known", "2027-01-12T14:00:00+09:00", "2027-01-12T15:00:00+09:00", people=(OGAWA,),
                       updated_at="2027-01-11T16:59:00+09:00")
         with StateDir():
             views = views_at([known], "2027-01-12T13:00:00+09:00", "2027-01-12")
-            self.assertEqual(l1.notify_plan(views, clock.parse("2027-01-12T13:00:00+09:00")), [])
+            self.assertEqual(l1.notify_plan(views, clock.parse("2027-01-12T13:00:00+09:00"),
+                                            covered_at=clock.parse("2027-01-11T17:00:00+09:00")), [])
 
     def test_second_run_in_the_same_state_tells_nothing(self):
         moment = "2027-01-12T17:00:00+09:00"
@@ -70,6 +110,15 @@ class NotifyPlanTest(unittest.TestCase):
             l1.record_plan(first, open_session=True)
             second = l1.notify_plan(views_at(tomorrow_meetings(), moment, "2027-01-13"), clock.parse(moment))
             self.assertEqual((len(first), second), (2, []))
+            self.assertEqual(len(store.read_all("notices")), 2)
+
+    def test_two_sessions_with_one_plan_tell_it_once(self):
+        moment = "2027-01-12T17:00:00+09:00"
+        with StateDir(moment):
+            plan = l1.notify_plan(views_at(tomorrow_meetings(), moment, "2027-01-13"), clock.parse(moment))
+            first = l1.record_plan(plan, open_session=True)
+            second = l1.record_plan(plan, open_session=True)  # planned before the first one told it
+            self.assertEqual(([n["event_id"] for n in first], second), (["calendar:launch", "calendar:sync"], []))
             self.assertEqual(len(store.read_all("notices")), 2)
 
     def test_a_change_after_being_told_names_only_what_changed(self):

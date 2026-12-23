@@ -2,7 +2,8 @@
 
 Read this file when the owner runs `/secretary loop L1`, when a scheduled
 `/loop 30m /secretary loop L1` fires, or when the owner asks to prepare
-tomorrow's meetings. Follow the steps in order. Do not wait for the owner's
+tomorrow's meetings. Runs without a session go through `deskstack loops run`
+and do not use this file. Follow the steps in order. Do not wait for the owner's
 answer before moving to the next step (principle 21).
 
 Never send, reply, accept, decline or change an invitation. Anything that
@@ -15,12 +16,17 @@ say so in one line and do nothing else with it.
 
 1. When the session has just opened, run `deskstack digest flush` and show
    its `lines` first, before anything else. Show nothing when `lines` is empty.
-2. Run `deskstack l1 tick`. For a manual request about one day, run
-   `deskstack l1 tick --date YYYY-MM-DD --trigger manual`. When no session
-   is open (a scheduled run with nobody watching), run
-   `deskstack l1 tick --closed` and stop there.
+2. Run `deskstack loops begin L1`. For a manual request about one day, add
+   `--date YYYY-MM-DD`. If it exits 3, another run of L1 is in
+   progress: say so in one line and stop. Otherwise keep the `run` number and
+   put `DESKSTACK_RUN=<run>` before every `deskstack` command below. Make each
+   call under `reads` with exactly the given `input`, and follow its next
+   pages. Then run `deskstack l1 tick`. For a manual request about one day,
+   run `deskstack l1 tick --date YYYY-MM-DD --trigger manual`, and give
+   `deskstack l1 notify` in step 7 the same `--date`.
 3. If the tick exits 1 with `missing_sources: ["calendar"]`, tell the owner
-   in one line that L1 needs a calendar, and stop.
+   in one line that the calendar could not be read in full. Run
+   `deskstack loops end L1 --failed` and stop.
 4. If `question` is not null, ask it once with the harness question tool.
    Use the options exactly as given, with A marked as recommended. Then go on
    without waiting. When the answer comes, run
@@ -42,6 +48,13 @@ say so in one line and do nothing else with it.
    were read, from `seen`.
 8. When the notify output is empty and nothing else happened, say nothing,
    unless the output holds the single line `L1: 変化なし`. Show that line.
+9. Run `deskstack loops end L1`. When an earlier step failed, add `--failed`.
+   If the owner answers the question of step 4 only after this, run
+   `deskstack l1 answer <item_id> <key>` without `DESKSTACK_RUN`.
+
+When a command exits 3 and names gate GT27, the turn is over: it passed its
+deadline of 60 minutes, or the loop was switched off. Do not repeat the
+command without the number. Start again at step 2 if the owner still wants it.
 
 ## What not to do
 

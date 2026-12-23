@@ -13,19 +13,84 @@ This page is reference for the scripted half. The model's steps live in
 | Module | Owner | What it holds |
 | --- | --- | --- |
 | `lib/deskstack/loops/l1.py` | B | Classify, triage, packet, skeleton, brief validation, notice plan |
+| `lib/deskstack/loops/schedule.py` | B | When a loop is due |
+| `lib/deskstack/loops/lease.py` | B | Which run may write, and until when (gate GT27) |
 | `lib/deskstack/digest.py` | B | Flush of notices queued while no session was open (LC-1) |
 | `lib/deskstack/commands/l1.py` | B | `deskstack l1 ...` |
+| `lib/deskstack/commands/loops.py` | B | `deskstack loops ...`, the start of an unattended session |
 | `lib/deskstack/commands/digest.py` | B | `deskstack digest flush` |
+
+## When a run starts
+
+A timer calls `deskstack loops run`. The command starts a loop when all of
+these hold:
+
+- The loop is `implemented` in `config/loops.json`, approved in `env.json`,
+  and not switched off.
+- One of its times has passed. The times come from `schedule`. Without
+  `schedule` they come from `interval_minutes` and `batch_at`. Repeats stay
+  between 09:00 and 19:00, Monday to Friday unless `weekdays` says otherwise.
+  The last fixed time of L1 is its batch time. `l1.batch_at` in
+  `DESKSTACK_HOME/config.json` moves that time, for the timetable and for the
+  choice of the day that a run prepares.
+- No run that started at or after that time succeeded. Any number of missed
+  times make one run.
+- When runs since that time failed or were cut off, the last of them started
+  long enough ago: 30 minutes after one such run, and twice as long after each
+  further one. The next time on the timetable starts the count again.
+
+The first `loops run` that sees an approved loop puts it on the timetable.
+Times before that moment do not count for it. `after_event` is not supported
+yet, and a loop that uses it is reported as failed.
+
+When nothing is due, no model starts. For each due loop, the command starts
+one `claude -p` with the arguments of `settings_gen.headless_args`, in the
+empty folder `DESKSTACK_HOME/launch`. The session makes the reads of
+`l1.reads`, then runs `deskstack l1 tick --closed`. That command marks the run
+as succeeded. The command stops the session after 14 minutes. It also stops
+it at the start when a source that the loop requires is not `connected`.
+
+| `reason` of a failed run | Meaning |
+| --- | --- |
+| `connector_not_harness` | `connector` in `config.json` is not `harness`, so the run would read another source. No session starts. |
+| `not_connected: <store>` | The session has no connection to a required source |
+| `timed_out` | The session was stopped at its deadline |
+| `claude_not_found`, `claude_failed` | `claude` is not installed, or it exited with an error |
+| `no_result` | The session ended, but its last command did not run or failed |
+| `launch_folder_not_empty` | `DESKSTACK_HOME/launch` holds a file. Move the file away. |
+| `wrong_permission_mode` | The session did not start in `dontAsk` mode |
+| `no_procedure` | The loop is `implemented` but has no unattended procedure |
+| `unsupported_schedule: after_event` | The schedule has a rule that this version cannot follow |
+| `error: <type>` | Anything else. The message is on stderr. |
+
+## The turn of a run (GT27)
+
+Each run has a number that only grows and a deadline. The files lie under
+`DESKSTACK_HOME/runs/<loop>/` and follow `contracts/schemas/run.schema.json`.
+An unattended run lasts 15 minutes at most, a session with the owner 60. A run
+file that cannot be read counts as an expired run. A `timetable.json` that
+cannot be read makes the loop fail until `deskstack loops on|off` writes it
+again, because it may have said that the loop is off.
+
+A command that writes for a loop holds the lock of the loop from its check to
+its last write. With `DESKSTACK_RUN` set, it goes on only while that run is
+the current one, still running and before its deadline. It exits 3 otherwise.
+Without `DESKSTACK_RUN`, a step of the loop is refused while a run is in
+progress. `l1 answer` is not, because the owner's decision must not wait.
+
+The check covers `l1 tick`, `l1 notify`, `l1 brief`, `l1 answer`,
+`digest flush` and `loops`. The commands `ingest`, `decide`, `board` and
+`ledger` do not check the number yet.
 
 ## Steps of one run
 
 1. `classify_events(events, now, for_date)` compares each meeting of the
    target day with the latest earlier meeting of the same series. The first
-   matching change wins, in this order: `self_only` (no other attendee),
-   `declined`, `new` (no series or no earlier meeting), `materials_added` (an
-   attachment URL the earlier meeting did not have), `agenda_changed`
-   (description differs), `attendees_changed`, `time_changed`, and
-   `unchanged_recurring`. Cancelled meetings are left out.
+   matching change wins, in this order: `self_only` (the source says that
+   nobody else is invited), `declined`, `new` (no series or no earlier
+   meeting), `materials_added` (an attachment URL the earlier meeting did not
+   have), `agenda_changed` (description differs), `attendees_changed`,
+   `time_changed`, and `unchanged_recurring`. Cancelled meetings are left out.
 2. `triage(views, choices)` gives each meeting a class:
 
    | Change | Class |
@@ -48,7 +113,8 @@ This page is reference for the scripted half. The model's steps live in
    attendee. Every body stays `{"role": "data"}`. Each store read is stamped
    in `seen`. A store with no connector, or one that raises
    `ConnectorUnavailable`, goes to `missing_sources` and is never read as
-   empty.
+   empty. A store that was read only in part goes there too, and the packet
+   uses the records that were read.
 4. `skeleton_brief(packet)` fills the scripted fields. The decider is the
    map's decider for the series, else the organizer, else `p-self`. Reads
    are the linked material, newest first, at most three. Commitments are the
@@ -60,17 +126,25 @@ This page is reference for the scripted half. The model's steps live in
    `structuring_needed` is true exactly when there are three or more points,
    `seen` names every store used, and a brief exists only for a meeting
    triaged `prepare`.
-6. `notify_plan(views, now, config, previous_facts, watch_until)` decides
-   the notices of this run. `record_plan(plan, open_session)` writes them.
+6. `notify_plan(views, now, config, previous_facts, watch_until, covered_at)`
+   decides the notices of this run. `record_plan(plan, open_session)` gives
+   them and returns those that no other session gave first.
 
 ## When the owner is told
 
 | Meeting | Told | Channel |
 | --- | --- | --- |
-| Next day, not told yet | In the batch run only (`batch_at`, default 17:00, for one interval) | `evening` |
-| Same day, not told yet, appeared or changed after yesterday's batch | Once it starts within `immediate_within_minutes` (default 180) | `immediate` |
+| Next working day, not told yet | By the first run after `batch_at` (default 17:00) or on a day off | `evening` |
+| Same day, not told yet, and no run has told about the whole day | By the first run of the day, however far away the meeting is | `immediate` |
+| Same day, not told yet, and it appeared or changed after the run that told about the whole day | Once it starts within `immediate_within_minutes` (default 180) | `immediate` |
 | Already told, facts changed | At the next run, naming only what changed | `immediate` |
 | `no_brief`, or already started | Never | none |
+
+A run after `batch_at` prepares the next working day, so a Friday evening run
+prepares Monday. A run on a Saturday or Sunday prepares Monday at any hour. No
+run by itself prepares a weekend meeting. Repeats begin at 09:00, so a meeting
+that is added after the last run of a day and starts at 09:00 the next morning
+is not told.
 
 A notice is one subject key per meeting (`l1:<event id>`) and a state hash
 over the meeting facts and class. A state already in `notices.jsonl`, or
@@ -97,7 +171,8 @@ already told in an open session is `already_notified`. When the store cannot
 be read now, the line is shown with `（今の状態は未確認）` and is never dropped.
 Every shown line is recorded in `notices.jsonl` with channel `on_open`.
 Every line, shown or dropped, gets a closing queue line, so a second flush
-shows nothing.
+shows nothing. A line is claimed before it is shown, so sessions that open
+together show it once.
 
 ## Commands
 
@@ -106,12 +181,16 @@ All commands print JSON on stdout. State for one day lives under
 
 | Command | What it does |
 | --- | --- |
-| `deskstack l1 tick [--date D] [--closed] [--trigger T]` | Reads the calendar, triages the day, opens the triage question as a `decision_pending` ledger item once per day, writes `packets/<event>.json` (packet plus `skeleton`) for each `prepare` meeting, writes `run.json`, and plans the notices in `plan.json`. With `--closed` it queues the planned notices at once. Exits 1 when the calendar is not available. |
+| `deskstack l1 tick [--date D] [--closed] [--trigger T]` | Reads the calendar, triages the day, opens the triage question as a `decision_pending` ledger item once per day, writes `packets/<event>.json` (packet plus `skeleton`) for each `prepare` meeting, writes `run.json`, and plans the notices in `plan.json`. With `--closed` it queues the planned notices at once and marks its run as succeeded. Exits 1 and writes nothing when the calendar is not available or a meeting may be missing from what was read. Deletes `packets/` of past days. |
 | `deskstack l1 answer <item_id> <A\|B\|C\|keep>` | Records the owner's answer in the decision log (source `conversation`), closes the ledger item, and writes `answer.json`. When B means "skip the read-only meetings", it writes one `calendar_respond` draft per meeting through `outbound.propose`. Nothing is sent. |
 | `deskstack l1 brief <date> <file>` | Merges one brief from `meeting-prep` into `run.json` after `validate_brief` passes (exit 1 with `errors` otherwise). A later tick keeps the filled brief while the meeting facts stay the same. |
 | `deskstack l1 validate-brief <file>` | Validates a run document. |
 | `deskstack l1 notify [--date D]` | Records the notices of the last tick that are still new, prints each line with its brief, and saves the told facts in `told.json`. |
 | `deskstack l1 show [--date D]` | Prints `run.json`. |
+| `deskstack loops run [L1]` | Starts what is due, or the named loops now. Exits 1 when a run failed. |
+| `deskstack loops due`, `deskstack loops list` | Show what `run` would start, and every loop with its next time and last run. |
+| `deskstack loops off\|on L1` | Takes a loop off the timetable and ends its run, or puts it back from now on. |
+| `deskstack loops begin L1 [--date D]`, `deskstack loops end L1 [--run N] [--failed]` | Take the turn for a session with the owner, and give it back. `--date` adds the days up to D to the reads. |
 | `deskstack digest flush` | Runs `digest.flush` over the configured connectors and the folded ledger. |
 
 Connectors come from `DESKSTACK_HOME/config.json` (`connector`, `sources`,
@@ -134,4 +213,5 @@ fixtures.
 | GT23 brief shape | `tests/b/test_brief_validate.py` |
 | GT24 no brief for thin meetings | `tests/b/test_l1_triage.py` |
 | GT25 recheck before showing | `tests/b/test_digest.py` |
+| GT27 only the current run writes | `tests/b/test_lease.py`, `tests/b/test_l1_cli.py` |
 | GT03 used by the notice plan | `tests/b/test_l1_notify.py`, `tests/b/test_l1_cli.py` |

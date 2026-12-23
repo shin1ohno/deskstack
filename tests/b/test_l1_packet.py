@@ -4,7 +4,7 @@ import unittest
 
 from tests.b.data import AOKI, MORI, OGAWA, ListConnector, document, event, issue, message
 from deskstack import clock, contracts
-from deskstack.connectors.base import ConnectorUnavailable
+from deskstack.connectors.base import ConnectorIncomplete, ConnectorUnavailable
 from deskstack.loops import l1
 
 NOW = clock.parse("2027-01-12T17:00:00+09:00")
@@ -27,6 +27,23 @@ DECISIONS = [
 class Unavailable(ListConnector):
     def list(self, query):
         raise ConnectorUnavailable(self.store, "store not configured")
+
+
+class Partial(ListConnector):
+    """Holds more than it can serve, as a store whose last page was not read."""
+
+    def list(self, query):
+        raise ConnectorIncomplete(self.store, "more_pages", super().list(query))
+
+
+class Limited(ListConnector):
+    """Applies the limit of a query as the harness connector does."""
+
+    def list(self, query):
+        rows = super().list(query)
+        if len(rows) > query.limit:
+            raise ConnectorIncomplete(self.store, "limit", rows[-query.limit:])
+        return rows
 
 
 def kite():
@@ -92,6 +109,18 @@ class PacketTest(unittest.TestCase):
         view = l1.classify_events([kite()], NOW, "2027-01-13")[0]
         packet = l1.collect_packet(view, without_mail, LEDGER, DECISIONS, MEETINGS, NOW)
         self.assertEqual(packet["missing_sources"], ["mail"])
+
+    def test_a_partly_read_store_gives_its_records_and_is_named_as_missing(self):
+        mail = Partial("mail", connectors()["mail"].records)
+        packet = self.packet(mail=mail)
+        self.assertEqual([r["id"] for r in packet["related"]["mail"]], ["mail:m-recent"])
+        self.assertEqual(packet["missing_sources"], ["mail"])
+        self.assertIn("mail", [s["store"] for s in packet["seen"]])
+
+    def test_a_busy_mailbox_is_read_in_full(self):
+        many = [message(f"m-{n}", f"2027-01-11T{n // 60:02d}:{n % 60:02d}:00+09:00", MORI, "連絡") for n in range(600)]
+        packet = self.packet(mail=Limited("mail", many))
+        self.assertEqual((len(packet["related"]["mail"]), packet["missing_sources"]), (600, []))
 
     def test_skeleton_fills_decider_reads_and_commitments(self):
         brief = l1.skeleton_brief(self.packet())

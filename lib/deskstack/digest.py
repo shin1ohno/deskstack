@@ -75,7 +75,8 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> dic
 
     Returns {"lines": [...], "shown": [...], "dropped": [{entry, reason}], "unchecked": [...]}.
     A notice whose store cannot be read now is shown with a note that it was
-    not checked, never silently dropped.
+    not checked, never silently dropped. Each notice is claimed before it is
+    shown, so sessions that open together show it once (GT03).
     """
     pending = sorted(notices.pending(), key=lambda q: clock.parse(q["at"]))  # stable: queue order
     latest = {}
@@ -83,22 +84,20 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> dic
         latest[entry["subject_key"]] = entry
     shown, dropped, unchecked, lines = [], [], [], []
     for entry in pending:
-        if latest[entry["subject_key"]] is not entry:
-            reason = "superseded"
-        elif not notices.should_notify(entry["subject_key"], entry["state_hash"]):
-            reason = "already_notified"
-        else:
+        verdict = "superseded"
+        if latest[entry["subject_key"]] is entry:
             verdict = recheck(entry, now, connectors, ledger_items)
-            reason = verdict if verdict in ("resolved", "superseded") else None
-            if verdict == "unknown":
-                unchecked.append(entry)
+        line = entry["line"] if verdict != "unknown" else f"{entry['line']}（今の状態は未確認）"
+        reason = verdict if verdict in ("resolved", "superseded") else None
+        if reason is None and notices.claim(entry["loop"], entry["subject_key"], entry["state_hash"], "on_open",
+                                            line[:300]) is None:
+            reason = "already_notified"
+        notices.mark_flushed(entry, dropped_reason=reason)
         if reason:
-            notices.mark_flushed(entry, dropped_reason=reason)
             dropped.append({"entry": entry, "reason": reason})
             continue
-        line = entry["line"] if entry not in unchecked else f"{entry['line']}（今の状態は未確認）"
-        notices.record(entry["loop"], entry["subject_key"], entry["state_hash"], "on_open", line[:300])
-        notices.mark_flushed(entry)
+        if verdict == "unknown":
+            unchecked.append(entry)
         shown.append(entry)
         lines.append(line)
     if lines:
