@@ -65,12 +65,21 @@ class LeaseTest(unittest.TestCase):
         self.assertEqual(lease.acquire("L4", 15)["run"], number + 1)
 
     def test_every_file_reaches_the_disk_before_it_takes_its_name(self):
-        steps, sync, replace = [], os.fsync, os.replace
-        with mock.patch.object(os, "fsync", lambda fd: (steps.append("sync"), sync(fd))[1]), \
-             mock.patch.object(os, "replace", lambda a, b: (steps.append("name"), replace(a, b))[1]):
+        synced, unsynced, sync, replace = set(), [], os.fsync, os.replace
+
+        def note_sync(fd):
+            synced.add(os.fstat(fd).st_ino)
+            sync(fd)
+
+        def check_replace(source, target):
+            if os.stat(source).st_ino not in synced:
+                unsynced.append(Path(target).name)
+            replace(source, target)
+
+        with mock.patch.object(os, "fsync", note_sync), mock.patch.object(os, "replace", check_replace):
             lease.acquire("L1", 15)
-        self.assertIn("name", steps)
-        self.assertTrue(all(steps[i - 1] == "sync" for i, step in enumerate(steps) if step == "name"), steps)
+        self.assertTrue(synced)
+        self.assertEqual(unsynced, [])
 
     def setUp(self):
         self.state = StateDir("2027-01-12T10:00:00+09:00")
