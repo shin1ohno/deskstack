@@ -18,6 +18,7 @@ taken or the run number is not the current one.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -236,9 +237,10 @@ def _session(entry: dict, run: int) -> None:
         if code or not started:
             raise Failed("claude_failed")
     finally:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)  # the session leads its own process group
-            process.wait()
+        # The session leads its own process group, and a child can outlive it there.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
         process.stdout.close()
 
 
