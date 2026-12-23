@@ -112,7 +112,15 @@ in `cos/WORKER.md` "Record") before its final report.
   uses; `missing` situations; gate waivers; `briefs_without_line` (no
   `Skills:` line: the routing was not used) and `briefs_without_report`. Read
   those two first: zero reports with many briefs without a line means the
-  routing is off, not that nothing happened. Reclassify a skill always skipped
+  routing is off, not that nothing happened. `source` says what the reports
+  are. `ledger`: the records that every host with `"skills_records": "on"` in
+  its ledger client config sends at `receive`, so a report that was not
+  received yet is not in them. `--since` then goes by the creation time of the
+  attempt. `files`: the reports of this host only; when the config selects the
+  ledger service but it did not give every record, `fallback` says why. The two
+  brief counts always come from this host's files. With source `ledger`,
+  `hosts` lists every host that has records, and those counts of another host
+  are `not measured`: run `stats` there. Reclassify a skill always skipped
   for one reason, declare an often unnamed-fired event
   earlier, and turn a recurring missing situation into an event or row, in an
   ordinary PR.

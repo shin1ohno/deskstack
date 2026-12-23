@@ -3,13 +3,16 @@
 The client config's "skills_records": "on" lets a personal host send one record per received attempt. These tests
 build the record from a task.json and a skills report as tasks.py has them, queue it, and drain the queue to the
 in-process Lambda (transport inproc: lambda_handler over a SQLite store). ReceiveTests runs real `tasks.py receive`
-commands. RemoteStore's own tests of the direct write are in test_remote_store.py. Every value is made up.
+commands, and StatsTests real `skill_triggers.py stats` commands that read the records back. RemoteStore's own tests of
+the direct write are in test_remote_store.py. Every value is made up.
 """
 
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -17,12 +20,15 @@ from unittest import mock
 import ledger_client
 import ledger_model as model
 import ledger_store
+import skill_triggers
 import test_site
+import test_skill_triggers
 import test_skills_gate
 
 test_site.use_fixture_site()
 
 TASK = "a1b2c3d4e5f60718"
+OTHER_TASK = "b1b2c3d4e5f60718"   # a task whose files are on another host
 OWNER = "hc:default#t1"
 MONTH = "2026-12"
 CREATED = "2026-12-01T00:00:00+00:00"
@@ -392,6 +398,150 @@ class ReceiveTests(Case):
         self.assertNotIn("skills_record_error", received)
         self.assertEqual(self.queued(remote), [])
         self.assertEqual([record["counts"] for record in self.delivered(remote)], [received["skills"]])
+
+
+class StatsTests(Case):
+    """`skill_triggers.py stats` on a host that has files of its own and shares the service with another host."""
+
+    def setUp(self):
+        super().setUp()
+        pstack, home = test_skill_triggers.build_fixture(self.base / "fixture")
+        self.overlay = {"pstack_root": str(pstack), "home": str(home), "site_reference": str(self.base / "no-site")}
+        self.root = self.base / "root"
+        self.host = ledger_client.hostname()
+
+    def stats(self, *args):
+        options = [text for name, value in self.overlay.items() for text in ("--" + name.replace("_", "-"), value)]
+        done = subprocess.run([sys.executable, skill_triggers.__file__, "stats", "--state-dir", str(self.root),
+                               *options, *args], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def files(self, name=TASK, line="Skills: events=bug-fix", found=None):
+        """A task directory of this host: one brief and, when given, its report."""
+        directory = self.root / name
+        directory.mkdir(parents=True)
+        (directory / "brief-1.md").write_text(line + "\n", encoding="utf-8")
+        if found is not None:
+            (directory / "skills-report-1.json").write_text(json.dumps(found), encoding="utf-8")
+            (directory / "task.json").write_text(json.dumps({**new_task(), "id": name}), encoding="utf-8")
+
+    def service(self, *records, **fields):
+        """A config whose service holds records, which their hosts have sent."""
+        config = self.config(**{"skills_records": "on", **fields})
+        mirror, _sent = self.mirror(config)
+        for name in sorted({record["task_id"] for record in records}):
+            attempts = max(record["attempt"] for record in records if record["task_id"] == name)
+            mirror.task_saved(None, model.render_task({**new_task(attempts), "id": name}), "attempt")
+        for record in records:
+            mirror.skills_received(OWNER, record)
+        self.drain(mirror)
+        self.assertEqual((mirror.outbox.names(), mirror.outbox.parked()), ([], []))
+        return config
+
+    def two_hosts(self, **fields):
+        """One received attempt here, with its files, and one on another host."""
+        self.files(found=report())
+        return self.service(built(host=self.host), built(host="other-host", task_id=OTHER_TASK), **fields)
+
+    def assert_counts(self, out, reports):
+        """The numbers of `reports` attempts that each have the report of report()."""
+        self.assertEqual(out["reports"], reports)
+        self.assertEqual(out["skills"], {
+            "tdd": {"named": reports, "used": reports, "skipped": {}, "unnamed-fired": 0},
+            "how": {"named": reports, "used": 0, "skipped": {"other": reports}, "unnamed-fired": 0}})
+        self.assertEqual(out["events"], {"bug-fix": {"used": reports, "skipped": 0, "unnamed-fired": 0},
+                                         "how-question": {"used": 0, "skipped": reports, "unnamed-fired": 0}})
+        tasks = [TASK, OTHER_TASK][:reports]
+        self.assertEqual(out["missing"], [{"task": task, "situation": "no event covers a schema freeze"}
+                                          for task in tasks])
+        self.assertEqual(out["waivers"], [{"task": task, "attempt": 1, "command": "receive", "reason": "names differ"}
+                                          for task in tasks])
+
+    def test_stats_counts_records_of_two_hosts(self):
+        self.two_hosts()
+        out = self.stats()
+        self.assertEqual(out["source"], "ledger")
+        self.assert_counts(out, reports=2)   # the attempt of this host has a record and files, and counts once
+        self.assertEqual({host: row["reports"] for host, row in out["hosts"].items()}, {self.host: 1, "other-host": 1})
+
+    def test_counts_of_another_host_are_not_measured(self):
+        self.files("no-line", line="Read x/SKILL.md before you start.")
+        self.files("no-report-1")
+        self.files("no-report-2")
+        self.service(built(host="other-host"))
+        out = self.stats()
+        self.assertEqual(out["hosts"], {
+            self.host: {"reports": 0, "briefs_without_line": 1, "briefs_without_report": 2},
+            "other-host": {"reports": 1, "briefs_without_line": "not measured",
+                           "briefs_without_report": "not measured"}})
+        self.assertEqual((out["briefs_without_line"], out["briefs_without_report"]), (1, 2))
+
+    def test_stats_falls_back_to_the_files(self):
+        down = self.base / "down"
+        config = self.two_hosts(inproc_fail=str(down))
+        self.assertEqual(self.stats()["source"], "ledger")   # positive control: the service answers
+        down.write_text("503", encoding="utf-8")
+        out = self.stats()
+        self.assertEqual(out["source"], "files")
+        self.assertRegex(out["fallback"], r"\A[^\n]+\Z")
+        self.assert_counts(out, reports=1)
+        self.assertNotIn("hosts", out)
+        down.rename(self.base / "up")
+        for name, fields in {"the switch is off": {"skills_records": None},
+                             "the config names another ledger": {"ledger_root": str(self.base / "elsewhere")},
+                             "a files ledger": {"backend": "files", "skills_records": None}}.items():
+            with self.subTest(name):
+                self.config(**{**config, **fields})
+                out = self.stats()
+                self.assertEqual((out["source"], out.get("fallback")), ("files", None))
+                self.assert_counts(out, reports=1)
+
+    def test_a_read_that_stops_half_way_counts_only_the_files(self):
+        self.two_hosts()
+        pages = [{"records": [built(host="other-host", task_id=OTHER_TASK)], "next": f"{OTHER_TASK}#0001"},
+                 model.Unavailable("throttled", "HTTP 429")]
+        overlay = skill_triggers.Overlay(**self.overlay)
+        with mock.patch.object(ledger_client.RemoteLedger, "skills_records", side_effect=pages) as asked:
+            out = skill_triggers.stats(self.root, overlay)
+        self.assertEqual((asked.call_count, out["source"]), (2, "files"))
+        self.assertIn("HTTP 429", out["fallback"])
+        self.assert_counts(out, reports=1)
+
+    def test_every_page_of_a_month_is_counted(self):
+        self.root.mkdir()
+        records = [built(number=number, host="other-host", task_id=f"{task:016x}")
+                   for task in range(1, 12) for number in range(1, 6)]
+        self.assertGreater(len(records), model.SKILLS_PAGE_DEFAULT)
+        self.service(*records)
+        self.assertEqual(self.stats()["reports"], len(records))
+
+    def test_since_counts_the_attempts_created_from_that_day_on(self):
+        self.root.mkdir()
+        later = datetime(2026, 12, 10, 13, tzinfo=timezone.utc)
+        self.service(built(host="early"),
+                     built(later, number=2, host="late", attempt_created_at="2026-12-10T12:00:00+00:00"))
+        self.assertEqual(sorted(self.stats()["hosts"]), sorted([self.host, "early", "late"]))
+        out = self.stats("--since", "2026-12-05")
+        self.assertEqual((sorted(out["hosts"]), out["reports"]), (sorted([self.host, "late"]), 1))
+        self.assertEqual([waiver["attempt"] for waiver in out["waivers"]], [2])
+
+    def test_the_months_run_from_the_first_record_or_since_to_now(self):
+        def stamp(*day):
+            return datetime(*day, tzinfo=timezone.utc).timestamp()
+        now = stamp(2027, 2, 3)
+        for since, months in ((None, ["2026-12", "2027-01", "2027-02"]),
+                              (stamp(2020, 5, 1), ["2026-12", "2027-01", "2027-02"]),
+                              (stamp(2027, 1, 31), ["2027-01", "2027-02"]), (stamp(2027, 3, 1), [])):
+            with self.subTest(since=since):
+                self.assertEqual(skill_triggers.record_months(since, now), months)
+
+    def test_a_waived_attempt_without_a_report_is_no_report(self):
+        self.root.mkdir()
+        self.service(built(host="other-host", line_sha=None, counts=None, entries=[]))
+        out = self.stats()
+        self.assertEqual((out["reports"], out["hosts"]["other-host"]["reports"]), (0, 0))
+        self.assertEqual([waiver["reason"] for waiver in out["waivers"]], ["names differ"])
 
 
 if __name__ == "__main__":
