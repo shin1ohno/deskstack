@@ -1,4 +1,8 @@
-"""deskstack ledger open|update|close|list|show (JSON in, JSON out)."""
+"""deskstack ledger open|update|close|list|show (JSON in, JSON out).
+
+With DESKSTACK_RUN set, open, update and close exit 3 and write nothing when that run is not a current one
+(gate GT27, deskstack.loops.lease).
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,7 @@ import json
 import sys
 
 from deskstack import contracts, ledger
+from deskstack.loops import lease
 
 
 def _fields(text: str | None) -> dict:
@@ -42,20 +47,24 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write(args) -> dict:
+    if args.action == "open":
+        item_id = ledger.open_item(args.kind, args.title, **_fields(args.json))
+        return ledger.fold()[item_id]
+    if args.action == "update":
+        return ledger.update(args.item_id, **_fields(args.json))
+    return ledger.close(args.item_id, args.reason, args.result_link, state="failed" if args.failed else "done")
+
+
 def main(argv: list[str]) -> int:
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         return 0 if exc.code == 0 else 2
     try:
-        if args.action == "open":
-            item_id = ledger.open_item(args.kind, args.title, **_fields(args.json))
-            result = ledger.fold()[item_id]
-        elif args.action == "update":
-            result = ledger.update(args.item_id, **_fields(args.json))
-        elif args.action == "close":
-            result = ledger.close(args.item_id, args.reason, args.result_link,
-                                  state="failed" if args.failed else "done")
+        if args.action in ("open", "update", "close"):
+            with lease.writing(None):
+                result = _write(args)
         elif args.action == "list":
             result = ledger.list_items(args.state, args.kind, include_closed=args.all)
         else:
@@ -63,7 +72,7 @@ def main(argv: list[str]) -> int:
             if result is None:
                 print(f"deskstack ledger: no item {args.item_id}", file=sys.stderr)
                 return 1
-    except (ledger.LedgerError, contracts.SchemaError, ValueError, TypeError) as exc:
+    except (lease.Refused, ledger.LedgerError, contracts.SchemaError, ValueError, TypeError) as exc:
         gate = getattr(exc, "gate", None)
         print(f"deskstack ledger: {'[' + gate + '] ' if gate else ''}{exc}", file=sys.stderr)
         return 3 if gate else 1
