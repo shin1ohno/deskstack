@@ -406,6 +406,30 @@ class PruneTest(unittest.TestCase):
         self.assertEqual(out["skipped"], {"missing": 1})
 
 
+class GitHelperTest(unittest.TestCase):
+    setUp = PruneTest.setUp
+
+    def test_git_starts_no_maintenance(self):
+        """`git commit` and the receiving side of `git push` start `git maintenance run --auto --detach`. It holds
+        objects/maintenance.lock after git() has returned (git 2.56), so a test that walks the repository can lose
+        the file between listing and reading it. Here maintenance would run before git() returns and leave a
+        commit graph, so its absence needs no waiting."""
+        seed = self.tmp / "seed"
+        graphs = [repo / "objects" / "info" / "commit-graphs" for repo in (seed / ".git", self.origin)]
+        for repo in (seed, self.origin):
+            git(repo, "config", "maintenance.autoDetach", "false")
+            git(repo, "config", "maintenance.commit-graph.enabled", "true")
+            git(repo, "config", "maintenance.commit-graph.auto", "-1")   # due at every run
+
+        def commit_and_push(*options):
+            git(seed, *options, "commit", "-q", "--allow-empty", "-m", "next")
+            git(seed, "push", "-q", "origin", "HEAD:main")
+            return [path.exists() for path in graphs]
+        self.assertEqual(commit_and_push(), [False, False])
+        git(self.origin, "config", "maintenance.auto", "true")
+        self.assertEqual(commit_and_push("-c", "maintenance.auto=true"), [True, True], "the check sees no maintenance")
+
+
 def age(path, days):
     """Set every mtime below path (and path itself) to days ago."""
     when = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
