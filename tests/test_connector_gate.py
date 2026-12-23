@@ -671,8 +671,10 @@ class AnswerFormTest(IngestCase):
         (self.session / "tool-results").mkdir(parents=True)
         link = self.session / "tool-results" / "link.txt"
         link.symlink_to(outside)
-        for path in (outside, link, self.session / "tool-results" / ".." / ".." / ".." / "elsewhere" / "answer.txt"):
-            with self.subTest(path=path.name):
+        neighbour = self.saved_file(self.root / "projects" / "s2" / "tool-results")  # another session's own folder
+        dotted = self.session / "tool-results" / ".." / ".." / ".." / "elsewhere" / "answer.txt"
+        for path in (outside, neighbour, link, dotted):
+            with self.subTest(path=str(path)):
                 self.save(SEARCH, self.note(path), transcript_path=self.transcript)
                 self.assertEqual(self.batch("mail")["reason"], "unreadable")
 
