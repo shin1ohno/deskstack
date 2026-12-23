@@ -44,7 +44,8 @@ Rules:
    newest are kept). `records` holds what was read and matches the query.
    A caller may show these records. It must not take a missing record for an
    absent one, and must not move the starting point of its next read. `get`
-   raises it for a record that is not among those read. The class extends
+   raises it for a record that is not among those read, unless the source
+   shows that the record is gone. Only then does it return `None`. The class extends
    `ConnectorUnavailable`, so a caller that knows only rule 4 treats the store
    as absent.
 6. `body.truncated` is `true` when the source has more text than the record,
@@ -132,8 +133,14 @@ period without a gap, so a later read can start at `range.until`. `list`
 compares the query with every covered period. A bound that the query leaves
 open is the bound of what this run read. For mail, `since` counts as a bound,
 and the periods of earlier runs count too. `read_at` is the time of the last
-answer that was kept, not of a failure. `get` returns `None` for a record that
-was not read, whatever the period.
+answer that was kept, not of a failure.
+
+`get` returns `None` only when an answer still on the stage held the record,
+and the newest such answer puts its `at` inside a period that this run read in
+full. For Linear the issue must also have been assigned to the owner. In every
+other case the record may still exist, and `get` raises `ConnectorIncomplete`
+with `not_covered`. A meeting that moved out of the covered period since that
+answer looks like one that is gone.
 
 A failed read keeps the records of its last success. It stays incomplete until
 the same page succeeds or the read starts again. A thread that a search left

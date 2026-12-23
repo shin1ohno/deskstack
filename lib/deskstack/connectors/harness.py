@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from email.utils import parseaddr
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
@@ -205,7 +206,7 @@ def _event(row: dict, zone: tzinfo, reader: Reader) -> dict:
                           "response": "accepted", "organizer": True})
     data = {"start": clock.stamp(start), "end": clock.stamp(end),
             "self_response": response or ("accepted" if organizer.get("self") else "needs_action"),
-            "self_only": all(a["person"]["person_id"] == SELF for a in attendees),
+            "self_only": not row.get("attendeesOmitted") and all(a["person"]["person_id"] == SELF for a in attendees),
             "description": _text(row.get("description"), MAX_BODY),
             "status": "cancelled" if row.get("status") == "cancelled" else "confirmed"}
     if "date" in row["start"]:
@@ -796,6 +797,26 @@ class HarnessConnector(ReadOnlyConnector):
 
     def get(self, record_id: str) -> dict | None:
         record = self._records.get(record_id)
-        if record is None and self._missing:
-            raise ConnectorIncomplete(self.store, self._missing, [])
+        if record is None and not self._gone(record_id):
+            raise ConnectorIncomplete(self.store, self._missing or "not_covered", [])
         return record
+
+    @cached_property
+    def _seen(self) -> dict[str, dict]:
+        """The newest form of every record of this store that is still on the stage, by id."""
+        seen: dict[str, dict] = {}
+        for run in _runs():
+            for page in reversed(_pages(run, self.store)):
+                for record in page["records"]:
+                    seen.setdefault(record["id"], record)
+        return seen
+
+    def _gone(self, record_id: str) -> bool:
+        """Whether a record this read does not hold was seen before, at a time that this read covers in full."""
+        known = self._seen.get(record_id)
+        if known is None:
+            return False
+        if self.store == "linear" and not known["data"]["assignee_is_self"]:
+            return False  # the read may have been the owner's list, which never held it
+        at = clock.parse(known["at"])
+        return any(since <= at < until for since, until in self._periods)
