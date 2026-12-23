@@ -2,8 +2,8 @@
 
 The client config's "skills_records": "on" lets a personal host send one record per received attempt. These tests
 build the record from a task.json and a skills report as tasks.py has them, queue it, and drain the queue to the
-in-process Lambda (transport inproc: lambda_handler over a SQLite store). The direct write of a ledger whose service is
-authoritative is in test_remote_store.py. Every value is made up.
+in-process Lambda (transport inproc: lambda_handler over a SQLite store). ReceiveTests runs real `tasks.py receive`
+commands. RemoteStore's own tests of the direct write are in test_remote_store.py. Every value is made up.
 """
 
 from datetime import datetime, timezone
@@ -18,6 +18,7 @@ import ledger_client
 import ledger_model as model
 import ledger_store
 import test_site
+import test_skills_gate
 
 test_site.use_fixture_site()
 
@@ -263,6 +264,134 @@ class DeliveryTests(Case):
         mirror, _sent = self.mirror(self.config(skills_records="on"))
         with mock.patch.object(mirror.outbox, "put", side_effect=OSError("disk full")):
             self.assertEqual(mirror.skills_received(OWNER, built())["stopped"], "error:OSError")
+
+
+class ReceiveTests(Case):
+    """`tasks.py receive` as a controller runs it, on the fixture task of test_skills_gate.py."""
+
+    def setUp(self):
+        super().setUp()
+        self.gate = gate = test_skills_gate.SkillsGateTest()
+        self.addCleanup(gate.doCleanups)
+        gate.setUp()
+        gate.brief()
+        gate.run_attempt()
+        self.used = gate.record()
+        self.root = gate.dir.parent
+        gate.env.update({name: os.environ[name] for name in ("COS_LEDGER_CONFIG", "COS_LEDGER_STATE")})
+
+    def dual(self, **fields):
+        return self.config(ledger_root=str(self.root), **{"skills_records": "on", **fields})
+
+    def queued(self, config):
+        """The records that wait in the host's outbox."""
+        outbox = ledger_client.Mirror(config).outbox
+        entries = [outbox.read(name) for name in outbox.names()]
+        return [entry["arguments"]["record"] for entry in entries if entry["op"] == "skills_record"]
+
+    def delivered(self, config):
+        """The task's records in the service after a drain. No request may be parked, now or before."""
+        mirror, _sent = self.mirror(config)
+        self.drain(mirror)
+        self.assertEqual((mirror.outbox.names(), mirror.outbox.parked()), ([], []))
+        month = datetime.fromisoformat(self.gate.ledger()["attempts"][0]["created_at"]).astimezone(timezone.utc)
+        return mirror.remote_factory().skills_records(month.strftime("%Y-%m"))["records"]
+
+    def add_entry(self, entry):
+        path = self.gate.dir / "skills-report-1.json"
+        found = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**found, "entries": [*found["entries"], entry]}), encoding="utf-8")
+
+    def registered_task(self):
+        """Let the service learn the task, so that a receive can run with backend remote."""
+        self.gate.receive()
+        self.dual(skills_records=None)
+        self.gate.receive()
+        self.assertEqual(self.delivered(self.dual()), [])
+
+    def assert_received_without_a_record(self):
+        received = self.gate.receive()
+        self.assertEqual((received["state"], received["skills"]["used"]), ("reviewing", self.used))
+        task = self.gate.ledger()
+        self.assertEqual((task["state"], task["envelope"]), ("reviewing", received["envelope"]))
+        self.assertRegex(received["skills_record_error"], r"\A[^\n]+\Z")
+        return received
+
+    def test_a_passed_receive_hands_over_one_record(self):
+        config = self.dual()
+        received = self.gate.receive()
+        self.assertNotIn("skills_record_error", received)
+        waiting = self.queued(config)   # the receive itself sent nothing
+        self.assertEqual([(record["task_id"], record["attempt"], record["gate"], record["waivers"])
+                          for record in waiting], [(self.gate.task, 1, "passed", [])])
+        self.assertEqual(waiting[0]["counts"], received["skills"])
+        self.assertEqual([entry["status"] for entry in waiting[0]["entries"]], ["used"] * self.used)
+        self.assertEqual(self.delivered(config), waiting)
+
+    def test_a_second_receive_replaces_the_record(self):
+        config = self.dual()
+        self.gate.receive()
+        self.add_entry({"status": "missing", "situation": "no event covers a schema freeze"})
+        self.gate.receive()
+        self.assertEqual([record["counts"]["missing"] for record in self.delivered(config)], [1])
+
+    def test_a_waived_receive_records_the_waiver(self):
+        config = self.dual()
+        self.add_entry({"status": "missing"})   # refused: a missing entry needs its situation
+        received = self.gate.receive("--skills-waiver", "the worker cannot write files")
+        self.assertNotIn("skills_record_error", received)
+        [record] = self.delivered(config)
+        self.assertEqual([(waiver["command"], waiver["reason"]) for waiver in record["waivers"]],
+                         [("receive", "the worker cannot write files")])
+        self.assertIsNone(record["counts"])   # the validation did not pass
+        self.assertEqual(len(record["entries"]), self.used + 1)
+
+    def test_a_waived_receive_without_a_report_records_the_waiver(self):
+        config = self.dual()
+        (self.gate.dir / "skills-report-1.json").rename(self.gate.dir / "elsewhere.json")
+        self.assertNotIn("skills_record_error", self.gate.receive("--skills-waiver", "no report"))
+        [record] = self.delivered(config)
+        self.assertEqual(([waiver["reason"] for waiver in record["waivers"]], record["line_sha"], record["entries"]),
+                         (["no report"], None, []))
+
+    def test_a_refused_receive_hands_over_nothing(self):
+        config = self.dual()
+        self.add_entry({"status": "missing"})
+        self.assertIn("skills record refused", self.gate.receive(ok=False)["error"])
+        self.assertEqual((self.queued(config), self.delivered(config)), ([], []))
+
+    def test_a_failing_store_does_not_change_the_receive(self):
+        self.dual()
+        state = self.base / "client-state"
+        state.mkdir(mode=0o700)
+        (state / "outbox").write_text("not a directory", encoding="utf-8")
+        self.assert_received_without_a_record()
+
+    def test_a_record_that_the_service_would_refuse_does_not_change_the_receive(self):
+        self.registered_task()
+        secret = "ghp_" + "A1b2C3d4" * 4 + "Zz9Y"
+        self.add_entry({"status": "missing", "situation": "token " + secret})
+        for backend in ("dual", "remote"):
+            with self.subTest(backend=backend):
+                config = self.dual(backend=backend)
+                self.assertNotIn(secret, json.dumps(self.assert_received_without_a_record()))
+                self.assertEqual(self.delivered(config), [])
+
+    def test_a_host_that_sends_no_records_says_nothing(self):
+        for name, prepare in {"no client config": lambda: None,
+                              "the switch is off": lambda: self.dual(skills_records=None)}.items():
+            with self.subTest(name):
+                prepare()
+                self.assertNotIn("skills_record_error", self.gate.receive())
+        self.assertEqual(self.queued(self.dual()), [])
+
+    def test_a_receive_writes_to_an_authoritative_service_directly(self):
+        self.registered_task()
+        remote = self.dual(backend="remote")
+        received = self.gate.receive()
+        self.assertNotIn("skills_record_error", received)
+        self.assertEqual(self.queued(remote), [])
+        self.assertEqual([record["counts"] for record in self.delivered(remote)], [received["skills"]])
 
 
 if __name__ == "__main__":
