@@ -18,6 +18,15 @@
       "kana": {"type": "string", "maxLength": 40},
       "role": {"enum": ["self", "manager", "peer", "client", "team", "other_dept"]},
       "org": {"type": "string", "maxLength": 40},
+      "address": {"type": "string", "pattern": "^[^@\\s]+@[^@\\s]+$", "maxLength": 320}}},
+    "fixture_person": {"type": "object",
+      "description": "The same entry in the committed people registry: fictional Sample Co. people only.",
+      "required": ["person_id", "display", "role"], "additionalProperties": false, "properties": {
+      "person_id": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"},
+      "display": {"type": "string", "maxLength": 40},
+      "kana": {"type": "string", "maxLength": 40},
+      "role": {"enum": ["self", "manager", "peer", "client", "team", "other_dept"]},
+      "org": {"type": "string", "maxLength": 40},
       "address": {"type": "string", "pattern": "^[a-z0-9._-]+@([a-z0-9-]+\\.)*sample\\.example$"}}},
     "meeting": {"type": "object", "required": ["series_id", "title", "decider", "keywords"], "additionalProperties": false, "properties": {
       "series_id": {"type": "string", "pattern": "^s-[a-z0-9-]{1,40}$"},

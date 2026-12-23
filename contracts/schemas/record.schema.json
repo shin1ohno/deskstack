@@ -10,6 +10,8 @@
   "properties": {
     "v": {"const": 1},
     "id": {"type": "string", "pattern": "^(calendar|mail|chat|linear|docs):[a-z0-9._-]{1,64}$"},
+    "source_id": {"type": "string", "minLength": 1, "maxLength": 1024,
+      "description": "The id in the source. `id` holds a hash of it, because a source id can break the pattern of `id` and is no safe file name."},
     "store": {"enum": ["calendar", "mail", "chat", "linear", "docs"]},
     "kind": {"enum": ["event", "message", "chat_message", "issue", "document"]},
     "title": {"type": "string", "maxLength": 200},
@@ -17,13 +19,14 @@
     "updated_at": {"type": "string", "format": "date-time"},
     "people": {"type": "object", "additionalProperties": false, "properties": {
       "from": {"$ref": "#/$defs/person"},
-      "to": {"type": "array", "items": {"$ref": "#/$defs/person"}, "maxItems": 50},
-      "cc": {"type": "array", "items": {"$ref": "#/$defs/person"}, "maxItems": 50},
-      "attendees": {"type": "array", "items": {"$ref": "#/$defs/attendee"}, "maxItems": 50}}},
+      "to": {"type": "array", "items": {"$ref": "#/$defs/person"}, "maxItems": 1000},
+      "cc": {"type": "array", "items": {"$ref": "#/$defs/person"}, "maxItems": 1000},
+      "attendees": {"type": "array", "items": {"$ref": "#/$defs/attendee"}, "maxItems": 1000}}},
     "links": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/link"}},
     "body": {"type": "object", "required": ["role", "text"], "additionalProperties": false, "properties": {
       "role": {"const": "data"},
-      "text": {"type": "string", "maxLength": 8000}}},
+      "text": {"type": "string", "maxLength": 100000},
+      "truncated": {"type": "boolean", "description": "true: the source has more text than this, or the text was not read or not kept."}}},
     "data": {"type": "object"},
     "test_marker": {"const": "deskstack-test"},
     "fixture": {"type": "object", "additionalProperties": false,
@@ -37,22 +40,23 @@
     "person": {"type": "object", "required": ["display"], "additionalProperties": false, "properties": {
       "person_id": {"type": "string", "pattern": "^p-[a-z0-9-]{1,40}$"},
       "display": {"type": "string", "maxLength": 80},
-      "address": {"type": "string", "pattern": "^[a-z0-9._-]+@([a-z0-9-]+\\.)*sample\\.example$"}}},
+      "address": {"type": "string", "pattern": "^[^@\\s]+@[^@\\s]+$", "maxLength": 320}}},
     "attendee": {"type": "object", "required": ["person", "response"], "additionalProperties": false, "properties": {
       "person": {"$ref": "#/$defs/person"},
       "response": {"enum": ["accepted", "declined", "tentative", "needs_action"]},
       "organizer": {"type": "boolean"}}},
     "link": {"type": "object", "required": ["rel", "url"], "additionalProperties": false, "properties": {
       "rel": {"enum": ["self", "attachment", "related", "thread"]},
-      "url": {"type": "string", "pattern": "^https://([a-z0-9-]+\\.)*sample\\.example/"},
+      "url": {"type": "string", "pattern": "^https://[^/\\s]+(/\\S*)?$", "maxLength": 4000},
       "title": {"type": "string", "maxLength": 200}}},
     "event": {"type": "object", "properties": {"data": {"type": "object", "required": ["start", "end", "self_response", "self_only"], "additionalProperties": false, "properties": {
       "start": {"type": "string", "format": "date-time"},
       "end": {"type": "string", "format": "date-time"},
+      "all_day": {"type": "boolean", "description": "true: start and end are midnight in the calendar's time zone, and end is the day after the last day."},
       "series_id": {"type": "string", "pattern": "^s-[a-z0-9-]{1,40}$"},
       "self_response": {"enum": ["accepted", "declined", "tentative", "needs_action"]},
       "self_only": {"type": "boolean"},
-      "description": {"type": "string", "maxLength": 4000},
+      "description": {"type": "string", "maxLength": 100000},
       "status": {"enum": ["confirmed", "cancelled"]}}}}},
     "message": {"type": "object", "properties": {"data": {"type": "object", "required": ["thread_id", "sent_by_self", "direct_to_self", "automated"], "additionalProperties": false, "properties": {
       "thread_id": {"type": "string", "pattern": "^t-[a-z0-9-]{1,40}$"},
@@ -67,7 +71,7 @@
       "mentions_self": {"type": "boolean"},
       "dm": {"type": "boolean"}}}}},
     "issue": {"type": "object", "properties": {"data": {"type": "object", "required": ["key", "state", "assignee_is_self"], "additionalProperties": false, "properties": {
-      "key": {"type": "string", "pattern": "^SMP-[0-9]{1,5}$"},
+      "key": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,15}-[0-9]{1,9}$"},
       "state": {"enum": ["open", "in_progress", "done", "cancelled"]},
       "assignee_is_self": {"type": "boolean"},
       "closed_at": {"type": "string", "format": "date-time"}}}}},
