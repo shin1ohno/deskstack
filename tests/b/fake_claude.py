@@ -33,7 +33,7 @@ with (FOLDER / "calls.jsonl").open("a") as log:
     log.write(json.dumps({"args": ARGS, "cwd": os.getcwd(), "in_folder": os.listdir(), "run": os.environ["DESKSTACK_RUN"],
                           "nonblocking": os.environ.get("MCP_CONNECTION_NONBLOCKING")}) + "\n")
 servers = {"claude.ai Google Calendar": "connected", "claude.ai Gmail": "connected", "claude.ai Slack": "needs-auth"}
-if MODE in ("hangs", "signed_out"):  # a child that must not outlive the session
+if MODE in ("hangs", "signed_out", "leaves_child"):  # a child that must not outlive the session
     (FOLDER / "child").write_text(str(subprocess.Popen(["sleep", "60"]).pid))
 if MODE == "signed_out":
     servers["claude.ai Google Calendar"] = "needs-auth"

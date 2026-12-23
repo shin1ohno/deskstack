@@ -173,6 +173,15 @@ class RunTest(LoopsCase):
         self.assertTrue(ended(int((self.fake / "child").read_text())))
         self.assertIsNotNone(lease.acquire("L1", 15))
 
+    def test_a_child_that_outlives_its_session_is_stopped_too(self):
+        self.on_the_timetable()
+        self.behave("leaves_child")
+        self.at("17:00")
+        with mock.patch.object(loops_cmd, "SESSION_SECONDS", 2):
+            code, out = self.cli("run")
+        self.assertEqual((code, out["ran"][0]["state"], out["ran"][0]["reason"]), (1, "failed", "timed_out"))
+        self.assertTrue(ended(int((self.fake / "child").read_text())))
+
     def test_a_session_that_ends_well_without_the_last_step_is_a_failure(self):
         self.on_the_timetable()
         self.at("17:00")
