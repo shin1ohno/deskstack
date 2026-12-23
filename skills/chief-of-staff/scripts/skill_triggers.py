@@ -23,7 +23,8 @@ the skill's whitespace-collapsed description.
                              `line` prints now; else 1, one line per gate.
   record --task-dir D --attempt N
                              Validate D/skills-report-<N>.json.
-  stats [--since YYYY-MM-DD] Aggregate every skills report under the state dir.
+  stats [--since YYYY-MM-DD] Aggregate the skills records of every host from the
+                             ledger service, else every report under the state dir.
 
 Every command takes --pstack-root (default ~/.agents/pstack), --home (default
 ~), --reference (default references/skills.md beside this script) and
@@ -38,6 +39,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -66,6 +68,9 @@ STATUSES = ("used", "skipped", "missing")
 NAME_RE = r"[a-z0-9][a-z0-9/-]*"
 VERSION_RE = r"[0-9a-f]{12}-r[0-9]+"
 PAIR_RE = re.compile(r"\A(%s):([A-Za-z0-9._-]+)\Z" % NAME_RE)
+FIRST_RECORD_MONTH = "2026-12"   # tasks.py asks for a skills report since 2026-12-12 (SKILLS_GATE_SINCE)
+PAGE_SECONDS = 10.0              # one page of records; the first one may have to renew the AWS session
+NOT_MEASURED = "not measured"
 LINE_RE = re.compile(r"\ASkills: events=(\S+) owner=(\S+) declined=(\S+) also=(\S+) index=(\S+?)\. ")
 
 
@@ -744,11 +749,112 @@ def ledger_root():
     return str(ledger_store.default_root())
 
 
+def record_months(since, now):
+    """The UTC months (YYYY-MM) that can hold records of attempts created from since (None: any time) to now."""
+    from datetime import datetime, timezone
+    last = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m")
+    month = FIRST_RECORD_MONTH
+    if since is not None:
+        month = max(month, datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m"))
+    months = []
+    while month <= last:
+        months.append(month)
+        year, number = int(month[:4]), int(month[5:])
+        month = "%04d-%02d" % (year + number // 12, number % 12 + 1)
+    return months
+
+
+def ledger_records(state_dir, since=None):
+    """(records, None): the skills records of every host for the attempts created since then, from the ledger service.
+    (None, None) when this ledger keeps no records there, (None, why) when the service did not give all of them."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import ledger_store
+    from datetime import datetime
+    try:
+        config = ledger_store.read_client_config() or {}
+        if not config.get("skills_records") or ledger_store.ledger_root_of(config) != Path(state_dir).resolve():
+            return None, None
+        import ledger_client   # only here: most ledgers have no service, and the import takes time
+        refusal = ledger_client.skills_record_refusal(config)
+        if refusal:
+            return None, refusal
+        remote, records = ledger_client.open_remote(config), []
+        for month in record_months(since, time.time()):
+            after = None
+            while True:
+                page = remote.skills_records(month, after=after, deadline=time.monotonic() + PAGE_SECONDS)
+                records += page["records"]
+                after = page["next"]
+                if after is None:
+                    break
+    except Exception as exc:   # noqa: BLE001 - the files answer instead, and stats prints why
+        return None, collapse("%s: %s" % (type(exc).__name__, exc))
+    return [record for record in records
+            if since is None or datetime.fromisoformat(record["attempt_created_at"]).timestamp() >= since], None
+
+
+def count_entries(out, task, entries):
+    """Add the entries of one attempt's report, or of its record, to the numbers of stats."""
+    out["reports"] += 1
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        if e.get("status") == "missing":
+            out["missing"].append({"task": task, "situation": e.get("situation")})
+            continue
+        s = out["skills"].setdefault(str(e.get("skill")), {"named": 0, "used": 0, "skipped": {}, "unnamed-fired": 0})
+        if e.get("named") in ("now", "later", "owner", "also"):
+            s["named"] += 1
+        if e.get("named") == "also":
+            out["also"][str(e.get("skill"))] = out["also"].get(str(e.get("skill")), 0) + 1
+        if e.get("status") == "used":
+            s["used"] += 1
+            if e.get("named") == "no":
+                s["unnamed-fired"] += 1
+        elif e.get("status") == "skipped":
+            reason = str(e.get("reason")).split(":", 1)[0]
+            s["skipped"][reason] = s["skipped"].get(reason, 0) + 1
+        if e.get("event"):
+            ev = out["events"].setdefault(e["event"], {"used": 0, "skipped": 0, "unnamed-fired": 0})
+            if e.get("status") in ("used", "skipped"):
+                ev[e["status"]] += 1
+            if e.get("status") == "used" and e.get("named") == "no":
+                ev["unnamed-fired"] += 1
+
+
+def count_records(out, records):
+    """Add the ledger's records to stats, whose waivers and briefs are those of this host's files so far. A brief that
+    led to no record is known only to the host that has the file, so those counts of another host are not measured."""
+    from ledger_client import hostname
+    in_files = {(waiver["task"], waiver["attempt"]) for waiver in out["waivers"]}
+    out["hosts"] = hosts = {hostname(): {"reports": 0, "briefs_without_line": out["briefs_without_line"],
+                                         "briefs_without_report": out["briefs_without_report"]}}
+    for record in records:
+        task, attempt = record["task_id"], record["attempt"]
+        host = hosts.setdefault(record["host"], {"reports": 0, "briefs_without_line": NOT_MEASURED,
+                                                 "briefs_without_report": NOT_MEASURED})
+        if record["line_sha"] or record["entries"]:   # neither: an attempt that was received without a report
+            host["reports"] += 1
+            count_entries(out, task, record["entries"])
+        if (task, attempt) not in in_files:
+            out["waivers"] += [{"task": task, "attempt": attempt, "command": w["command"], "reason": w["reason"]}
+                               for w in record["waivers"]]
+
+
 def stats(state_dir, ov, since=None):
     """Per skill and event: named, used, skipped by reason, unnamed-fired; missing situations; and what
-    stayed outside the routing: briefs without a Skills: line or a report, and gate waivers."""
-    out = {"reports": 0, "briefs_without_line": 0, "briefs_without_report": 0, "skills": {}, "events": {},
-           "missing": [], "also": {}, "waivers": [], "unreadable": []}
+    stayed outside the routing: briefs without a Skills: line or a report, and gate waivers.
+
+    `source` is "ledger" when the reports are the records in the ledger service, which every host sends, and "files"
+    when they are the files under state_dir; `fallback` then says why a selected service was not used. The briefs are
+    always counted from the files."""
+    records, fallback = ledger_records(state_dir, since)
+    out = {"source": "files" if records is None else "ledger", "reports": 0, "briefs_without_line": 0,
+           "briefs_without_report": 0, "skills": {}, "events": {}, "missing": [], "also": {}, "waivers": [],
+           "unreadable": []}
+    if fallback:
+        out["fallback"] = fallback
     for task_dir in sorted(p for p in Path(state_dir).iterdir() if p.is_dir()):
         try:
             out["waivers"] += gate_waivers(task_dir, since)
@@ -773,38 +879,17 @@ def stats(state_dir, ov, since=None):
             if not report.is_file():
                 out["briefs_without_report"] += 1
                 continue
+            if records is not None:
+                continue   # its record counts
             try:
                 doc = json.loads(report.read_text(encoding="utf-8"))
                 entries = doc["entries"]
             except (OSError, ValueError, KeyError, TypeError):
                 out["unreadable"].append(str(report))
                 continue
-            out["reports"] += 1
-            for e in entries:
-                if not isinstance(e, dict):
-                    continue
-                if e.get("status") == "missing":
-                    out["missing"].append({"task": task_dir.name, "situation": e.get("situation")})
-                    continue
-                s = out["skills"].setdefault(str(e.get("skill")), {"named": 0, "used": 0, "skipped": {},
-                                                                    "unnamed-fired": 0})
-                if e.get("named") in ("now", "later", "owner", "also"):
-                    s["named"] += 1
-                if e.get("named") == "also":
-                    out["also"][str(e.get("skill"))] = out["also"].get(str(e.get("skill")), 0) + 1
-                if e.get("status") == "used":
-                    s["used"] += 1
-                    if e.get("named") == "no":
-                        s["unnamed-fired"] += 1
-                elif e.get("status") == "skipped":
-                    reason = str(e.get("reason")).split(":", 1)[0]
-                    s["skipped"][reason] = s["skipped"].get(reason, 0) + 1
-                if e.get("event"):
-                    ev = out["events"].setdefault(e["event"], {"used": 0, "skipped": 0, "unnamed-fired": 0})
-                    if e.get("status") in ("used", "skipped"):
-                        ev[e["status"]] += 1
-                    if e.get("status") == "used" and e.get("named") == "no":
-                        ev["unnamed-fired"] += 1
+            count_entries(out, task_dir.name, entries)
+    if records is not None:
+        count_records(out, records)
     out["stale"] = sorted(n for n in ov.rows if ov.mark(n) == "stale")
     return out
 
