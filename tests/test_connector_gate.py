@@ -21,6 +21,7 @@ from unittest import mock
 from tests import REPO_ROOT
 from deskstack import clock, connectors, contracts, digest, notices
 from deskstack.commands import ingest
+from deskstack.loops import lease
 from deskstack.commands import l1 as l1_cmd
 from deskstack.connectors.base import PUBLIC_METHODS, ReadOnlyConnector
 
@@ -992,6 +993,73 @@ def save_many(barrier, worker):
         with contextlib.redirect_stdout(io.StringIO()), mock.patch("sys.stdin", io.StringIO(json.dumps(hook))):
             if ingest.main(["save", "--run", "1"]):
                 sys.exit(1)
+
+
+class RunNumberTest(IngestCase):
+    """A command that carries a run number keeps nothing once that run lost its turn (gate GT27)."""
+
+    EXPIRES = "2027-01-12T10:15:00+09:00"
+
+    def begin_loop_run(self):
+        number = lease.acquire("L1", 15)["run"]
+        self.begin(number)
+        return number
+
+    def writes(self, number=None):
+        """Every ingest command that writes, for the run `number` or else the one DESKSTACK_RUN names."""
+        run = ("--run", str(number)) if number else ()
+        event = json.dumps({"hook_event_name": "PostToolUse", "tool_name": SEARCH, "tool_input": {},
+                            "tool_response": json.dumps(search_answer(("t1", 1, [message()])))})
+        yield ("begin", *run, "--expires-at", self.EXPIRES), ""
+        yield ("save", *run), event
+        yield ("fail", *run, "--store", "calendar", "--reason", "not_connected"), ""
+        yield ("end", *run), ""
+
+    def stage(self):
+        return {p: p.read_bytes() for p in (self.home / "stage").rglob("*") if p.is_file()}
+
+    def assert_every_write_is_refused(self, number=None):
+        before = self.stage()
+        for argv, stdin in self.writes(number):
+            with self.subTest(argv=argv):
+                code, out = self.cli(*argv, stdin=stdin)
+                self.assertEqual((code, out["gate"]), (3, "GT27"))
+        self.assertEqual(self.stage(), before)
+
+    def test_a_run_that_was_replaced_keeps_nothing(self):
+        old = self.begin_loop_run()
+        lease.switch("L1", off=True)  # ends the run before the deadline that the stage knows
+        lease.acquire("L1", 15)
+        os.environ["DESKSTACK_RUN"] = str(old)
+        self.assert_every_write_is_refused()
+        self.assertEqual(self.cli("status")[0], 0)
+
+    def test_the_current_run_writes(self):
+        os.environ["DESKSTACK_RUN"] = str(self.begin_loop_run())
+        for argv, stdin in self.writes():
+            with self.subTest(argv=argv):
+                self.assertEqual(self.cli(*argv, stdin=stdin)[0], 0, self.said)
+        self.assertEqual([b["store"] for b in self.cli("status")[1]["batches"]], ["calendar", "mail"])
+
+    def test_a_run_does_not_write_for_another_one(self):
+        other = self.begin_loop_run()
+        os.environ["DESKSTACK_RUN"] = str(lease.acquire("L4", 15)["run"])
+        self.assert_every_write_is_refused(other)
+
+    def test_a_save_that_waits_for_its_input_holds_up_no_loop(self):
+        number = self.begin_loop_run()
+        os.environ["DESKSTACK_RUN"] = str(number)
+
+        class Input(io.StringIO):
+            def read(self, *args):
+                lease.finish("L1", number, "failed")  # needs the lock of the loop
+                return super().read(*args)
+
+        (argv, event) = list(self.writes())[1]
+        out = io.StringIO()
+        with mock.patch("sys.stdin", Input(event)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ingest.main(list(argv)), 3)
 
 
 class HarnessL1Test(IngestCase):

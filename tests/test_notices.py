@@ -64,6 +64,25 @@ class NoticesTest(unittest.TestCase):
         notices.mark_flushed(entry, dropped_reason="resolved")
         self.assertEqual(notices.pending(), [other])
 
+    def test_a_state_that_is_queued_again_after_its_flush_is_pending(self):
+        def queue(start):
+            return notices.enqueue("L1", self.key, notices.state_hash({"start": start}), "immediate",
+                                   f"{start} に変わりました", {"kind": "event_upcoming", "ref": "calendar:ev-1"})
+
+        notices.mark_flushed(queue("15:00"))
+        notices.mark_flushed(queue("16:00"))
+        back = queue("15:00")
+        self.assertEqual(notices.pending(), [back])
+        notices.mark_flushed(back)
+        self.assertEqual(notices.pending(), [])
+
+    def test_a_state_queued_twice_is_pending_once_at_its_last_place(self):
+        recheck = {"kind": "always"}
+        states = [notices.state_hash({"start": start}) for start in ("15:00", "16:00", "15:00")]
+        for state in states:
+            notices.enqueue("L1", self.key, state, "immediate", "時刻が変わりました", recheck)
+        self.assertEqual([entry["state_hash"] for entry in notices.pending()], states[1:])
+
     def test_claim_returns_the_recorded_notice_once_per_state(self):
         first = notices.state_hash({"start": "15:00"})
         claimed = notices.claim("L1", self.key, first, "immediate", "15:00 の会議が増えました")
