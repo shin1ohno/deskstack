@@ -313,6 +313,30 @@ class MovedBackTest(HomeCase):
         self.assertEqual(run(l1_cmd, "notify")[1]["notices"], [])
         self.assertEqual(self.opened(), [])
 
+    def test_a_session_that_opens_before_the_next_run_is_not_told_an_old_time(self):
+        self.tick_closed(10)
+        self.opened()
+        self.tick_closed(15)
+        self.place(10)  # back again, and no run has seen it yet
+        code, flushed = run(digest_cmd, "flush")
+        self.assertEqual((code, flushed["lines"]), (0, []))
+        self.assertEqual(flushed["dropped"], [{"subject_key": "l1:calendar:launch", "reason": "superseded"}])
+        self.assertEqual(self.tick_closed(10)["queued"], 0)
+
+    def test_a_meeting_that_moved_on_is_told_at_its_new_time_by_the_next_run(self):
+        self.tick_closed(10)
+        self.place(15)
+        self.assertEqual(self.opened(), [])
+        self.assertEqual(self.tick_closed(15)["queued"], 1)
+        self.assertIn("15:00 ローンチ判断", self.opened()[0])
+
+    def test_a_queued_meeting_at_its_time_is_told_whatever_else_changed(self):
+        self.tick_closed(10)
+        self.place(10, attachments=("launch-plan",))
+        lines = self.opened()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("10:00 ローンチ判断", lines[0])
+
     def test_a_later_change_does_not_name_the_move_that_was_undone(self):
         self.tick_closed(10)
         self.opened()

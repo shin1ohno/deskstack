@@ -352,6 +352,16 @@ class TwoLoopsTest(LoopsCase):
 
 
 class SwitchTest(LoopsCase):
+    def test_an_old_run_number_switches_nothing_and_the_owner_needs_none(self):
+        old = self.cli("begin", "L1")[1]["run"]
+        self.cli("end", "L1", "--run", str(old))
+        self.cli("begin", "L1")
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(old)}):
+            for word in ("off", "on"):
+                code, out = self.cli(word, "L1")
+                self.assertEqual((code, out["gate"]), (3, "GT27"))
+        self.assertEqual(self.cli("off", "L1"), (0, {"loop": "L1", "off": True}))
+
     def test_a_loop_that_is_off_does_not_run_until_it_is_on_again(self):
         self.on_the_timetable()
         self.cli("off", "L1")
