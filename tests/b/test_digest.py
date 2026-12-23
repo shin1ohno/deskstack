@@ -1,5 +1,6 @@
 """GT25: notices held while closed are checked against the current state before they are shown (LC-1)."""
 
+import multiprocessing
 import unittest
 
 from tests.b.data import OGAWA, ListConnector, StateDir, event, message
@@ -35,7 +36,43 @@ LEDGER = {"it-20270112-0001": {"item_id": "it-20270112-0001", "state": "waiting"
           "it-20270112-0002": {"item_id": "it-20270112-0002", "state": "done"}}
 
 
+FORK = multiprocessing.get_context("fork")
+WAIT = 30  # seconds before a stuck process fails the test
+
+
+class SlowCalendar(ListConnector):
+    """Makes every process read the queue before one of them tells a notice."""
+
+    def __init__(self, records, barrier):
+        super().__init__("calendar", records)
+        self._barrier = barrier
+
+    def get(self, record_id):
+        self._barrier.wait(timeout=WAIT)
+        return super().get(record_id)
+
+
+def open_session(barrier, results):
+    """Child process: a session that opens and shows what was queued."""
+    calendar = SlowCalendar(connectors()["calendar"].records, barrier)
+    results.put(digest.flush(clock.parse(OPENED), {"calendar": calendar}, {})["lines"])
+
+
 class FlushTest(unittest.TestCase):
+    def test_sessions_that_open_together_show_a_notice_once(self):
+        with StateDir("2027-01-12T10:00:00+09:00"):
+            notices.enqueue("L1", "l1:calendar:launch", notices.state_hash({"n": 1}), "evening", "明日の会議",
+                            {"kind": "event_upcoming", "ref": "calendar:launch"})
+            barrier, results = FORK.Barrier(5), FORK.Queue()
+            children = [FORK.Process(target=open_session, args=(barrier, results)) for _ in range(5)]
+            for child in children:
+                child.start()
+            shown = [results.get(timeout=WAIT) for _ in children]
+            for child in children:
+                child.join(timeout=WAIT)
+            self.assertEqual(sorted(len(lines) for lines in shown), [0, 0, 0, 0, 2])  # a heading and the notice
+            self.assertEqual(notices.pending(), [])
+
     def test_resolved_items_are_dropped_and_the_rest_shown_once(self):
         with StateDir("2027-01-12T11:00:00+09:00") as state:
             queue_five()

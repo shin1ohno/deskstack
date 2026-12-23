@@ -56,6 +56,10 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(self.change_of(event("focus", f"{DAY}T13:00:00+09:00", f"{DAY}T14:00:00+09:00",
                                                self_only=True)), "self_only")
 
+    def test_a_meeting_whose_attendees_the_source_left_out_is_not_self_only(self):
+        big = event("all-hands", f"{DAY}T13:00:00+09:00", f"{DAY}T14:00:00+09:00", "全社会", people=())
+        self.assertEqual(self.change_of(big), "new")
+
     def test_declined(self):
         self.assertEqual(self.change_of(weekly("k2", DAY, self_response="declined", attachments=("a",)),
                                         weekly("k1", "2027-01-06")), "declined")
