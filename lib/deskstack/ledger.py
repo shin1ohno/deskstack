@@ -414,26 +414,38 @@ def recheck_awaiting(connector) -> list[dict]:
     `since`, closes the item as `reply_received` with a link to the reply.
     Every item checked gets `seen_at` = now, so the owner sees when it was read.
     Returns [{"item_id", "reply": record id or None, "seen_at"}].
+
+    A reply found in a partial read closes its item too. When a partial read
+    shows no reply, the item stays as it is, `seen_at` keeps its last value and
+    the row has `unread` with the connector's reason.
     """
-    from deskstack.connectors.base import Query
+    from deskstack.connectors.base import ConnectorIncomplete, ConnectorUnavailable, Query
 
     now = clock.stamp()
     checked = []
     for item in list(fold().values()):
         if item["closed"] or item.get("kind") != "awaiting_reply":
             continue
-        thread = _thread_of(connector, item)
-        reply = None
-        if thread and item.get("counterpart"):
-            since = clock.parse(item.get("since") or item["opened_at"])
-            for record in connector.list(Query(thread_id=thread, person_ids=(item["counterpart"],))):
-                sender = record.get("people", {}).get("from", {}).get("person_id")
-                if sender == item["counterpart"] and clock.parse(record["at"]) > since:
-                    reply = record
-                    break
+        records, unread = [], None
+        since = clock.parse(item.get("since") or item["opened_at"])
+        try:
+            thread = _thread_of(connector, item)
+            if thread and item.get("counterpart"):
+                # Without `since` the connector could not tell that its read began after the question.
+                records = connector.list(Query(since=since, thread_id=thread, person_ids=(item["counterpart"],)))
+        except ConnectorIncomplete as exc:
+            records, unread = exc.records, exc.reason
+        except ConnectorUnavailable as exc:
+            unread = exc.reason
+        reply = next((r for r in records if clock.parse(r["at"]) > since
+                      and r.get("people", {}).get("from", {}).get("person_id") == item["counterpart"]), None)
         if reply:
             link = next((l["url"] for l in reply.get("links", []) if l.get("rel") == "self"), reply["id"])
             close(item["item_id"], "reply_received", result_link=link, seen_at=now)
+        elif unread:
+            checked.append({"item_id": item["item_id"], "reply": None, "seen_at": item.get("seen_at"),
+                            "unread": unread})
+            continue
         else:
             update(item["item_id"], seen_at=now)
         checked.append({"item_id": item["item_id"], "reply": reply["id"] if reply else None, "seen_at": now})
