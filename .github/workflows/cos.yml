@@ -9,9 +9,11 @@ name: cos
 # own CI ran for these jobs. SETUP_SHA is the setup commit this tree was imported from. The tests read pstack at
 # cookbooks/pstack/files, and the step creates that directory when setup no longer has it.
 
+# A pull request's branch runs once, for the pull request. setup's deskstack-release.rb deploys a commit of main
+# only when the checks of its push run succeeded.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
 permissions:

@@ -45,6 +45,12 @@ def load(module):
     return loaded
 
 
+class Triggers(unittest.TestCase):
+    def test_every_pull_request_and_every_push_to_main_runs_the_workflow(self):
+        # A filter on pull_request would leave the required checks pending; one on push would stop the deploys.
+        self.assertIn("\non:\n  push:\n    branches: [main]\n  pull_request:\n\npermissions:\n", WORKFLOW)
+
+
 class MutationShards(unittest.TestCase):
     def test_the_matrix_names_every_shard_of_both_gates_once(self):
         rows = matrix()
