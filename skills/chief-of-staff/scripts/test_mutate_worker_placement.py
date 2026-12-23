@@ -629,17 +629,26 @@ def _link_or_copy(src, dst):
         shutil.copy2(src, dst)
 
 
+def shard(text):
+    """The slice of shard K of N for "K/N": it deals the rows to the N shards one at a time."""
+    index, count = (int(part) for part in text.split('/'))
+    if not 1 <= index <= count:
+        raise ValueError(text)
+    return slice(index - 1, None, count)
+
+
 def main():
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--output',required=True,type=Path)
     cli.add_argument('--gate',action='append',help='Run selected gate prefixes during diagnosis.')
     cli.add_argument('--jobs',type=int,default=min(8,os.cpu_count() or 1))
+    cli.add_argument('--shard',type=shard,default='1/1',help='Run part K of N of the selected gates, as K/N.')
     args=cli.parse_args();args.output.mkdir(parents=True,exist_ok=False,mode=0o700)
     if args.jobs < 1:
         raise ValueError('--jobs must be positive')
     skill=Path(__file__).resolve().parents[1]
     repo=skill.parents[4]
-    rows=[r for r in GATES if not args.gate or any(r['id'].startswith(g) for g in args.gate)]
+    rows=[r for r in GATES if not args.gate or any(r['id'].startswith(g) for g in args.gate)][args.shard]
     if not rows:raise ValueError('no selected gates')
     template=args.output/'_template'
     # bin/test-claude-distribution (G23) also reads the vendored pstack cookbook (#1392).

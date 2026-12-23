@@ -899,12 +899,21 @@ def run(output, rows, jobs):
     return summary
 
 
+def shard(text):
+    """The slice of shard K of N for "K/N": it deals the rows to the N shards one at a time."""
+    index, count = (int(part) for part in text.split('/'))
+    if not 1 <= index <= count:
+        raise ValueError(text)
+    return slice(index - 1, None, count)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--jobs', type=int, default=min(8, os.cpu_count() or 1))
     parser.add_argument('--only', action='append', default=[],
                         help='run only the named mutants (development aid; CI runs all)')
+    parser.add_argument('--shard', type=shard, default='1/1', help='run part K of N of the mutants, as K/N')
     args = parser.parse_args()
     if args.jobs < 1:
         raise ValueError('--jobs must be positive')
@@ -914,6 +923,9 @@ def main():
         if unknown:
             raise ValueError('unknown mutation: ' + ', '.join(unknown))
         rows = [row for row in MUTATIONS if row[0] in args.only]
+    rows = rows[args.shard]
+    if not rows:
+        raise ValueError('no mutants in this shard')
     summary = run(args.output, rows, args.jobs)
     print(json.dumps(summary))
     if summary['killed'] != summary['mutants']:
