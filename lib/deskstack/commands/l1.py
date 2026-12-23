@@ -290,12 +290,57 @@ def _give(folder: Path, planned: dict, open_session: bool) -> list[dict]:
     """Give the notices of a plan and remember what the owner knows after it."""
     given = l1.record_plan(planned["plan"], open_session)
     told = read_json(folder / "told.json", {})
-    for notice in given:
-        told[notice["event_id"]] = planned["facts"][notice["event_id"]]
+    for notice in planned["plan"]:  # a notice that was not given states what the owner already knows
+        if notice["record"]:
+            told[notice["event_id"]] = planned["facts"][notice["event_id"]]
     write_json(folder / "told.json", told)
     if planned["covers"]:
         write_json(folder / "covered.json", {"run_at": planned["run_at"]})
     return given
+
+
+def saved_facts() -> dict[str, list[dict]]:
+    """The facts that runs last queued or told, by event id. A meeting that changed its day has several."""
+    found: dict[str, list[dict]] = {}
+    for path in (store.home() / "briefs").glob("*/told.json"):
+        for event_id, facts in read_json(path).items():
+            found.setdefault(event_id, []).append(facts)
+    return found
+
+
+def _view_now(event: dict, calendar, now: datetime) -> dict:
+    """One meeting classified and triaged as a run that prepares its day would do it now."""
+    day = clock.parse(event["data"]["start"]).astimezone(now.tzinfo).date()
+    until = datetime.combine(day + timedelta(days=1), time(), now.tzinfo)
+    try:
+        events = calendar.list(Query(until=until, limit=l1.READ_LIMIT))
+    except ConnectorIncomplete as exc:
+        events = exc.records
+    except ConnectorUnavailable:
+        events = []
+    views = l1.classify_events([e for e in events if e["id"] != event["id"]] + [event], now, day)
+    l1.triage(views, choices_for(read_json(store.home() / "briefs" / day.isoformat() / "answer.json"), views))
+    return next(view for view in views if view["event_id"] == event["id"])
+
+
+def moved_notice(entry: dict, connectors: dict, saved: dict[str, list[dict]], now: datetime) -> dict | None:
+    """What a flush tells instead of a queued notice whose meeting has moved, or None (`loops.l1.moved_notice`)."""
+    rule = entry.get("recheck", {})
+    event_id = rule.get("ref")
+    if rule.get("kind") != "event_upcoming" or event_id not in saved:
+        return None
+    event = connectors["calendar"].get(event_id)
+    if event is None:
+        return None
+    return l1.moved_notice(entry, _view_now(event, connectors["calendar"], now), saved[event_id], now)
+
+
+def remember_moved(moved: list[dict], now: datetime) -> None:
+    """Save the facts that a flush told, where the next run about that day looks for them."""
+    for notice in moved:
+        day = clock.parse(notice["facts"]["start"]).astimezone(now.tzinfo).date()
+        path = day_dir(day.isoformat()) / "told.json"
+        write_json(path, {**read_json(path, {}), notice["event_id"]: notice["facts"]})
 
 
 # --------------------------------------------------------------------------

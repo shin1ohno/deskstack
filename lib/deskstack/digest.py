@@ -12,6 +12,7 @@ the session, and recorded in notices.jsonl so it is not told again.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Callable
 
 from deskstack import clock, notices
 from deskstack.connectors.base import ConnectorUnavailable
@@ -70,27 +71,38 @@ def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str
     return "show"
 
 
-def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> dict:
+def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
+          moved: Callable[[dict], dict | None] = lambda entry: None) -> dict:
     """Check every pending queued notice, close it in the queue, and return what to show.
 
-    Returns {"lines": [...], "shown": [...], "dropped": [{entry, reason}], "unchecked": [...]}.
-    A notice whose store cannot be read now is shown with a note that it was
-    not checked, never silently dropped. Each notice is claimed before it is
-    shown, so sessions that open together show it once (GT03).
+    Returns {"lines": [...], "shown": [...], "dropped": [{entry, reason}], "unchecked": [...], "moved": [...]}.
+    `moved` says what to tell instead of an entry whose meeting has moved (`loops.l1.moved_notice`). The
+    meeting is then told at its time of now, unless the owner was last told that state. `moved` in the result
+    holds the notices that were told this way. A notice whose store cannot be read now is shown with a note
+    that it was not checked, never silently dropped. Each notice is claimed before it is shown, so sessions
+    that open together show it once (GT03).
     """
     pending = sorted(notices.pending(), key=lambda q: clock.parse(q["at"]))  # stable: queue order
     latest = {}
     for entry in pending:
         latest[entry["subject_key"]] = entry
-    shown, dropped, unchecked, lines = [], [], [], []
+    shown, dropped, unchecked, replaced, lines = [], [], [], [], []
     for entry in pending:
         verdict = "superseded"
         if latest[entry["subject_key"]] is entry:
             verdict = recheck(entry, now, connectors, ledger_items)
-        line = entry["line"] if verdict != "unknown" else f"{entry['line']}（今の状態は未確認）"
+        try:
+            current = moved(entry) if verdict == "show" else None
+        except ConnectorUnavailable:
+            current, verdict = None, "unknown"
+        if current and current["line"] is None:
+            verdict = "superseded"
+        line = current["line"] if current else entry["line"]
+        if verdict == "unknown":
+            line = f"{line}（今の状態は未確認）"
         reason = verdict if verdict in ("resolved", "superseded") else None
-        if reason is None and notices.claim(entry["loop"], entry["subject_key"], entry["state_hash"], "on_open",
-                                            line[:300]) is None:
+        if reason is None and notices.claim(entry["loop"], entry["subject_key"], (current or entry)["state_hash"],
+                                            "on_open", line[:300]) is None:
             reason = "already_notified"
         notices.mark_flushed(entry, dropped_reason=reason)
         if reason:
@@ -98,8 +110,10 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict]) -> dic
             continue
         if verdict == "unknown":
             unchecked.append(entry)
+        if current:
+            replaced.append(current)
         shown.append(entry)
         lines.append(line)
     if lines:
         lines.insert(0, f"閉じていた間の動き {len(lines)} 件（{clock.stamp(now)} に確認）")
-    return {"lines": lines, "shown": shown, "dropped": dropped, "unchecked": unchecked}
+    return {"lines": lines, "shown": shown, "dropped": dropped, "unchecked": unchecked, "moved": replaced}

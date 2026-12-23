@@ -244,6 +244,28 @@ class TimetableMembershipTest(unittest.TestCase):
             lease.switch("L1", off=False)
             self.assertEqual(lease.member("L1"), lease.Member(clock.parse("2027-01-12T11:00:00+09:00"), False))
 
+    def test_a_run_that_was_replaced_cannot_switch_the_loop(self):
+        for off in (True, False):
+            with self.subTest(off=off), StateDir("2027-01-12T10:00:00+09:00") as home, mock.patch.dict(os.environ):
+                os.environ.pop("DESKSTACK_RUN", None)
+                lease.switch("L1", off=not off)
+                old = lease.acquire("L1", 15)["run"]
+                lease.finish("L1", old, "failed")
+                current = lease.acquire("L1", 15)
+                timetable = (Path(home) / "runs" / "L1" / "timetable.json").read_bytes()
+                with as_run(old), self.assertRaises(lease.Refused):
+                    lease.switch("L1", off=off)
+                self.assertEqual(lease.runs("L1")[0], current)
+                self.assertEqual((Path(home) / "runs" / "L1" / "timetable.json").read_bytes(), timetable)
+
+    def test_the_current_run_can_switch_its_loop_off(self):
+        with StateDir("2027-01-12T10:00:00+09:00"), mock.patch.dict(os.environ):
+            os.environ.pop("DESKSTACK_RUN", None)
+            with as_run(lease.acquire("L1", 15)["run"]):
+                lease.switch("L1", off=True)
+            self.assertTrue(lease.member("L1").off)
+            self.assertEqual(lease.runs("L1")[0]["state"], "failed")
+
     def test_switching_a_loop_off_ends_its_run(self):
         with StateDir("2027-01-12T10:00:00+09:00"), mock.patch.dict(os.environ):
             os.environ.pop("DESKSTACK_RUN", None)
