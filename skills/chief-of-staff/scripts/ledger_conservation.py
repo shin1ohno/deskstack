@@ -295,6 +295,15 @@ def lineage_view(frozen_root, work):
     return view, copied
 
 
+def parsed_tasks(tasks, root):
+    """Every task record under root, read once for all the lineage snapshots of C6. None when one cannot be read:
+    each snapshot then reads the ledger itself, and its outcome holds the error that it meets."""
+    try:
+        return [tasks.normalize_linear(task) for task in tasks.ledger_at(root).iter_tasks(encoding="utf-8")]
+    except (ValueError, OSError, KeyError):
+        return None
+
+
 def c6_lineage(frozen_root, exported_root, frozen, store, view=None):
     """view: lineage_view(frozen_root, work)[0]; tasks.py reads the frozen side through it."""
     tasks = load_tasks_module()
@@ -304,18 +313,21 @@ def c6_lineage(frozen_root, exported_root, frozen, store, view=None):
     for task_id, (task, _raw) in frozen.items():
         if task.get("origin"):
             origins.setdefault(model.lineage_origin_key(task["origin"]), task_id)
+    sides = [(label, root, parsed_tasks(tasks, root))
+             for label, root in (("frozen", frozen_root), ("exported", exported_root))]
     for origin_key, task_id in sorted(origins.items()):
         task = frozen[task_id][0]
         head = store.get(*model.lineage_head_key(origin_key))
         outcome = {}
-        for label, root in (("frozen", frozen_root), ("exported", exported_root)):
+        for label, root, candidates in sides:
             try:
                 index = tasks.read_lineage_index(Path(root), task["origin"])
                 outcome[label + "_head"] = index["heads"][-1]
             except (ValueError, OSError) as error:
                 outcome[label + "_head"] = "error: " + str(error)
             try:
-                outcome[label + "_spent"] = tasks.lineage_snapshot(Path(root), json.loads(json.dumps(task)))["spent"]
+                outcome[label + "_spent"] = tasks.lineage_snapshot(
+                    Path(root), json.loads(json.dumps(task)), _candidates=candidates)["spent"]
             except (ValueError, OSError, KeyError) as error:
                 outcome[label + "_spent"] = "error: " + str(error)
         outcome["store_head"] = head.get("chain_head") if head else None
@@ -376,6 +388,7 @@ def tree(root):
 def tasks_outputs(root, frozen):
     """`tasks.py list --all --owner <o>` for every owner and `show <id>` for every task, through tasks.run."""
     tasks = load_tasks_module()
+    parser = tasks.parser()   # one for every command: building it takes longer than a `show`
     outputs = {}
     previous = os.environ.get("COS_STATE_DIR")
     os.environ["COS_STATE_DIR"] = str(root)
@@ -386,7 +399,7 @@ def tasks_outputs(root, frozen):
             stdout, stderr = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 try:
-                    args = tasks.parser().parse_args(argv)
+                    args = parser.parse_args(argv)
                     print(json.dumps(tasks.run(args, Path(root)), ensure_ascii=False))
                 except (ValueError, OSError, KeyError, TypeError) as error:
                     print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
