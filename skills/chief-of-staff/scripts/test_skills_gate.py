@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 
+import ledger_store
 import skill_triggers as st
 from test_quota import fixture_agent_plan, fixture_caller, legacy_new_args
 from test_skill_triggers import REFERENCES, build_fixture
@@ -233,6 +234,63 @@ class SkillsGateTest(unittest.TestCase):
         (self.dir / "skills-1.md").write_text("# stale\n", encoding="utf-8")
         self.run_attempt("--skills-waiver", "index edited by hand")
         self.assertIn("skills record refused: ", self.receive(ok=False)["error"])
+
+    # --- receive on the SQLite ledger -------------------------------------------------
+
+    def move_to_sqlite(self):
+        """Import the fixture ledger into SQLite and select that backend in the root's config.json."""
+        db, root, frozen = self.tmp / "ledger.sqlite3", self.dir.parent, self.tmp / "frozen"
+        root.rename(frozen)
+        subprocess.run([sys.executable, str(SCRIPTS / "ledger_import.py"), "--from", str(frozen),
+                        "--to", "sqlite:" + str(db), "--blobs", str(self.tmp / "import-blobs")],
+                       check=True, capture_output=True, timeout=60)
+        # The worker's files stay under the ledger root; the task record is only in the database.
+        shutil.copytree(frozen, root, ignore=shutil.ignore_patterns("task.json"))
+        (root / "config.json").write_text(json.dumps(
+            {"schema": 1, "boundary": "work", "backend": "sqlite", "path": str(db)}), encoding="utf-8")
+        # Only the blobs option comes from here: ledger_client.py refuses a client config with backend sqlite.
+        client = self.tmp / "client.json"
+        client.write_text(json.dumps({
+            "schema": 1, "boundary": "work", "backend": "files", "ledger_root": str(root),
+            "blobs": {"store": "local", "dir": str(self.tmp / "blobs")}}), encoding="utf-8")
+        self.env["COS_LEDGER_CONFIG"] = str(client)
+
+    def stored(self):
+        store = ledger_store.open(self.dir.parent, client_config=self.env["COS_LEDGER_CONFIG"])
+        try:
+            return store.read_task(self.task)
+        finally:
+            store.close()
+
+    def test_receive_works_on_the_sqlite_ledger(self):
+        self.brief()
+        self.run_attempt()
+        count = self.record()
+        self.move_to_sqlite()
+        received = self.receive()
+        self.assertEqual((received["state"], received["skills"]["used"]), ("reviewing", count))
+        self.assertNotIn("errors", received["blobs"])
+        self.assertIn(str(self.dir / "brief-1.md"), received["blobs"]["evidence"])
+        task = self.stored()
+        self.assertEqual((task["state"], task["envelope"]), ("reviewing", received["envelope"]))
+        # An envelope that cites the stored copy instead of the file is received too.
+        evidence, envelope = str(self.dir / "evidence.txt"), self.dir / "envelope-1.json"
+        reference = "blob:sha256:" + received["blobs"]["evidence"][evidence]
+        envelope.write_text(envelope.read_text(encoding="utf-8").replace(evidence, reference), encoding="utf-8")
+        again = self.mutate("receive", "--file", str(envelope))
+        self.assertEqual((again["state"], again["envelope"]["artifacts"]), ("reviewing", [reference]))
+
+    def test_receive_on_the_sqlite_ledger_still_refuses_what_the_files_ledger_does(self):
+        self.brief()
+        self.run_attempt()
+        self.move_to_sqlite()
+        self.assertIn("skills record refused: ", self.receive(ok=False)["error"])
+        outside = self.tmp / "envelope-1.json"
+        shutil.copyfile(self.dir / "envelope-1.json", outside)
+        self.assertIn("inside the task", self.mutate("receive", "--file", str(outside), ok=False)["error"])
+        task = self.stored()
+        self.assertEqual((task["state"], task.get("envelope")), ("running", None))
+        self.assertEqual([h["note"].split(":")[0] for h in task["history"][-2:]], ["Receive refused"] * 2)
 
     # --- migration ------------------------------------------------------------------
 
