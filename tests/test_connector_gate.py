@@ -314,6 +314,14 @@ class ReadStatusTest(IngestCase):
                   {"view": {"type": "All"}, "orderBy": "updatedAt"})
         self.assertEqual(self.batch("linear")["status"], "truncated")
 
+    def test_a_time_with_any_number_of_fraction_digits_is_read(self):
+        rows = [issue(1, updatedAt="2027-01-11T01:02:03.5Z"), issue(2, updatedAt="2027-01-11T01:02:04.1234567Z")]
+        self.save(ISSUES, {"issues": rows, "page": {"offset": 0, "count": 2, "hasMore": False}},
+                  {"view": {"type": "All"}})
+        self.assertEqual((self.batch("linear")["status"], self.batch("linear")["count"]), ("complete", 2))
+        self.assertEqual([row["updated_at"] for row in self.records("linear")],
+                         ["2027-01-11T10:02:03+09:00", "2027-01-11T10:02:04+09:00"])
+
     def test_the_batch_names_the_period_that_was_asked_for(self):
         self.save(CALENDAR, calendar_answer(), {"startTime": "2027-01-12T00:00:00", "endTime": "2027-01-14T00:00:00"})
         self.assertEqual(self.batch("calendar")["range"],
