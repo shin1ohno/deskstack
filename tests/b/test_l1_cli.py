@@ -210,7 +210,14 @@ class CliTest(HomeCase):
     def test_a_missed_evening_run_is_made_up_for_the_next_morning(self):
         self.state.at("2027-01-13T08:00:00+09:00")
         _, out = run(l1_cmd, "tick", "--closed")
-        self.assertEqual((out["for_date"], out["queued"]), (DAY, 1))  # 10:00 is within three hours
+        self.assertEqual((out["for_date"], out["queued"]), (DAY, 2))  # 10:00 and 14:00: nobody told the day yet
+        RECORDS["calendar"].append(event("added", f"{DAY}T16:00:00+09:00", f"{DAY}T17:00:00+09:00", "追加",
+                                         people=(MORI,), updated_at=f"{DAY}T08:30:00+09:00"))
+        self.state.at("2027-01-13T09:00:00+09:00")
+        self.assertEqual(run(l1_cmd, "tick", "--closed")[1]["queued"], 0)  # the day is covered from here on
+        self.state.at("2027-01-13T13:00:00+09:00")
+        _, out = run(l1_cmd, "tick", "--closed")
+        self.assertEqual([p["line"][:15] for p in out["planned_notices"]], ["16:00 追加 が新しく入"])
 
     def test_the_morning_after_an_evening_run_tells_nothing_again(self):
         run(l1_cmd, "tick")

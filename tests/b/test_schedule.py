@@ -18,7 +18,7 @@ def at(day, time):
 ADDED = at(4, "09:00")
 
 
-def due(table, now, added=ADDED, succeeded=None, failed=None):
+def due(table, now, added=ADDED, succeeded=None, failed=()):
     return schedule.due(table, now, added, succeeded, failed)
 
 
@@ -74,11 +74,20 @@ class DueTest(unittest.TestCase):
         self.assertIsNone(due(EVENING, at(13, "17:00"), added=None))
 
     def test_a_failed_run_is_due_again_after_a_pause(self):
-        self.assertIsNone(due(EVENING, at(12, "17:29"), failed=at(12, "17:00")))
-        self.assertEqual(due(EVENING, at(12, "17:30"), failed=at(12, "17:00")), at(12, "17:00"))
+        self.assertIsNone(due(EVENING, at(12, "17:29"), failed=[at(12, "17:00")]))
+        self.assertEqual(due(EVENING, at(12, "17:30"), failed=[at(12, "17:00")]), at(12, "17:00"))
+
+    def test_each_further_failure_doubles_the_pause(self):
+        twice = [at(12, "17:30"), at(12, "17:00")]
+        self.assertIsNone(due(EVENING, at(12, "18:29"), failed=twice))
+        self.assertEqual(due(EVENING, at(12, "18:30"), failed=twice), at(12, "17:00"))
+
+    def test_failures_before_the_time_do_not_lengthen_the_pause(self):
+        failed = [at(13, "17:00"), at(12, "18:30"), at(12, "17:30"), at(12, "17:00")]
+        self.assertEqual(due(EVENING, at(13, "17:30"), failed=failed), at(13, "17:00"))
 
     def test_the_pause_after_a_failure_does_not_delay_the_next_time(self):
-        self.assertEqual(due(EVENING, at(12, "17:00"), failed=at(12, "16:50")), at(12, "17:00"))
+        self.assertEqual(due(EVENING, at(12, "17:00"), failed=[at(12, "16:50")]), at(12, "17:00"))
 
 
 class NextTest(unittest.TestCase):

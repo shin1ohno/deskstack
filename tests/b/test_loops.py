@@ -8,12 +8,13 @@ import subprocess
 import tempfile
 import time
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
 from tests import REPO_ROOT
 from tests.b.data import StateDir
-from deskstack import envprobe, ledger, notices, settings_gen
+from deskstack import clock, envprobe, ledger, notices, settings_gen
 from deskstack.commands import l1 as l1_cmd
 from deskstack.commands import loops as loops_cmd
 from deskstack.connectors import harness
@@ -25,10 +26,10 @@ L1_ROW = {"loop": "L1", "requires_any": [], "requires_all": ["calendar"], "inter
           "schedule": {"at": ["17:00"]}, "implemented": True}
 
 
-def calendar_answer(*events):
+def calendar_answer(*events, hour=10):
     return {"accessRole": "owner", "timeZone": "Asia/Tokyo", "events": [
         {"id": local, "summary": title, "status": "confirmed", "updated": "2027-01-11T00:00:00Z",
-         "start": {"dateTime": f"{day}T10:00:00+09:00"}, "end": {"dateTime": f"{day}T11:00:00+09:00"},
+         "start": {"dateTime": f"{day}T{hour:02d}:00:00+09:00"}, "end": {"dateTime": f"{day}T{hour + 1:02d}:00:00+09:00"},
          "organizer": {"email": "aoki@sample.example"},
          "attendees": [{"email": "aoki@sample.example", "responseStatus": "accepted"},
                        {"email": "self@sample.example", "self": True, "responseStatus": "accepted"}]}
@@ -228,6 +229,92 @@ class RunTest(LoopsCase):
         self.assertFalse(packets.exists())
 
 
+    def test_a_source_that_is_not_the_harness_starts_no_session(self):
+        self.on_the_timetable()
+        (self.home / "config.json").unlink()  # the default source is the fictional one
+        self.at("17:00")
+        code, out = self.cli("run")
+        self.assertEqual((code, out["ran"][0]["state"], out["ran"][0]["reason"]), (1, "failed", "connector_not_harness"))
+        self.assertEqual((self.calls(), notices.pending()), ([], []))
+
+    def test_an_unreadable_run_file_does_not_stop_the_loop(self):
+        self.on_the_timetable()
+        number = lease.acquire("L1", 15)["run"]
+        (self.home / "runs" / "L1" / f"{number}.json").write_text("")
+        self.at("17:00")
+        self.assertEqual([r["state"] for r in self.cli("run")[1]["ran"]], ["succeeded"])
+
+
+class HalfHourlyCase(LoopsCase):
+    """L1 as config/loops.json registers it: every 30 minutes in working hours, and at 17:00."""
+
+    ROWS = [{"loop": "L1", "requires_any": [], "requires_all": ["calendar"], "interval_minutes": 30,
+             "batch_at": "17:00", "implemented": True}]
+
+    def told(self, *moments):
+        """Runs at each moment. Returns when a notice was queued, with its channel."""
+        found, before = [], 0
+        for moment in moments:
+            self.state.at(moment + ":00+09:00")
+            self.assertEqual(self.cli("run")[0], 0)
+            queue = notices.pending()
+            found += [(moment, q["channel"]) for q in queue[before:]]
+            before = len(queue)
+        return found
+
+
+class MissedEveningTest(HalfHourlyCase):
+    def test_a_missed_friday_evening_is_made_up_for_on_the_weekend(self):
+        (self.fake / "calendar.json").write_text(json.dumps(calendar_answer(("m", "週次", "2027-01-18"), hour=9)))
+        self.assertEqual(self.told("2027-01-15T16:30", "2027-01-15T16:40", "2027-01-16T11:00", "2027-01-16T17:10",
+                                   "2027-01-18T08:00", "2027-01-18T09:00", "2027-01-18T09:30"),
+                         [("2027-01-16T11:00", "evening")])
+
+    def test_a_missed_weekday_evening_is_made_up_for_early_the_next_morning(self):
+        (self.fake / "calendar.json").write_text(json.dumps(calendar_answer(("m", "週次", "2027-01-13"), hour=9)))
+        self.assertEqual(self.told("2027-01-12T16:30", "2027-01-12T16:40", "2027-01-13T05:30", "2027-01-13T08:00",
+                                   "2027-01-13T09:00", "2027-01-13T09:30"),
+                         [("2027-01-13T05:30", "immediate")])
+
+    def test_a_loop_that_keeps_failing_starts_few_sessions_over_a_weekend(self):
+        self.state.at("2027-01-15T09:00:00+09:00")
+        self.on_the_timetable_from_now()
+        now, end, starts = clock.parse("2027-01-15T18:30:00+09:00"), clock.parse("2027-01-18T09:00:00+09:00"), 0
+        with mock.patch.object(loops_cmd, "_session", side_effect=loops_cmd.Failed("no_result")) as session:
+            while now < end:
+                self.state.at(clock.stamp(now))
+                self.cli("run")
+                now += timedelta(minutes=10)
+            starts = session.call_count
+        self.assertGreater(starts, 1)
+        self.assertLess(starts, 10)
+
+    def on_the_timetable_from_now(self):
+        with mock.patch.object(loops_cmd, "_session", side_effect=loops_cmd.Failed("no_result")):
+            self.cli("run")
+
+
+class EveningTimeTest(LoopsCase):
+    """The time on the timetable and the time from which L1 prepares the next day are one value."""
+
+    def assert_tells_tomorrow_at(self, moment):
+        self.on_the_timetable()
+        self.at(moment)
+        self.assertEqual([r["state"] for r in self.cli("run")[1]["ran"]], ["succeeded"])
+        self.assertEqual([q["channel"] for q in notices.pending()], ["evening"])
+
+    def test_a_later_time_in_the_configuration_moves_the_run(self):
+        (self.home / "config.json").write_text(json.dumps({"connector": "harness", "l1": {"batch_at": "20:00"}}))
+        self.at("17:30")
+        self.assertEqual(self.cli("run"), (0, {"ran": []}))
+        self.assertEqual(self.cli("list")[1]["loops"][0]["next"], TUESDAY + "20:00:00+09:00")
+        self.assert_tells_tomorrow_at("20:00")
+
+    def test_an_earlier_time_on_the_timetable_moves_the_evening(self):
+        self.ROWS = [{**L1_ROW, "schedule": {"at": ["08:00", "16:00"]}}]
+        self.assert_tells_tomorrow_at("16:00")
+
+
 class TwoLoopsTest(LoopsCase):
     ROWS = [{**L1_ROW, "loop": "L4", "requires_all": []}, L1_ROW]
 
@@ -238,6 +325,19 @@ class TwoLoopsTest(LoopsCase):
         code, out = self.cli("run")
         self.assertEqual((code, [(r["loop"], r["state"]) for r in out["ran"]]),
                          (1, [("L4", "failed"), ("L1", "succeeded")]))
+
+    def test_a_timetable_that_cannot_be_read_is_reported_and_stops_no_other_loop(self):
+        self.approve("L1", "L4")
+        self.on_the_timetable()
+        (self.home / "runs" / "L4" / "timetable.json").write_text("")
+        self.at("17:00")
+        code, out = self.cli("run")
+        self.assertEqual((code, [(r["loop"], r["state"]) for r in out["ran"]]),
+                         (1, [("L4", "failed"), ("L1", "succeeded")]))
+        self.assertIn("error", self.cli("list")[1]["loops"][0])
+        self.assertIn("error", self.cli("due")[1]["due"][0])
+        self.cli("on", "L4")
+        self.assertNotIn("error", self.cli("list")[1]["loops"][0])
 
 
 class SwitchTest(LoopsCase):
@@ -283,6 +383,36 @@ class SessionTest(LoopsCase):
         code, ended = self.cli("end", "L1", "--run", str(begun["run"]))
         self.assertEqual((code, ended["state"]), (0, "succeeded"))
         self.assertEqual(self.cli("begin", "L1")[0], 0)
+
+    def read_calendar(self, begun, answer):
+        event = {"hook_event_name": "PostToolUse", "tool_name": begun["reads"][0]["tool"],
+                 "tool_input": begun["reads"][0]["input"], "tool_response": json.dumps(answer)}
+        subprocess.run([DESKSTACK, "ingest", "save", "--hook"], input=json.dumps(event), text=True, check=True,
+                       stdout=subprocess.DEVNULL, env={**os.environ, "DESKSTACK_RUN": str(begun["run"])})
+
+    def tick(self, begun, day):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(begun["run"])}), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = l1_cmd.main(["tick", "--date", day, "--trigger", "manual"])
+        return code, json.loads(out.getvalue())
+
+    def test_a_session_about_a_later_day_reads_that_day(self):
+        code, begun = self.cli("begin", "L1", "--date", "2027-01-20")
+        self.assertEqual((code, begun["reads"][0]["input"]["endTime"]), (0, "2027-01-21T00:00:00+09:00"))
+        self.read_calendar(begun, calendar_answer(("k", "Kite", "2027-01-20")))
+        code, out = self.tick(begun, "2027-01-20")
+        self.assertEqual((code, [row["title"] for row in out.get("triage", [])]), (0, ["Kite"]))
+
+    def test_a_long_invitation_does_not_hide_that_a_day_was_not_read(self):
+        begun = self.cli("begin", "L1")[1]
+        answer = calendar_answer(("k", "Kite", "2027-01-13"))
+        answer["events"][0]["description"] = "x" * (harness.MAX_BODY + 1)
+        self.read_calendar(begun, answer)
+        code, out = self.tick(begun, "2027-01-20")
+        self.assertEqual((code, out["missing_sources"]), (1, ["calendar"]))
+        self.assertFalse((self.home / "briefs" / "2027-01-20").exists())
+        self.assertEqual(self.tick(begun, "2027-01-13")[0], 0)
 
     def test_a_session_can_give_up(self):
         begun = self.cli("begin", "L1")[1]

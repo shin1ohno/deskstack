@@ -46,6 +46,32 @@ def as_run(number):
 
 
 class LeaseTest(unittest.TestCase):
+    def test_a_run_file_that_a_crash_left_unreadable_counts_as_an_expired_run(self):
+        for damage in (b"", b"\0" * 40, b"{}"):
+            with self.subTest(damage=damage):
+                number = lease.acquire("L1", 15)["run"]
+                (self.home / "runs" / "L1" / f"{number}.json").write_bytes(damage)
+                self.assertEqual([(r["run"], r["state"]) for r in lease.runs("L1")][:1], [(number, "expired")])
+                with as_run(number):
+                    self.assert_refused()
+                following = lease.acquire("L1", 15)["run"]
+                self.assertGreater(following, number)
+                lease.finish("L1", following, "failed")
+
+    def test_an_unreadable_counter_still_gives_a_higher_number(self):
+        number = lease.acquire("L1", 15)["run"]
+        lease.finish("L1", number, "failed")
+        (self.home / "runs" / "counter").write_bytes(b"")
+        self.assertEqual(lease.acquire("L4", 15)["run"], number + 1)
+
+    def test_every_file_reaches_the_disk_before_it_takes_its_name(self):
+        steps, sync, replace = [], os.fsync, os.replace
+        with mock.patch.object(os, "fsync", lambda fd: (steps.append("sync"), sync(fd))[1]), \
+             mock.patch.object(os, "replace", lambda a, b: (steps.append("name"), replace(a, b))[1]):
+            lease.acquire("L1", 15)
+        self.assertIn("name", steps)
+        self.assertTrue(all(steps[i - 1] == "sync" for i, step in enumerate(steps) if step == "name"), steps)
+
     def setUp(self):
         self.state = StateDir("2027-01-12T10:00:00+09:00")
         self.home = Path(self.state.__enter__())
