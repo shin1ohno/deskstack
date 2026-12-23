@@ -7,6 +7,9 @@
                             DESKSTACK_HOME/board.html (needs cos.board_rb)
   --fold <item_id>          the owner saw a finished item; it leaves the done column
   --check                   compare a board against a fresh read of its sources (M-s4)
+
+With DESKSTACK_RUN set, --fold and agent-board-html exit 3 and write nothing when that run is not a
+current one (gate GT27, deskstack.loops.lease).
 """
 
 from __future__ import annotations
@@ -19,21 +22,23 @@ import subprocess
 import sys
 
 from deskstack import board, contracts, cos_reader, envprobe, ledger, store
+from deskstack.loops import lease
 
 _PAGE_SCRIPT = ('require ARGV[0]; require "json"; '
                 'print Board.page(ARGV[1], JSON.parse($stdin.read))')
 
 
 def _html(board_rb: str, merged: dict) -> str:
-    target = store.home() / "board.html"
     done = subprocess.run(["ruby", "-e", _PAGE_SCRIPT, board_rb, secrets.token_hex(16)],
                           input=json.dumps(merged, ensure_ascii=False), capture_output=True,
                           text=True, timeout=cos_reader.TIMEOUT_SECONDS, check=False)
     if done.returncode != 0:
         raise RuntimeError(f"Board.page exited {done.returncode}")
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(done.stdout)
+    target = store.home() / "board.html"
+    with lease.writing(None):  # taken after the page is ready, so a slow renderer holds up no loop
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(done.stdout)
     return str(target)
 
 
@@ -65,7 +70,9 @@ def main(argv: list[str]) -> int:
         os.environ["DESKSTACK_NOW"] = args.now
     try:
         if args.fold:
-            print(json.dumps(ledger.mark_seen(args.fold), ensure_ascii=False, indent=2))
+            with lease.writing(None):
+                item = ledger.mark_seen(args.fold)
+            print(json.dumps(item, ensure_ascii=False, indent=2))
             return 0
         config = envprobe.user_config()
         cos = cos_reader.read(config)
@@ -90,6 +97,9 @@ def main(argv: list[str]) -> int:
                           file=sys.stderr)
                     return 2
                 print(_html(board_rb, merged))
+    except lease.Refused as exc:
+        print(f"deskstack board: [{exc.gate}] {exc}", file=sys.stderr)
+        return exc.exit_code
     except (ledger.LedgerError, contracts.SchemaError, ValueError, OSError, RuntimeError,
             subprocess.TimeoutExpired) as exc:
         print(f"deskstack board: {exc}", file=sys.stderr)

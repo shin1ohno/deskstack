@@ -1,7 +1,9 @@
 """deskstack journal begin|end|show.
 
 `begin` prints an open entry and writes nothing; `end` takes that entry back
-(`--entry`) with the result fields (`--json`) and appends one journal line.
+(`--entry`) with the result fields (`--json`) and appends one journal line. With
+DESKSTACK_RUN set, `end` exits 3 and writes nothing when that run is not a current
+one (gate GT27, deskstack.loops.lease).
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import json
 import sys
 
 from deskstack import contracts, journal
+from deskstack.loops import lease
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -38,9 +41,13 @@ def main(argv: list[str]) -> int:
             result = journal.begin(args.origin, subject=args.subject, loop=args.loop)
         elif args.action == "end":
             fields = json.loads(args.json) if args.json else {}
-            result = journal.end(json.loads(args.entry), lane=args.lane, **fields)
+            with lease.writing(None):
+                result = journal.end(json.loads(args.entry), lane=args.lane, **fields)
         else:
             result = journal.entries()
+    except lease.Refused as exc:
+        print(f"deskstack journal: [{exc.gate}] {exc}", file=sys.stderr)
+        return exc.exit_code
     except (contracts.SchemaError, ValueError, TypeError) as exc:
         print(f"deskstack journal: {exc}", file=sys.stderr)
         return 1
