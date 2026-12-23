@@ -466,7 +466,7 @@ class StatsTests(Case):
         self.assertEqual({host: row["reports"] for host, row in out["hosts"].items()}, {self.host: 1, "other-host": 1})
 
     def test_counts_of_another_host_are_not_measured(self):
-        self.files("no-line", line="Pstack: read x/SKILL.md")
+        self.files("no-line", line="Read x/SKILL.md before you start.")
         self.files("no-report-1")
         self.files("no-report-2")
         self.service(built(host="other-host"))
