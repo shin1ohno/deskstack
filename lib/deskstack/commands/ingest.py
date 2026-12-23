@@ -6,7 +6,8 @@
     deskstack ingest status --run N
     deskstack ingest end --run N
 
-`--run` defaults to DESKSTACK_RUN. `save` takes a PostToolUse or PostToolUseFailure event and exits 0
+`--run` defaults to DESKSTACK_RUN. With DESKSTACK_RUN set, every command but `status` exits 3 and writes
+nothing unless that run is a current one and `--run` names it (gate GT27, deskstack.loops.lease). `save` takes a PostToolUse or PostToolUseFailure event and exits 0
 when the answer was kept, 1 when the read counts as failed, 2 when the input is no event of a known read
 tool, and 3 when the run is not open. No message repeats text from a source.
 """
@@ -20,6 +21,7 @@ import sys
 
 from deskstack import clock, store
 from deskstack.connectors import STORES, harness
+from deskstack.loops import lease
 
 
 def config() -> dict:
@@ -46,6 +48,23 @@ def save(run: int, text: str, from_hook: bool) -> tuple[int, dict]:
     name, key, page, failed = harness.read_event(event, reader, transcript)
     harness.save(run, name, key, page, failed, reader.now)
     return (1 if failed else 0), {"batch": _batch(run, name), **({"error": failed} if failed else {})}
+
+
+def _write(args, text: str) -> tuple[int, dict]:
+    """The commands that write, each in the turn of the run that DESKSTACK_RUN names."""
+    with lease.writing(None) as held:
+        if held.run not in (None, args.run):
+            raise lease.Refused(f"run {held.run} may not write for run {args.run}")
+        if args.cmd == "save":
+            return save(args.run, text, args.hook)
+        if args.cmd == "fail":
+            harness.save(args.run, args.store, harness.ANY_READ, harness.Page([]), args.reason)
+            return 0, {"batch": _batch(args.run, args.store)}
+        if args.cmd == "begin":
+            harness.begin(args.run, args.expires_at, args.pid)
+        else:
+            harness.end(args.run)
+    return 0, {"run": args.run}
 
 
 def _run(text: str) -> int:
@@ -75,19 +94,13 @@ def main(argv: list[str]) -> int:
             parser.error("--expires-at is in the past")
     except SystemExit as exc:
         return 2 if exc.code else 0
-    code, result = 0, {"run": args.run}
     try:
-        if args.cmd == "begin":
-            harness.begin(args.run, args.expires_at, args.pid)
-        elif args.cmd == "save":
-            code, result = save(args.run, sys.stdin.read(), args.hook)
-        elif args.cmd == "fail":
-            harness.save(args.run, args.store, harness.ANY_READ, harness.Page([]), args.reason)
-            result = {"batch": _batch(args.run, args.store)}
-        elif args.cmd == "status":
-            result["batches"] = harness.batches(args.run)
-        else:
-            harness.end(args.run)
+        if args.cmd == "status":
+            code, result = 0, {"run": args.run, "batches": harness.batches(args.run)}
+        else:  # the input is read first: a writer that is slow to send it holds up no loop
+            code, result = _write(args, sys.stdin.read() if args.cmd == "save" else "")
+    except lease.Refused as exc:
+        code, result = exc.exit_code, {"error": f"[{exc.gate}] {exc}", "gate": exc.gate}
     except harness.RunClosed:
         code, result = 3, {"error": f"run {args.run} is not open; begin a new run"}
     if "error" in result:

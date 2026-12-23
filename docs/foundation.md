@@ -106,6 +106,9 @@ All commands print JSON on stdout and messages on stderr. Exit codes follow
 `contracts/conventions.md`: 0 ok, 1 check failed, 2 usage error, 3 refused by
 a gate.
 
+With `DESKSTACK_RUN` set, a command that writes exits 3 and changes nothing when
+that run is not a current one (gate GT27, `docs/loop-l1.md`).
+
 ```
 deskstack ledger open --kind <kind> --title <title> [--json '<fields>']
 deskstack ledger update <item_id> --json '<fields>'
