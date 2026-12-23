@@ -83,6 +83,8 @@ TASK_ID = re.compile(r"[a-f0-9]{16}")
 ITEMS_DIR = "items"            # <root>/items/events.jsonl: the item records (FileStore, "items" below)
 ITEM_LOG = "events.jsonl"
 ITEM_MIRROR_MODES = ("metadata",)   # the client config's "items": what a personal dual host mirrors of an item
+SKILLS_RECORDS_MODES = ("on",)      # the client config's "skills_records": a personal host sends its skills records
+SKILLS_RECORDS_BACKENDS = ("dual", "remote")   # the backends with a ledger service to send them to
 CLIENT_CONFIG_ENV = "COS_LEDGER_CONFIG"
 DEFAULT_CLIENT_CONFIG = "~/.config/cos-ledger/config.json"
 WORK_BOUNDARY = "work"
@@ -192,6 +194,17 @@ def check_boundary(config, path):
                                  json.dumps(config["items"], ensure_ascii=False)))
         if backend != "dual":
             raise ConfigError("ledger config %s: \"items\" needs backend \"dual\"" % path)
+    if "skills_records" in config:
+        # The same rule as for the item mirror: only a personal host that has a ledger service, and only when enabled.
+        if boundary != "personal":
+            raise ConfigError("ledger config %s: \"skills_records\" is for boundary \"personal\"; a work host never "
+                              "sends a skills record" % path)
+        if config["skills_records"] not in SKILLS_RECORDS_MODES:
+            raise ConfigError("ledger config %s: \"skills_records\" is %s or absent, not %s"
+                              % (path, " or ".join(json.dumps(mode) for mode in SKILLS_RECORDS_MODES),
+                                 json.dumps(config["skills_records"], ensure_ascii=False)))
+        if backend not in SKILLS_RECORDS_BACKENDS:
+            raise ConfigError("ledger config %s: \"skills_records\" needs backend \"dual\" or \"remote\"" % path)
     if backend == "remote" and not _test_service(config, path):
         raise ConfigError("ledger config %s: backend \"remote\" opens only with boundary \"personal\" and transport "
                           "\"inproc\", in the test config that $%s names; no host's ledger service is "

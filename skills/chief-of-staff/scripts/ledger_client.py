@@ -33,6 +33,15 @@ Pieces, each usable on its own:
   write of a task; the files stay authoritative. The mirror queues one request, then drains the outbox
   within what is left of the process's 2 s network budget. It never raises and never prints: a service
   failure only leaves the request queued and is reported in status-<controller>.json and by doctor.
+- Skills records: the main points of a received attempt's skills report (ledger_model.skills_record_problem).
+  skills_record() builds one, Mirror.skills_received() queues it for the control function, and
+  RemoteLedger.skills_records() reads a month back, by the UTC month in which the attempts were created. With backend
+  "remote", RemoteStore.skills_record() writes to the service directly. Nothing is queued or sent unless the config
+  sets "skills_records": "on" on a personal host (skills_record_refusal); the key is a ConfigError beside another
+  boundary, or a backend other than "dual" and "remote" (ledger_store.check_boundary). A record names no path, but
+  the free text of an entry's reason, situation and note is sent as written. The service orders the receives of one
+  attempt by received_at, to the millisecond: an earlier one changes nothing, and one time with two bodies is a 409
+  that is final, so its entry stays parked and is never sent again.
 - RemoteReads (M7): the read commands' task records from the read function through a read cache that the
   change feed keeps current, with the files as the fallback; selected by the config's "reads" (see the
   "Remote reads" section below).
@@ -377,6 +386,19 @@ class RemoteLedger:
     def changes(self, cursor=None, deadline=None):
         """One page of the change feed from cursor: {"changes", "cursor"}."""
         return self.call("read", "changes", deadline=deadline, **({} if cursor is None else {"cursor": cursor}))
+
+    def skills_record(self, controller, record, deadline=None):
+        """Store one skills record of a task that controller owns: {"key", "existing", "applied"}. applied is false
+        when a record of the attempt received at the same time or later is stored, so a resend changes nothing.
+        Conflict when one receive time has two bodies; that answer is final."""
+        return self.call("control", SKILLS_RECORD_OP, controller=controller, record=record, deadline=deadline)
+
+    def skills_records(self, month, after=None, limit=None, deadline=None):
+        """One page of the skills records of the attempts created in month (YYYY-MM, UTC): {"records", "next"}; next
+        is the `after` of the next page, None on the last one."""
+        wanted = {"after": after, "limit": limit}
+        return self.call("read", "skills_records", month=month, deadline=deadline,
+                         **{name: value for name, value in wanted.items() if value is not None})
 
     def task(self, task_id, deadline=None):
         return self.call("read", "task", task_id=task_id, deadline=deadline)
@@ -1063,6 +1085,64 @@ def item_mirror_request(event, projection):
             "arguments": {"request_id": request_id, "item": model.item_metadata(event, projection)}}
 
 
+SKILLS_RECORD_OP = "skills_record"   # the control function's operation (lambda_handler.op_skills_record)
+
+
+def skills_record_refusal(config, host=None):
+    """None when this host may send skills records under config, else why not. The rule is item_mirror_refusal's, with
+    "skills_records": "on" as the switch and backend "remote" beside "dual"."""
+    import ledger_store
+    if config.get("skills_records") not in ledger_store.SKILLS_RECORDS_MODES:
+        return "the client config does not enable skills records"
+    if config.get("backend") not in ledger_store.SKILLS_RECORDS_BACKENDS or config.get("boundary") != "personal":
+        return "skills records need backend dual or remote and boundary personal"
+    site = site_module()
+    if site.boundary_of_this_host(host if host is not None else hostname()) != site.PERSONAL:
+        return "a work host never sends a skills record (%s)" % (site.overlay_problem()
+                                                                 or "the work-host overlay lists this host")
+    return None
+
+
+def skills_record(task, attempt, report, counts, received_at=None, host=None):
+    """The skills-record-v1 of one received attempt of task (ledger_model.skills_record_problem).
+
+    attempt is its record in task["attempts"], report the parsed skills-report-<n>.json (None without one) and counts
+    what the report's validation returned (None when it did not pass). received_at is a datetime, now by default; the
+    service orders the receives of one attempt by it, so it is written to the millisecond. What names a path stays
+    out: an entry's `path`, the directory of its `question`, a waiver's `owner` and `refused`."""
+    from datetime import datetime, timezone
+    gate = attempt.get("skills_gate") or {}
+    report = report if isinstance(report, dict) else {}
+    line_sha, entries = report.get("line_sha"), report.get("entries")
+    return {"schema": model.SKILLS_RECORD_SCHEMA, "task_id": task["id"], "attempt": attempt["number"],
+            "attempt_created_at": attempt["created_at"],
+            "received_at": (received_at or datetime.now(timezone.utc)).isoformat(timespec="milliseconds"),
+            "line_sha": line_sha if isinstance(line_sha, str) and model.SHA256.fullmatch(line_sha) else None,
+            "host": host if host is not None else hostname(), "gate": gate.get("state"),
+            "waivers": [{key: waiver[key] for key in model.SKILLS_WAIVER_KEYS} for waiver in gate.get("waivers") or []],
+            "counts": counts,
+            "entries": [_skills_entry(entry) for entry in entries] if isinstance(entries, list) else []}
+
+
+def _skills_entry(entry):
+    if not isinstance(entry, dict):
+        return entry   # skills_record_request refuses the record
+    kept = {key: value for key, value in entry.items() if key in model.SKILLS_ENTRY_KEYS}
+    if isinstance(kept.get("question"), str):
+        kept["question"] = os.path.basename(kept["question"])
+    return kept
+
+
+def skills_record_request(controller, record):
+    """The outbox entry that stores record for controller, the task's owner. Raises Rejected or SecretDetected for a
+    record that the service would refuse: a refused request is parked, and a parked one sends every remote read of
+    this host to the files."""
+    model.skills_record_item(record)
+    return {"v": 1, "function": "control", "op": SKILLS_RECORD_OP, "request_id": new_request_id("sk"),
+            "task_id": record["task_id"], "owner": controller,
+            "arguments": {"controller": controller, "record": record}}
+
+
 def _wants_snapshot(error):
     if isinstance(error, model.Conflict):
         return error.reason == "mirror_diverged"
@@ -1113,6 +1193,25 @@ class Mirror:
             return self.last
         except Exception as error:   # noqa: BLE001 - the local item log is authoritative; the mirror never fails a write
             self.last = {"stopped": "error:" + type(error).__name__}
+            with contextlib.suppress(Exception):
+                write_private(self.state / "mirror-error.json", {"at": self.now(), "error": type(error).__name__})
+            return self.last
+
+    def skills_received(self, controller, record, host=None):
+        """Queue the skills record of an attempt that controller has just received. Call it after the task's write, so
+        that the service knows the attempt when the record arrives. Sends no request: the next drain takes the record
+        along. Queues nothing, and returns {"stopped": "refused", ...}, unless skills_record_refusal finds nothing
+        wrong for this config on this host. Never raises and never prints."""
+        try:
+            refusal = skills_record_refusal(self.config, host)
+            if refusal is not None:
+                self.last = {"stopped": "refused", "reason": refusal}
+                return self.last
+            self.outbox.put(skills_record_request(controller, record))
+            self.last = {"stopped": "queued", "left": len(self.outbox.names())}
+            return self.last
+        except Exception as error:   # noqa: BLE001 - the task's record is written; this one never fails a receive
+            self.last = {"stopped": "error:" + type(error).__name__, "reason": str(error)}
             with contextlib.suppress(Exception):
                 write_private(self.state / "mirror-error.json", {"at": self.now(), "error": type(error).__name__})
             return self.last

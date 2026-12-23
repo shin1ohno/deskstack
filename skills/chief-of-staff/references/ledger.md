@@ -109,8 +109,8 @@ Legacy tasks without `slug` persist a derived slug on their next attempt; legacy
 When the user explicitly requests a new agent or separate pane, create the task
 with `new --fresh-worker`: its attempt and bind operations reject reuse; use a
 new recorded allocation and separate tab even if an old worker is idle.
-Unless the user requests a new agent or separate pane, for a correction to the same settled worker, pass `--reuse-agent` with the same
-kind/model/effort/route: this consumes an attempt but keeps its live name and
+Otherwise, for a correction to the same settled worker, pass `--reuse-agent`
+with the same kind/model/effort/route: this consumes an attempt but keeps its live name and
 launch plan; pass the recorded `--route`, omit `--plan`, skip `prepare`.
 Normally the old pane is already closed: resume its observed session in a new
 pane (herdr1-route.md, "Close and resume workers"). If it is still live, confirm
@@ -148,7 +148,7 @@ is resolved, within the existing budget; an explicit user budget extension uses
 `update --state cancelled`; use `update --state needs-user` for an actual
 external/authorization blocker or stopped supervision.
 When the owner has decided and a `needs-user` task only waits for another
-ledger task (for example a split prerequisite fix), record it with
+ledger task, record it with
 `wait-on <task-id> --owner <controller> --on <other-task-id> --note <what resumes>
 --evidence <owner decision file>`. The Agent Board then shows it waiting on that task,
 not under Needs you; an accepted dependency shows it waiting on the controller,
@@ -229,7 +229,7 @@ passing check recorded after the current envelope was received, even for
 identical content.
 
 When the owner deferred some criteria to a controller check that can only run
-later (for example after another stream merges), the worker files them as
+later, the worker files them as
 `unverified` in a `done` envelope. Receive it with
 `receive --file <envelope> --deferred-by-owner <owner-reason>` (the reason
 follows the `criteria` note rule); receive refuses the flag when a criterion is
@@ -319,6 +319,13 @@ path. A half-removed checkout is not repaired.
 and it knows a late snapshot only by a state it once held. So the tool skips
 live tasks and those with a queued or parked request. Undo a run only with
 `--rollback`: after a hand copy the service refuses the task's later writes.
+
+### Skills records
+
+`"skills_records": "on"` in the client config lets a personal host (backend
+`dual` or `remote`) send the main points of received skills reports to the
+ledger service. The default is off, and no command sends one yet. The docstring
+of `scripts/ledger_client.py` has the details.
 
 ## Writing an independent check
 
@@ -488,10 +495,8 @@ at most 1200 UTF-8 bytes; at most 12 artifacts and 8 open questions.
 `receive <id> --owner <owner> --file <absolute-envelope>` prints only `task_id`,
 `state` and the validated envelope (`show` has the full record). It rejects
 stale attempts, foreign tasks, path escapes and `done` with unverified criteria. Envelope input
-must be a regular file (FIFOs, sockets, directories and devices are rejected).
-Contained symlinks resolve once; descriptor traversal then refuses symlink
-replacements, and a pinned descriptor bounds the read to 16 KiB plus one byte.
-Every descriptor closes on rejection, releasing the ledger lock. It records
+must be a regular file of at most 16 KiB. A symlink inside the allowed roots
+resolves once; one replaced during the read is refused. `receive` records
 reviewing, not accepted: acceptance also needs independent review evidence,
 observed model/effort matching the request, and a passing check from an earlier
 `check` call (see Ledger operations); file existence proves no quality.
