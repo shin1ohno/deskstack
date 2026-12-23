@@ -163,7 +163,8 @@ class IngestCase(unittest.TestCase):
         response = json.dumps(answer, ensure_ascii=False) if isinstance(answer, dict) else answer
         hook = {"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": args or {},
                 "tool_response": response, **event_keys}
-        return self.cli("save", "--run", str(run), stdin=json.dumps(hook, ensure_ascii=False))
+        return self.cli("save", "--run", str(run), *(("--hook",) if event_keys else ()),
+                        stdin=json.dumps(hook, ensure_ascii=False))
 
     def batch(self, store, run=1):
         code, out = self.cli("status", "--run", str(run))
@@ -252,7 +253,7 @@ class ReadStatusTest(IngestCase):
         self.assertEqual([r["title"] for r in caught.exception.records], ["Kite の確認"])
 
     def test_the_last_page_completes_the_read(self):
-        query = {"query": "in:inbox", "pageSize": 1}
+        query = {"query": "newer_than:2d", "pageSize": 1}
         self.save(SEARCH, search_answer(("t1", 1, [message()]), nextPageToken="2"), query)
         self.save(SEARCH, search_answer(("t2", 1, [message("m2", "t2")])), {**query, "pageToken": "2"})
         self.assertEqual((self.batch("mail")["status"], self.batch("mail")["count"]), ("complete", 2))
@@ -269,12 +270,12 @@ class ReadStatusTest(IngestCase):
         self.assertEqual((self.batch("mail")["status"], self.batch("mail")["count"]), ("truncated", 1))
 
     def test_a_retry_repairs_a_failed_read(self):
-        self.save(SEARCH, "Error", {"query": "in:inbox"})
-        self.save(SEARCH, {}, {"query": "in:inbox"})
+        self.save(SEARCH, "Error", {"query": "newer_than:2d"})
+        self.save(SEARCH, {}, {"query": "newer_than:2d"})
         self.assertEqual(self.batch("mail")["status"], "complete")
 
     def test_one_failed_read_beside_a_good_one_is_incomplete(self):
-        self.save(SEARCH, search_answer(("t1", 1, [message()])), {"query": "in:inbox"})
+        self.save(SEARCH, search_answer(("t1", 1, [message()])))
         self.save(SEARCH, "Error", {"query": "in:sent"})
         self.assertEqual(self.batch("mail")["status"], "truncated")
 
@@ -299,7 +300,7 @@ class ReadStatusTest(IngestCase):
         self.assertEqual(self.open("mail").get(known["id"]), known)
 
     def test_linear_pages(self):
-        view = {"view": {"type": "MyActivity"}, "limit": 1}
+        view = {"view": {"type": "All"}, "limit": 1}
         self.save(ISSUES, {"issues": [issue(1)], "page": {"offset": 0, "count": 1, "hasMore": True}}, view)
         self.assertEqual(self.batch("linear")["status"], "truncated")
         self.save(ISSUES, {"issues": [issue(2)], "page": {"offset": 1, "count": 1, "hasMore": False}},
@@ -307,14 +308,14 @@ class ReadStatusTest(IngestCase):
         self.assertEqual((self.batch("linear")["status"], self.batch("linear")["count"]), ("complete", 2))
         # An older answer has a total instead of hasMore.
         self.save(ISSUES, {"issues": [issue(3)], "page": {"offset": 0, "count": 1}, "totalCount": 9},
-                  {"view": {"type": "All"}})
+                  {"view": {"type": "All"}, "orderBy": "updatedAt"})
         self.assertEqual(self.batch("linear")["status"], "truncated")
 
     def test_the_batch_names_the_period_that_was_asked_for(self):
         self.save(CALENDAR, calendar_answer(), {"startTime": "2027-01-12T00:00:00", "endTime": "2027-01-14T00:00:00"})
         self.assertEqual(self.batch("calendar")["range"],
                          {"since": "2027-01-12T00:00:00+09:00", "until": "2027-01-14T00:00:00+09:00"})
-        self.save(SEARCH, {}, {"query": "in:inbox newer_than:2d"})
+        self.save(SEARCH, {}, {"query": "newer_than:2d"})
         self.assertEqual(self.batch("mail")["range"], {"since": "2027-01-10T10:00:00+09:00", "until": NOW})
 
     def test_a_tool_that_is_not_a_known_read_saves_nothing(self):
@@ -328,6 +329,222 @@ class ReadStatusTest(IngestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.cli("save", "--run", "1", stdin=text)[0], 2)
                 self.assertNotIn("SECRET", self.said)
+
+
+class CoverageTest(IngestCase):
+    """A read is complete for the period it covered in full, and for nothing else."""
+
+    FULL = connectors.Query()
+
+    def setUp(self):
+        super().setUp()
+        self.begin(1, 120)
+
+    def days(self, first, last):
+        """Read the calendar from the start of day `first` to the start of day `last` of January 2027."""
+        self.save(CALENDAR, calendar_answer(), {"startTime": f"2027-01-{first}T00:00:00",
+                                                "endTime": f"2027-01-{last}T00:00:00"})
+
+    def until(self, day):
+        return connectors.Query(until=datetime.fromisoformat(f"2027-01-{day}T00:00:00+09:00"))
+
+    def assert_incomplete(self, store, query=FULL):
+        with self.assertRaises(connectors.ConnectorIncomplete) as caught:
+            self.open(store).list(query)
+        return caught.exception.records
+
+    def assert_truncated(self, store):
+        self.assertEqual((self.batch(store)["status"], self.batch(store)["reason"]), ("truncated", "more_pages"))
+        self.assert_incomplete(store)
+
+    # B1: Gmail says that it left something out.
+    def test_a_search_that_left_content_out_is_incomplete(self):
+        self.save(SEARCH, {"omittedContent": {"count": 3}, "resultCountEstimate": "3"})
+        self.assert_truncated("mail")
+        self.save(SEARCH, {})
+        self.assertEqual(self.batch("mail")["status"], "complete")
+
+    def test_a_thread_that_left_content_out_is_incomplete(self):
+        self.save(SEARCH, search_answer(("t1", 2, [message()])))
+        self.save(THREAD, {**thread_answer("t1", message(), message("m2")), "omittedContent": {"count": 1}},
+                  {"threadId": "t1"})
+        self.assert_truncated("mail")
+        self.save(THREAD, {**thread_answer("t1", message()), "messageCount": 2}, {"threadId": "t1"})
+        self.assert_truncated("mail")
+        self.save(THREAD, thread_answer("t1", message(), message("m2")), {"threadId": "t1"})
+        self.assertEqual(self.batch("mail")["status"], "complete")
+
+    # B2: a query outside the covered period.
+    def test_a_day_after_the_read_is_not_an_empty_day(self):
+        self.days(12, 13)
+        self.assertEqual(self.batch("calendar")["status"], "complete")
+        self.assertEqual(self.records("calendar", self.until(13)), [])
+        self.assert_incomplete("calendar", self.until(14))
+
+    def test_a_day_before_the_read_is_not_an_empty_day(self):
+        self.days(12, 13)
+        self.assert_incomplete("calendar", self.until(12))
+        self.assert_incomplete("calendar", self.until(11))
+
+    def test_a_gap_between_two_reads_is_not_empty(self):
+        self.days(12, 13)
+        self.days(14, 15)
+        self.assert_incomplete("calendar", self.until(15))
+        self.assert_incomplete("calendar", self.until(14))
+        self.assert_incomplete("calendar")
+        self.assertEqual(self.records("calendar", self.until(13)), [])
+        self.days(13, 14)
+        self.assertEqual(self.records("calendar", self.until(15)), [])
+        self.assertEqual(self.records("calendar"), [])
+
+    def test_mail_before_the_read_is_not_absent(self):
+        self.save(SEARCH, {}, {"query": "newer_than:2d"})
+        now = datetime.fromisoformat(NOW)
+        self.assertEqual(self.records("mail", connectors.Query(since=now - timedelta(days=2))), [])
+        self.assert_incomplete("mail", connectors.Query(since=now - timedelta(days=3)))
+
+    def test_mail_after_the_read_is_not_absent(self):
+        self.save(SEARCH, {}, {"query": "before:2027/01/10"})
+        self.assert_incomplete("mail")
+        self.assert_incomplete("mail", connectors.Query(until=datetime.fromisoformat(NOW)))
+        self.assertEqual(self.records("mail", self.until(10)), [])
+
+    def test_a_later_minute_does_not_make_a_mail_read_incomplete(self):
+        self.save(SEARCH, {}, {"query": "newer_than:2d"})
+        self.later(minutes=1)
+        now = datetime.fromisoformat(os.environ["DESKSTACK_NOW"])
+        self.assertEqual(self.records("mail", connectors.Query(since=now - timedelta(days=1), until=now)), [])
+
+    def test_earlier_runs_add_to_the_mail_period(self):
+        self.save(SEARCH, search_answer(("t1", 1, [message()])), {"query": "newer_than:5d"})
+        self.cli("end", "--run", "1")
+        self.later(days=1)
+        self.begin(2)
+        self.save(SEARCH, {}, {"query": "newer_than:2d"}, run=2)
+        since = datetime.fromisoformat(NOW) - timedelta(days=5)
+        self.assertEqual([r["source_id"] for r in self.records("mail", connectors.Query(since=since))], ["m1"])
+        self.assert_incomplete("mail", connectors.Query(since=since - timedelta(days=1)))
+        self.later(days=4)  # the last two days before run 3 leave a gap after run 2
+        self.begin(3)
+        self.save(SEARCH, {}, {"query": "newer_than:2d"}, run=3)
+        self.assert_incomplete("mail", connectors.Query(since=since))
+
+    # B3: a filtered read covers nothing.
+    def test_a_filtered_read_covers_no_period(self):
+        cases = [
+            ("calendar", CALENDAR, calendar_answer(), {"fullText": "Kite"}),
+            ("calendar", CALENDAR, calendar_answer(), {"eventType": ["FOCUS_TIME"]}),
+            ("calendar", CALENDAR, calendar_answer(), {"calendarId": "team@sample.example"}),
+            ("calendar", CALENDAR, calendar_answer(), {"someNewFilter": True}),
+            *(("mail", SEARCH, {}, {"query": q}) for q in (
+                "in:inbox", "from:aoki@sample.example newer_than:2d", "newer_than:2d -category:promotions",
+                "newer_than:2d OR subject:Kite", "-newer_than:2d", "Kite", "after:2027/01/10 before:2027/01/05")),
+            *(("linear", ISSUES, {"issues": [], "page": {"offset": 0, "count": 0}}, a) for a in (
+                {"view": {"type": "All"}, "filter": {"state": {"name": {"eq": "Todo"}}}},
+                {"view": {"type": "Team", "teamId": "x", "facet": "all"}}, {"view": {"type": "MyActivity"}},
+                {"view": {"type": "User", "userId": "u-self", "facet": "created"}},
+                {"view": {"type": "All"}, "archiveMode": "archived"}, {}))]
+        for run, (store, tool, answer, args) in enumerate(cases, 2):
+            with self.subTest(args=args):
+                self.begin(run)
+                self.assertEqual(self.save(tool, answer, args, run=run)[0], 0)
+                batch = self.batch(store, run)
+                self.assertEqual((batch["status"], batch["reason"]), ("truncated", "more_pages"))
+                self.assert_incomplete(store)
+
+    def test_an_unfiltered_read_covers_its_period(self):
+        cases = [
+            ("calendar", CALENDAR, calendar_answer(), {"calendarId": "primary", "orderBy": "startTime",
+                                                      "timeZone": "Asia/Tokyo", "pageSize": 50}),
+            *(("mail", SEARCH, {}, {"query": q, "view": "THREAD_VIEW_MINIMAL"}) for q in (
+                "", "newer_than:2d", "after:2027/01/01 before:2027/02/01", "after:1767193200",
+                "in:anywhere -in:spam -in:trash newer:2027/1/5")),
+            *(("linear", ISSUES, {"issues": [], "page": {"offset": 0, "count": 0}}, a) for a in (
+                {"view": {"type": "All"}, "orderBy": "updatedAt", "select": {"title": True}},
+                {"view": {"type": "User", "userId": "u-self", "facet": "assigned"}}))]
+        for run, (store, tool, answer, args) in enumerate(cases, 2):
+            with self.subTest(args=args):
+                self.begin(run)
+                self.save(tool, answer, args, run=run)
+                self.assertEqual(self.batch(store, run)["status"], "complete")
+                self.assertEqual(self.records(store), [])
+
+    def test_a_filtered_read_adds_records_to_a_full_one(self):
+        self.save(SEARCH, {}, {"query": "newer_than:1d"})
+        self.save(SEARCH, search_answer(("t1", 1, [message()])), {"query": "subject:Kite"})
+        self.assertEqual((self.batch("mail")["status"], self.batch("mail")["count"]), ("complete", 1))
+
+    def test_the_list_of_another_person_is_not_the_owners(self):
+        (self.home / "config.json").write_text(json.dumps({"self_ids": ["U-Self"]}))
+        answer = {"issues": [issue(1, assignee={"id": "u-other", "name": "other"})], "page": {"offset": 0, "count": 1}}
+        self.save(ISSUES, answer, {"view": {"type": "User", "userId": "u-other", "facet": "assigned"}})
+        self.assertIs(self.assert_incomplete("linear")[0]["data"]["assignee_is_self"], False)
+        self.save(ISSUES, {"issues": [issue(2)], "page": {"offset": 0, "count": 1}},
+                  {"view": {"type": "User", "userId": "u-self", "facet": "assigned"}})
+        self.assertEqual({r["source_id"][-1]: r["data"]["assignee_is_self"] for r in self.records("linear")},
+                         {"1": False, "2": True})
+
+    # B4: a read that worked once and then failed.
+    def test_a_failed_read_again_keeps_the_records_and_says_so_until_a_retry_works(self):
+        found, query = search_answer(("t1", 1, [message()])), {"query": "newer_than:2d"}
+        self.save(SEARCH, found, query)
+        self.later(minutes=30)
+        self.assertEqual(self.save(SEARCH, "Error", query)[0], 1)
+        batch = self.batch("mail")
+        self.assertEqual((batch["status"], batch["count"], batch["read_at"]), ("truncated", 1, NOW))
+        self.assertEqual(batch["range"]["until"], NOW)
+        self.assertEqual(len(self.assert_incomplete("mail")), 1)
+        self.later(minutes=1)
+        self.save(SEARCH, found, query)
+        batch = self.batch("mail")
+        self.assertEqual((batch["status"], batch["read_at"]), ("complete", "2027-01-12T10:31:00+09:00"))
+
+    def test_a_failed_page_is_repaired_by_the_same_page(self):
+        query = {"query": "newer_than:2d"}
+        self.save(SEARCH, search_answer(("t1", 1, [message()]), nextPageToken="2"), query)
+        last = search_answer(("t2", 1, [message("m2", "t2")]))
+        self.save(SEARCH, last, {**query, "pageToken": "2"})
+        self.save(SEARCH, "Error", {**query, "pageToken": "2"})
+        self.assert_truncated("mail")
+        self.save(SEARCH, last, {**query, "pageToken": "2"})
+        self.assertEqual((self.batch("mail")["status"], self.batch("mail")["count"]), ("complete", 2))
+
+    def test_a_later_page_twice_does_not_stand_in_for_the_first(self):
+        for _ in range(2):
+            self.save(SEARCH, {}, {"query": "newer_than:2d", "pageToken": "2"})
+        self.assert_truncated("mail")
+
+    # N1: a thread read before a search that lists more messages of it.
+    def test_a_thread_read_before_it_grew_is_read_again(self):
+        rows = [message(f"m{n}") for n in range(9)]
+        self.save(THREAD, thread_answer("t1", *rows[:7]), {"threadId": "t1"})
+        self.save(SEARCH, search_answer(("t1", 9, rows[:5])))
+        self.assert_truncated("mail")
+        self.save(THREAD, thread_answer("t1", *rows), {"threadId": "t1"})
+        self.assertEqual((self.batch("mail")["status"], self.batch("mail")["count"]), ("complete", 9))
+
+    def test_a_thread_read_before_the_search_counts_when_it_did_not_grow(self):
+        rows = [message(f"m{n}") for n in range(7)]
+        self.save(THREAD, thread_answer("t1", *rows), {"threadId": "t1"})
+        self.save(SEARCH, search_answer(("t1", 7, rows[:5])))
+        self.assertEqual(self.batch("mail")["status"], "complete")
+
+    def test_a_search_that_names_only_ids_needs_every_thread(self):
+        self.save(THREAD, thread_answer("t1", message()), {"threadId": "t1"})
+        self.save(SEARCH, {"threads": [{"id": "t1"}]})
+        self.assert_truncated("mail")
+        self.save(THREAD, thread_answer("t1", message()), {"threadId": "t1"})
+        self.assertEqual(self.batch("mail")["status"], "complete")
+
+    # N2: more records than a limit.
+    def test_no_record_is_dropped_without_a_word(self):
+        rows = [(f"t{n}", 1, [message(f"m{n:03d}", f"t{n}", date=f"2027-01-{1 + n // 30:02d}T{n % 24:02d}:00:00Z")])
+                for n in range(250)]
+        self.save(SEARCH, search_answer(*rows))
+        everything = self.records("mail")
+        self.assertEqual(len(everything), 250)
+        self.assertEqual(self.records("mail", connectors.Query(limit=250)), everything)
+        self.assertEqual(self.assert_incomplete("mail", connectors.Query(limit=200)), everything[50:])
 
 
 class AnswerFormTest(IngestCase):
@@ -368,14 +585,20 @@ class AnswerFormTest(IngestCase):
                 self.save(SEARCH, self.note(path), transcript_path=self.transcript)
                 self.assertEqual(self.batch("mail")["reason"], "unreadable")
 
-    def test_an_event_given_as_an_argument_cannot_name_a_file(self):
+    def test_an_event_that_no_hook_sent_cannot_name_a_file(self):
         path = self.saved_file(self.session / "tool-results")
         hook = {"tool_name": SEARCH, "tool_input": {}, "tool_response": self.note(path),
                 "transcript_path": self.transcript}
-        self.cli("save", "--run", "1", "--event", json.dumps(hook))
+        self.cli("save", "--run", "1", stdin=json.dumps(hook))
         self.assertEqual(self.batch("mail")["reason"], "unreadable")
-        self.cli("save", "--run", "1", "--event", json.dumps({**hook, "tool_response": self.text}))
+        self.cli("save", "--run", "1", stdin=json.dumps({**hook, "tool_response": self.text}))
         self.assertEqual(len(self.records("mail")), 1)
+
+    def test_an_event_is_not_accepted_as_an_argument(self):
+        hook = {"tool_name": SEARCH, "tool_input": {}, "tool_response": self.text}
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.cli("save", "--run", "1", "--event", json.dumps(hook))[0], 2)
+        self.assertIsNone(self.batch("mail"))
 
 
 class NormalizeTest(IngestCase):
@@ -482,9 +705,23 @@ class NormalizeTest(IngestCase):
         expected = {"Backlog": "open", "Todo": "open", "In Review": "in_progress", "Done": "done",
                     "Canceled": "cancelled", "Duplicate": "cancelled"}
         rows = [issue(n, status=name) for n, name in enumerate(expected, 1)]
-        self.save(ISSUES, {"issues": rows, "page": {"offset": 0, "count": len(rows)}})
+        self.save(ISSUES, {"issues": rows, "page": {"offset": 0, "count": len(rows)}}, {"view": {"type": "All"}})
         states = {r["source_id"]: r["data"]["state"] for r in self.records("linear")}
         self.assertEqual([states[r["id"]] for r in rows], list(expected.values()))
+
+    def test_a_closing_time_decides_a_state_with_a_name_of_the_teams_own(self):
+        closed = "2027-01-10T00:00:00Z"
+        rows = [issue(1, status="Shipped", completedAt=closed), issue(2, status="Dropped", canceledAt=closed),
+                issue(3, status="Waiting"), issue(4, status="In Progress", completedAt=closed)]
+        self.save(ISSUES, {"issues": rows, "page": {"offset": 0, "count": 4}}, {"view": {"type": "All"}})
+        states = {r["source_id"]: r["data"]["state"] for r in self.records("linear")}
+        self.assertEqual([states[r["id"]] for r in rows], ["done", "cancelled", "open", "in_progress"])
+
+    def test_a_sender_who_poses_as_the_owner_did_not_send_as_the_owner(self):
+        for labels, sent in ((["INBOX"], False), (["SENT"], True), (None, True)):
+            with self.subTest(labels=labels):
+                row = self.one("mail", SEARCH, search_answer(("t1", 1, [message(sender=SELF, labelIds=labels)])))
+                self.assertIs(row["data"]["sent_by_self"], sent)
 
     def test_people_of_the_map_keep_their_ids_and_others_get_a_stable_one(self):
         folder = self.home / "map"
@@ -506,7 +743,6 @@ class NormalizeTest(IngestCase):
         self.save(CALENDAR, calendar_answer(event("a", "2027-01-13"), event("b", "2027-01-14")))
         until = datetime.fromisoformat("2027-01-14T00:00:00+09:00")
         self.assertEqual([r["source_id"] for r in self.records("calendar", connectors.Query(until=until))], ["a"])
-        self.assertEqual([r["source_id"] for r in self.records("calendar", connectors.Query(limit=1))], ["a"])
         self.assertEqual(self.records("calendar", connectors.Query(text="なし")), [])
 
 
@@ -647,10 +883,10 @@ def save_many(barrier, worker):
     barrier.wait(timeout=30)
     for n in range(10):
         local = f"m{worker}-{n}"
-        hook = {"tool_name": SEARCH, "tool_input": {"query": local},
+        hook = {"tool_name": SEARCH, "tool_input": {"query": f"newer_than:{worker * 10 + n + 1}d"},
                 "tool_response": json.dumps(search_answer((local, 1, [message(local, local)])))}
-        with contextlib.redirect_stdout(io.StringIO()):
-            if ingest.main(["save", "--run", "1", "--event", json.dumps(hook)]):
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch("sys.stdin", io.StringIO(json.dumps(hook))):
+            if ingest.main(["save", "--run", "1"]):
                 sys.exit(1)
 
 
