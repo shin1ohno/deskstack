@@ -4,6 +4,9 @@ ask       probe the environment, print the one setup question, record asked_at
 approve   record the owner's answer (loops and the conversation reference)
 register  print drafts of the loop registration; refused before approval (GT16)
 settings  print Claude settings for the fake server's tool classes (GT22)
+
+With DESKSTACK_RUN set, every action but `settings` exits 3 and writes nothing when that run is not a
+current one (gate GT27, deskstack.loops.lease).
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import json
 import sys
 
 from deskstack import contracts, envprobe, outbound, settings_gen, setup_flow
+from deskstack.loops import lease
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -30,6 +34,19 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write(args) -> dict | list[dict]:
+    """The actions that write. The snapshot they change is read inside the same turn."""
+    if args.action == "ask":
+        asked = setup_flow.ask(envprobe.probe())
+        envprobe.write(asked.pop("env"))
+        return asked
+    env = envprobe.read() or envprobe.probe()
+    loops = [l for l in args.loops.split(",") if l] if args.loops else None
+    if args.action == "approve":
+        return envprobe.write(setup_flow.approve(env, loops or [], args.source_ref))
+    return setup_flow.register(env, loops)
+
+
 def main(argv: list[str]) -> int:
     try:
         args = _parser().parse_args(argv)
@@ -42,20 +59,14 @@ def main(argv: list[str]) -> int:
                 with open(args.tool_classes, encoding="utf-8") as handle:
                     classes = json.load(handle)
             result = settings_gen.generate(classes, args.server)
-        elif args.action == "ask":
-            asked = setup_flow.ask(envprobe.probe())
-            envprobe.write(asked.pop("env"))
-            result = asked
-        elif args.action == "approve":
-            env = envprobe.read() or envprobe.probe()
-            env = setup_flow.approve(env, [l for l in args.loops.split(",") if l], args.source_ref)
-            result = envprobe.write(env)
         else:
-            env = envprobe.read() or envprobe.probe()
-            loops = [l for l in args.loops.split(",") if l] if args.loops else None
-            result = setup_flow.register(env, loops)
+            with lease.writing(None):
+                result = _write(args)
     except outbound.Refused as exc:
         print(f"deskstack setup: [{exc.gate}] {exc.message}", file=sys.stderr)
+        return exc.exit_code
+    except lease.Refused as exc:
+        print(f"deskstack setup: [{exc.gate}] {exc}", file=sys.stderr)
         return exc.exit_code
     except (contracts.SchemaError, ValueError, OSError) as exc:
         print(f"deskstack setup: {exc}", file=sys.stderr)

@@ -1,4 +1,8 @@
-"""deskstack decide record|list: the decision log (principle 13)."""
+"""deskstack decide record|list: the decision log (principle 13).
+
+With DESKSTACK_RUN set, `record` exits 3 and writes nothing when that run is not a current one (gate GT27,
+deskstack.loops.lease).
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,7 @@ import json
 import sys
 
 from deskstack import contracts, decisions
+from deskstack.loops import lease
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -37,16 +42,17 @@ def main(argv: list[str]) -> int:
         return 0 if exc.code == 0 else 2
     try:
         if args.action == "record":
-            result = decisions.record(
-                args.decision, args.reason, args.decider,
-                {"kind": args.source_kind, "ref": args.source_ref}, kind=args.kind,
-                item_id=args.item_id, review_on=args.review_on, category=args.category,
-                refers_to=args.refers_to, result=args.result)
+            with lease.writing(None):
+                result = decisions.record(
+                    args.decision, args.reason, args.decider,
+                    {"kind": args.source_kind, "ref": args.source_ref}, kind=args.kind,
+                    item_id=args.item_id, review_on=args.review_on, category=args.category,
+                    refers_to=args.refers_to, result=args.result)
         elif args.review_due is not None:
             result = decisions.due_for_review(args.review_due or None)
         else:
             result = decisions.entries(args.kind)
-    except decisions.SourceRefused as exc:
+    except (decisions.SourceRefused, lease.Refused) as exc:
         print(f"deskstack decide: [{exc.gate}] {exc}", file=sys.stderr)
         return 3
     except (contracts.SchemaError, ValueError) as exc:
