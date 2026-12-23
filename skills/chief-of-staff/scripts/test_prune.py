@@ -26,7 +26,8 @@ GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-c", "init.defaultBranch=main", *args], cwd=cwd,
+    """Run git to its end: auto-maintenance would go on in the background and change the repository."""
+    return subprocess.run(["git", "-c", "init.defaultBranch=main", "-c", "maintenance.auto=false", *args], cwd=cwd,
                            env=GIT_ENV, check=True, capture_output=True, text=True).stdout
 
 
@@ -39,6 +40,7 @@ class PruneTest(unittest.TestCase):
         self.root.mkdir()
         self.origin = self.tmp / "origin.git"
         git(self.tmp, "init", "--bare", "-q", str(self.origin))
+        git(self.origin, "config", "maintenance.auto", "false")  # a push does not pass git()'s -c options on
         seed = self.tmp / "seed"
         git(self.tmp, "clone", "-q", str(self.origin), str(seed))
         (seed / "a.txt").write_text("one\n")
