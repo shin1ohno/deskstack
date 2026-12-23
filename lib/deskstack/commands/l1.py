@@ -290,8 +290,9 @@ def _give(folder: Path, planned: dict, open_session: bool) -> list[dict]:
     """Give the notices of a plan and remember what the owner knows after it."""
     given = l1.record_plan(planned["plan"], open_session)
     told = read_json(folder / "told.json", {})
-    for notice in given:
-        told[notice["event_id"]] = planned["facts"][notice["event_id"]]
+    for notice in planned["plan"]:  # a notice that was not given states what the owner already knows
+        if notice["record"]:
+            told[notice["event_id"]] = planned["facts"][notice["event_id"]]
     write_json(folder / "told.json", told)
     if planned["covers"]:
         write_json(folder / "covered.json", {"run_at": planned["run_at"]})

@@ -78,9 +78,13 @@ the current one, still running and before its deadline. It exits 3 otherwise.
 Without `DESKSTACK_RUN`, a step of the loop is refused while a run is in
 progress. `l1 answer` is not, because the owner's decision must not wait.
 
-The check covers `l1 tick`, `l1 notify`, `l1 brief`, `l1 answer`,
-`digest flush` and `loops`. The commands `ingest`, `decide`, `board` and
-`ledger` do not check the number yet.
+Every `deskstack` command that writes makes this check: `l1 tick`, `l1 notify`,
+`l1 brief`, `l1 answer`, `digest flush`, `loops`, `ingest`, `decide record`,
+`ledger open|update|close`, `board --fold`, `board --format agent-board-html`,
+`journal end`, `env probe` and `setup ask|approve|register`. A command that
+belongs to no single loop holds the lock of the loop whose run
+`DESKSTACK_RUN` names. Without `DESKSTACK_RUN` it takes no lock and never
+waits for a run. Commands that only read do not check.
 
 ## Steps of one run
 
@@ -147,8 +151,11 @@ that is added after the last run of a day and starts at 09:00 the next morning
 is not told.
 
 A notice is one subject key per meeting (`l1:<event id>`) and a state hash
-over the meeting facts and class. A state already in `notices.jsonl`, or
-already waiting in the queue, is skipped (GT03). With `open_session=False`,
+over the meeting facts and class. A state is skipped when the owner knows it
+or will hear it from the queue (GT03): the last state that waits in the queue
+counts, else the last one in `notices.jsonl`. When a meeting moves and moves
+back to a state that the owner knows, the queued move is dropped as
+`superseded` and nothing is told. With `open_session=False`,
 `record_plan` puts each notice in `queue.jsonl` with
 `recheck: {"kind": "event_upcoming", "ref": <event id>}`. During the watch
 period an empty plan becomes one line, `L1: 変化なし`, which is shown and not
