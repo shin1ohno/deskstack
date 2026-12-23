@@ -38,7 +38,7 @@ def save(run: int, text: str, from_hook: bool) -> tuple[int, dict]:
         event = json.loads(text)
     except (ValueError, RecursionError):
         event = None
-    if not isinstance(event, dict) or not isinstance(event.get("tool_input", {}), dict | None):
+    if not isinstance(event, dict) or not isinstance(event.get("tool_input", {}), (dict, type(None))):
         return 2, {"error": "the input is not a hook event"}
     if str(event.get("tool_name")) not in harness.TOOLS:
         return 2, {"error": "the tool is not a known read tool"}

@@ -128,7 +128,7 @@ def _zone(name, fallback: tzinfo) -> tzinfo:
 
 
 def _moment(value: str, zone: tzinfo) -> datetime:
-    parsed = datetime.fromisoformat(value)
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))  # Python 3.9 rejects "Z"
     return (parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)).astimezone(zone)
 
 

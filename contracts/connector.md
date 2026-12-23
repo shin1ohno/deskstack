@@ -111,6 +111,14 @@ note `... saved to <path>` that the harness writes for a large answer. The file
 is read only with `--hook`, and only when it lies in the folder of the session
 that `transcript_path` names.
 
+An unattended run uses `--no-session-persistence`. Its session saves a large
+answer in a folder with a random name instead, and nothing ties that folder to
+the session. The file is therefore not read, and the read counts as failed
+(`unreadable`). To avoid the file, `loops run` starts the session with
+`MAX_MCP_OUTPUT_TOKENS` at 1,000,000, or at the user's own value when that is
+larger. An answer up to the limit reaches the hook whole. A larger answer still
+counts as unread.
+
 ### How far a read got
 
 The batch of a store covers every answer the run saved for it. Calls whose
