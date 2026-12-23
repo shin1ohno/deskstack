@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests import REPO_ROOT
-from deskstack import connectors, contracts
+from deskstack import clock, connectors, contracts, digest, notices
 from deskstack.commands import ingest
 from deskstack.commands import l1 as l1_cmd
 from deskstack.connectors.base import PUBLIC_METHODS, ReadOnlyConnector
@@ -295,7 +295,9 @@ class ReadStatusTest(IngestCase):
         with self.assertRaises(connectors.ConnectorIncomplete):
             connector.get("mail:none")
         self.save(SEARCH, search_answer(("t1", 1, [message()])))
-        self.assertIsNone(self.open("mail").get("mail:none"))
+        with self.assertRaises(connectors.ConnectorIncomplete) as caught:  # read in full, but its time is unknown
+            self.open("mail").get("mail:none")
+        self.assertEqual((caught.exception.reason, caught.exception.records), ("not_covered", []))
         known = self.records("mail")[0]
         self.assertEqual(self.open("mail").get(known["id"]), known)
 
@@ -547,6 +549,94 @@ class CoverageTest(IngestCase):
         self.assertEqual(self.assert_incomplete("mail", connectors.Query(limit=200)), everything[50:])
 
 
+class HeldNoticeTest(IngestCase):
+    """A notice held for the next session is dropped only when the source shows that its subject is gone."""
+
+    def hold(self, store, tool, answer, args, kind):
+        """Run 1 reads one record and holds a notice about it. Run 2 is open afterwards."""
+        self.begin(1)
+        self.save(tool, answer, args)
+        ref = self.records(store)[0]["id"]
+        notices.enqueue("L1", ref, "0" * 16, "on_open", "Kite", {"kind": kind, "ref": ref})
+        self.cli("end", "--run", "1")
+        self.begin(2)
+
+    def verdict(self, store):
+        entry = notices.pending()[0]
+        return digest.recheck(entry, clock.now(), {store: self.open(store)}, {})
+
+    def hold_meeting(self):
+        self.hold("calendar", CALENDAR, calendar_answer(event()), {}, "event_upcoming")  # 13 January, 10:00
+
+    def read_days(self, since, until, *events):
+        self.save(CALENDAR, calendar_answer(*events), {"startTime": since, "endTime": until}, run=2)
+
+    def test_a_meeting_on_a_day_nobody_read_is_not_resolved(self):
+        self.hold_meeting()
+        for since, until in (("2027-01-12T00:00:00", "2027-01-13T00:00:00"),
+                             ("2027-01-12T00:00:00", "2027-01-13T10:00:00"),
+                             ("2027-01-13T10:00:01", "2027-01-14T00:00:00")):
+            with self.subTest(since=since, until=until):
+                self.cli("end", "--run", "2")
+                run = max(int(p.name) for p in (self.home / "stage" / "runs").iterdir()) + 1
+                self.begin(run)
+                self.save(CALENDAR, calendar_answer(), {"startTime": since, "endTime": until}, run=run)
+                self.assertEqual(self.verdict("calendar"), "unknown")
+
+    def test_flush_shows_a_notice_it_could_not_check(self):
+        self.hold_meeting()
+        self.read_days("2027-01-12T00:00:00", "2027-01-13T00:00:00")
+        result = digest.flush(clock.now(), {"calendar": self.open("calendar")}, {})
+        self.assertEqual((len(result["shown"]), len(result["unchecked"]), result["dropped"]), (1, 1, []))
+
+    def test_a_meeting_gone_from_a_day_that_was_read_is_resolved(self):
+        self.hold_meeting()
+        self.read_days("2027-01-13T10:00:00", "2027-01-14T00:00:00")
+        self.assertEqual(self.verdict("calendar"), "resolved")
+
+    def test_a_meeting_gone_between_two_reads_of_one_run_is_resolved(self):
+        self.hold_meeting()
+        day = "2027-01-13T00:00:00", "2027-01-14T00:00:00"
+        self.read_days(*day, event())
+        self.assertEqual(self.verdict("calendar"), "show")
+        self.read_days(*day)
+        self.assertEqual(self.verdict("calendar"), "resolved")
+
+    def test_the_newest_known_time_of_a_meeting_decides(self):
+        self.hold_meeting()
+        self.save(CALENDAR, calendar_answer(event(day="2027-01-15")), run=2)
+        self.cli("end", "--run", "2")
+        self.begin(3)
+        self.save(CALENDAR, calendar_answer(), {"startTime": "2027-01-13T00:00:00",
+                                                "endTime": "2027-01-14T00:00:00"}, run=3)
+        self.assertEqual(self.verdict("calendar"), "unknown")
+
+    def test_a_meeting_no_run_knows_is_not_resolved(self):
+        self.begin(2)
+        self.read_days("2027-01-12T00:00:00", "2027-01-19T00:00:00")
+        notices.enqueue("L1", "x", "0" * 16, "on_open", "Kite", {"kind": "event_upcoming", "ref": "calendar:none"})
+        self.assertEqual(self.verdict("calendar"), "unknown")
+
+    def test_an_issue_outside_the_owners_list_is_not_resolved(self):
+        (self.home / "config.json").parent.mkdir(exist_ok=True)
+        (self.home / "config.json").write_text(json.dumps({"self_ids": ["u-self"]}))
+        none = {"issues": [], "page": {"offset": 0, "count": 0}}
+        mine = {"view": {"type": "User", "userId": "u-self", "facet": "assigned"}}
+        for assignee, expected in (("u-other", "unknown"), ("u-self", "resolved")):
+            with self.subTest(assignee=assignee):
+                found = {"issues": [issue(1, assignee={"id": assignee, "name": "x"})],
+                         "page": {"offset": 0, "count": 1}}
+                run = 1 + max([int(p.name) for p in (self.home / "stage" / "runs").glob("*")], default=0)
+                self.begin(run)
+                self.save(ISSUES, found, {"view": {"type": "All"}}, run=run)
+                entry = {"recheck": {"kind": "record_unchanged", "ref": self.records("linear")[0]["id"]}, "at": NOW}
+                self.cli("end", "--run", str(run))
+                self.begin(run + 1)
+                self.save(ISSUES, none, mine, run=run + 1)
+                self.assertEqual(digest.recheck(entry, clock.now(), {"linear": self.open("linear")}, {}), expected)
+                self.cli("end", "--run", str(run + 1))
+
+
 class AnswerFormTest(IngestCase):
     """The hook sees a string, text parts, or a note that names a saved file."""
 
@@ -637,6 +727,12 @@ class NormalizeTest(IngestCase):
         self.assertEqual((row["data"]["start"], row["data"]["end"]),
                          ("2027-01-13T00:00:00+09:00", "2027-01-14T00:00:00+09:00"))
         self.assertIs(row["data"]["self_only"], True)
+
+    def test_a_meeting_with_left_out_guests_is_not_the_owners_alone(self):
+        me = {"email": SELF, "responseStatus": "accepted", "self": True}
+        row = self.one("calendar", CALENDAR, calendar_answer(event(
+            attendees=[me], attendeesOmitted=True, organizer={"email": SELF, "self": True})))
+        self.assertIs(row["data"]["self_only"], False)
 
     def test_meetings_of_one_series_share_a_series_even_after_a_split(self):
         self.save(CALENDAR, calendar_answer(
