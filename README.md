@@ -39,7 +39,9 @@ Nothing machine-specific is committed to this repository.
 
 ## Development
 
-Python 3.12, standard library only.
+Python 3.9 or later, standard library only. CI runs the tests on Python 3.9 and
+3.12. To run them on 3.9 without installing it, put `uvx --python 3.9 python` in
+place of `python3`.
 
 ```
 python3 -m unittest discover -s tests -t .

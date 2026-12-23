@@ -2,9 +2,14 @@
 
 ## Runtime and language
 
-- Python 3.12, standard library only. No third-party package at runtime or in
-  tests. Tests run with `python3 -m unittest discover -s tests -t .` from the
-  repository root (bootstrap adds this to CI).
+- Python 3.9 or later, standard library only. No third-party package at runtime
+  or in tests. Tests run with `python3 -m unittest discover -s tests -t .` from
+  the repository root.
+- CI runs every test suite on Python 3.9, because the loop host has 3.9.6, and
+  on 3.12. A file that writes a type as `X | None` starts with
+  `from __future__ import annotations`. Use `deskstack.clock` to read a
+  timestamp: before Python 3.11, `datetime.fromisoformat` rejects a trailing `Z`
+  and a fraction that does not have 3 or 6 digits.
 - Package `deskstack` lives in `lib/deskstack/`. Every entry point puts `lib/`
   on `sys.path` itself; nothing is installed.
 - Code, comments, commit messages and specification documents are English.
