@@ -6,6 +6,8 @@ X-Amz-Security-Token and Authorization. Every header passed in is signed. The st
 guide "Create a signed AWS API request" [W19]; test_sigv4.py checks them against AWS's published example.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib

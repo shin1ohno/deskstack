@@ -79,7 +79,7 @@ Ledger work mode (step M8, opt-in, **not live-verified on a remote host**: the
 remote canary on mini with no ssh call is still open). A remote host that has
 its own personal ledger client config and a base credential the worker role
 trusts can send worker facts to the work function through `scripts/cosl`,
-deployed with the skill (mode 0644, so always run it through Python 3.10 or
+deployed with the skill (mode 0644, so always run it through Python 3.9 or
 later): `python3 <skill>/scripts/cosl creds --task-id T --attempt N` assumes
 `w.<task16>.<n>` from the host's own base credential and prints the 0600 file
 to export as `COS_LEDGER_CREDS` with `COS_LEDGER_MODE=work`. Then `python3

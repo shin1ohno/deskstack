@@ -16,6 +16,8 @@ sqlite3 is imported only when a SqliteItemStore is opened: the Lambda functions 
 and must not depend on the runtime shipping the sqlite3 module.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 import hashlib
 import json
