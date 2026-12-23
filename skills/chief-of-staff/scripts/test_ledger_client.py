@@ -236,7 +236,8 @@ class TransportTests(unittest.TestCase):
             remote(Service()).claim_lease("hc:default#t1", "lab-dev", request_id="claim-0001")
 
     def test_the_operations_of_an_authoritative_service(self):
-        """Plan section 4.1: the requests of record, task_list, live and save, and their functions."""
+        """Plan section 4.1: the requests of record, task_list, live and save, and their functions; and those of the
+        skills records."""
         task = "0123456789abcdef"
         command = {"task_id": task, "request_id": "save-0001", "actor": "hc:default#t1", "lease_epoch": 2,
                    "expected_seq": 7, "payload": {"source": "update"}}
@@ -247,6 +248,11 @@ class TransportTests(unittest.TestCase):
             ("read", {"op": "live", "owner": "hc:default#t1"}, lambda ledger: ledger.live("hc:default#t1")),
             ("control", {"op": "submit", "command": {"type": "save", **command}},
              lambda ledger: ledger.save(**command)),
+            ("control", {"op": "skills_record", "controller": "hc:default#t1", "record": {"attempt": 1}},
+             lambda ledger: ledger.skills_record("hc:default#t1", {"attempt": 1})),
+            ("read", {"op": "skills_records", "month": "2026-12"}, lambda ledger: ledger.skills_records("2026-12")),
+            ("read", {"op": "skills_records", "month": "2026-12", "after": task + "#0001", "limit": 2},
+             lambda ledger: ledger.skills_records("2026-12", task + "#0001", 2)),
         ]
         for function, body, call in cases:
             with self.subTest(body["op"]):
