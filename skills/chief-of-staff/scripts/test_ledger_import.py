@@ -153,6 +153,39 @@ class ImportExportTests(unittest.TestCase):
         self.assertEqual({c["check"]: c["failures"] for c in report["checks"] if not c["pass"]}, {})
         self.assertEqual({c["check"]: c for c in report["checks"]}["C6 lineage"]["spent_compared"], 1)
 
+    def parity(self, endpoint):
+        """Run the checks with this --parity-endpoint: (exit code, calls that reached the table client)."""
+        calls = []
+
+        class Table:
+            def __init__(self, table, *, endpoint):
+                calls.append(("open", endpoint))
+
+            def delete_table(self):
+                calls.append(("delete_table", None))
+                raise SystemExit(0)  # the first table call; the rest of the check needs a server
+
+        with mock.patch("item_store.DynamoItemStore", Table), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as ended:
+            conservation.main(["--frozen", str(self.frozen), "--store", "sqlite:" + str(self.db), "--blobs",
+                               str(self.blobs), "--work", str(self.work / "parity"), "--parity-endpoint", endpoint])
+        return ended.exception.code, calls
+
+    def test_a_parity_endpoint_on_another_host_is_refused_before_any_table_call(self):
+        """The parity check deletes and re-creates its table, so it may only reach a server on this machine."""
+        near, far = "127.0.0.1", "sample.example"
+        hosts = ("dynamodb." + far, "192.0.2." "1:8000", near + "." + far, "localhost." + far, near + "@" + far,
+                 near + ":8000@" + far, far + "@" + near, "0.0.0.0:8000", "[2001:db8::1]:8000", "", "[::1")
+        for endpoint in (*("http://" + host for host in hosts), "https://" + far, "ftp://" + near, near + ":8000"):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(self.parity(endpoint), (2, []))
+                self.assertFalse((self.work / "parity").exists())
+
+    def test_a_parity_endpoint_on_this_machine_reaches_the_table(self):
+        for endpoint in ("http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000"):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(self.parity(endpoint), (0, [("open", endpoint), ("delete_table", None)]))
+
     def test_each_negative_control_fails_its_check(self):
         outcomes = conservation.negative_controls(self.frozen, str(self.db), self.blobs, self.work / "neg")
         self.assertEqual(len(outcomes), 10)

@@ -198,6 +198,16 @@ class SkillLayoutTest(unittest.TestCase):
                              ('supervision-handoff.md', '--include-retirement-due')):
             self.assertIn(phrase, (SKILL / 'references' / name).read_text(encoding='utf-8'))
 
+    def test_prune_limits_are_stated_where_the_controller_runs_it(self):
+        """prune.py saves an unsaved checkout's diff and commits, never the contents of its untracked files."""
+        for name in ('SKILL.md', 'references/procedures.md'):
+            text = ' '.join((SKILL / name).read_text(encoding='utf-8').split())
+            with self.subTest(document=name):
+                self.assertRegex(text, r'prune\.py[^|]{0,500}untracked file contents')
+                self.assertRegex(text, r'prune\.py[^|]{0,500}(7|[Ss]even) days')
+                self.assertNotRegex(text, r'keeps [^.]*unsaved work')
+                self.assertNotRegex(text, r'removes only rebuildable')
+
     def test_moved_invariants_occur_exactly_once(self):
         docs = {'SKILL.md': ' '.join((SKILL / 'SKILL.md').read_text(encoding='utf-8').split())}
         for path in sorted((SKILL / 'references').glob('*.md')):

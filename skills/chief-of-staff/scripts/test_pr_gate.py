@@ -459,6 +459,23 @@ class GateCase(unittest.TestCase):
         self.assertEqual(self.events()[-1]["reason"], "external")
 
 
+    def scenario_no_required_check(self, gate):
+        """No rule and no --also-require names a check: the gate could never merge, so nothing is created."""
+        for rules in ([], [{"type": "deletion"}],
+                      [{"type": "required_status_checks", "parameters": {"required_status_checks": []}}]):
+            for extra in ((), ("--also-require", ""), ("--merge-mode", "owner")):
+                env = FakeEnv()
+                env.rules = rules
+                refusal = None
+                try:
+                    gate.open_pr(env, self.open_args(*extra))
+                except gate.Refused as error:
+                    refusal = str(error)
+                self.assertEqual(env.calls_of("gh", "pr", "create"), [], "a pull request was created")
+                self.assertIn("--also-require", refusal)
+                self.assertNotIn("pr", tasks.read_task(self.root, self.task))
+
+
 class OpenTest(GateCase):
     def assert_refused(self, env, args, message):
         with self.assertRaisesRegex(pr_gate.Refused, message):
@@ -497,6 +514,21 @@ class OpenTest(GateCase):
         env.add_pr(5, branch="fix/other", files=["cookbooks/x.rb"], state="CLOSED")
         pr_gate.ledger(["pr", other, "--owner", OWNER, "--url", "https://github.com/%s/pull/5" % REPO])
         self.assertEqual(pr_gate.open_pr(env, self.open_args())["number"], 7)
+
+    def test_open_refuses_when_no_check_is_required(self):
+        self.scenario_no_required_check(pr_gate)
+
+    def test_open_refuses_when_the_required_checks_cannot_be_read(self):
+        env = FakeEnv()
+        env.rules = None
+        self.assert_refused(env, self.open_args("--also-require", "role-equivalence"),
+                            "cannot read the required checks of main")
+
+    def test_open_accepts_a_check_that_only_the_task_requires(self):
+        env = FakeEnv()
+        env.rules = []
+        self.assertEqual(pr_gate.open_pr(env, self.open_args("--also-require", "role-equivalence"))["number"], 7)
+        self.assertEqual(self.entry(7)["also_require"], ["role-equivalence"])
 
     def test_open_refuses_other_preflight_failures(self):
         self.assert_refused(FakeEnv(), self.open_args("--base", "dev"), "is not the default branch main")
@@ -985,6 +1017,8 @@ MUTATIONS = (
      'if False:\n        return ("wait", "owner merges")', "scenario_owner_mode_with_authorization"),
     ("a pull request closed outside the gate stays armed", 'elif pr["state"] == "CLOSED":\n                done = ',
      'elif False:\n                done = ', "scenario_external_close"),
+    ("open creates a pull request that no check can merge", "    if not any(check.strip() for check in names):",
+     "    if False:", "scenario_no_required_check"),
 )
 
 
