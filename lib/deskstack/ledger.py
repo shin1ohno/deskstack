@@ -351,7 +351,9 @@ def _write_to_holder(item_id: str | None, write):
             unified = _unified_holder(item_id)
     root = unified.store.root
     if item_id is not None:
-        _bind_written(root, item_id)  # before the write, so that no written item is without a binding
+        # Before the write, so that a stop in between leaves no change without a binding. While ledger.jsonl
+        # holds items and the root none of them, there is no binding at all (contracts/board.md, "Lost root").
+        _bind_written(root, item_id)
         return write(unified)
     after = write(unified)
     _bind_written(root, after["item_id"])  # after the write: the unified ledger must hold the item that is named

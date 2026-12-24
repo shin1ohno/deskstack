@@ -91,8 +91,15 @@ deskstack cannot detect these cases:
   they were at the import.
 - `ledger.jsonl` holds items, and the root holds none of them. That is the
   normal state when nothing was imported, and also the state of a wrong root.
-  Commands read `ledger.jsonl`, open new items at the root and do not write
-  `ledger-root.json`.
+  Commands open new items at the root and do not write `ledger-root.json`. If
+  the root is then unset, or its directory is empty because it is not mounted,
+  the items opened at the root disappear from reads with exit 0. New items go
+  to `ledger.jsonl` or to the empty directory. This lasts until `migrate` runs
+  with the right root, which records it.
+- The root holds items, and `ledger.jsonl` is absent or empty. Reads do not
+  write `ledger-root.json`. Only the next write to the root does. If the root
+  is unset before that write, `deskstack ledger list` prints an empty list with
+  exit 0.
 - The root holds an older copy of the right ledger. The copy holds the named
   item, so later changes are missing without an error.
 
