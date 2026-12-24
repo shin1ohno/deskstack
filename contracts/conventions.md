@@ -35,9 +35,12 @@
 - `DESKSTACK_HOME` (default `~/.local/state/deskstack`, created 0700) holds all
   product state: `ledger.jsonl`, `decisions.jsonl`, `journal.jsonl`,
   `notices.jsonl`, `queue.jsonl`, `drafts/`, `briefs/`, `runs/`, `sessions/`,
-  `stage/`, `env.json`, `config.json`. `sessions/<run>.json` names the session
-  that took a run with `deskstack loops begin`. The command writes it before the
-  run, and the plugin's hooks read it. Tests always set `DESKSTACK_HOME` to a
+  `stage/`, `env.json`, `config.json`, `ledger-root.json`,
+  `ledger.jsonl.migrated`. `sessions/<run>.json` names the session that took a
+  run with `deskstack loops begin`. The command writes it before the run, and
+  the plugin's hooks read it. `ledger-root.json` and `ledger.jsonl.migrated`
+  come with the switch to the unified ledger (`board.md`, "Lost root" and
+  "Switch to the unified ledger"). Tests always set `DESKSTACK_HOME` to a
   temporary directory.
 - Append-only files are only ever appended to through `deskstack.store`
   (validate against the schema, then one `write` of one line with `O_APPEND`).
