@@ -79,6 +79,7 @@
       "lib/deskstack/metrics.py",
       "lib/deskstack/commands/route.py",
       "lib/deskstack/commands/decide.py",
+      "lib/deskstack/commands/draft.py",
       "lib/deskstack/commands/board.py",
       "lib/deskstack/commands/env.py",
       "lib/deskstack/commands/setup.py",

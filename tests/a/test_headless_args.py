@@ -18,6 +18,9 @@ WRITES = (
     "mcp__claude_ai_Linear__CreateIssue", "mcp__claude_ai_Linear__UpdateIssue",
     "mcp__claude_ai_Linear__PostComment", "mcp__claude_ai_Linear__MergePullRequest",
     "mcp__claude_ai_Linear__PrepareFileUpload", "mcp__claude_ai_Linear__RunAutomation",
+    "mcp__claude_ai_Linear__PromptCodingSession", "mcp__claude_ai_Linear__UpdateAttachment",
+    "mcp__claude_ai_Google_Drive__share_file", "mcp__claude_ai_Google_Docs__update_doc",
+    "mcp__claude_ai_Google_Sheets__update_values", "mcp__claude_ai_Google_Slides__update_presentation",
 )
 READS = (
     "mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread",
@@ -79,7 +82,8 @@ class HeadlessArgsTest(unittest.TestCase):
         self.assertEqual(settings_gen.bash_rules(DESKSTACK, ["l4 tick --closed"]),
                          {f"Bash({DESKSTACK} l4 tick --closed)"})
         for command in ("*", "l1 *", "l1 tick *", "l1 tick --closed > x", "", "eval run", "setup approve", "realrun plan",
-                        "fake-mcp", "decide record", "l1 answer", "l1 brief"):
+                        "fake-mcp", "decide record", "decide choose", "draft approve", "draft discard", "l1 answer",
+                        "l1 brief"):
             with self.subTest(command), self.assertRaises(ValueError):
                 settings_gen.bash_rules(DESKSTACK, [command])
 

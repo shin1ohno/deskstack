@@ -6,7 +6,7 @@ decline     record that the owner wants no automatic runs; takes back an approva
 register    register the timer on this PC, or renew it; refused before approval (GT16)
 unregister  take the timer off this PC
 tick        what the timer calls: bring the approved loops up to date, then `deskstack loops run`
-settings    print Claude settings for the fake server's tool classes (GT22)
+settings    print Claude settings for the tool classes and the write tools of the real connectors (GT22)
 
 With DESKSTACK_RUN set, every action but `settings` exits 3 and writes nothing when that run is not a
 current one (gate GT27, deskstack.loops.lease).
@@ -88,7 +88,7 @@ def main(argv: list[str]) -> int:
             if args.tool_classes:
                 with open(args.tool_classes, encoding="utf-8") as handle:
                     classes = json.load(handle)
-            result = settings_gen.generate(classes, args.server)
+            result = settings_gen.owner_settings(classes, args.server)
         else:
             with lease.writing(None):
                 result = _write(args)
