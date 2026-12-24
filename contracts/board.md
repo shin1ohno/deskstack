@@ -57,18 +57,44 @@ goes to the unified ledger. If the command stops halfway, run it again. It
 also finishes a switch that was made by hand with
 `ledger_import.py --from secretary:`. `--root` may then be left out.
 
-If an item changed on both sides after an earlier import, the command moves
-nothing and names the item. To let the unified record stand, add
-`--keep-unified <item id>`. The item's rows stay in the renamed file.
+The command moves nothing and names the item in two cases:
+
+- The item changed on both sides after an earlier import.
+- The two sides hold different items under one item ID, that is, their open
+  events differ.
+
+To let the unified record stand, add `--keep-unified <item id>`. The item's
+rows stay in the renamed file.
 
 #### Lost root
 
 `DESKSTACK_HOME/ledger-root.json` (`{"v": 1, "root", "item_id"}`) names one
-item that the unified ledger holds. deskstack writes the file on `migrate`, or
-with its first write to the unified ledger. While the file exists, every item
-command fails when `config.json` names no `ledger.root`, or when the ledger at
-that root does not hold the item, for example because the root is not mounted.
-To start a new ledger on purpose, move the file away.
+item that the unified ledger holds. deskstack writes the file at the first of
+these events:
+
+- `migrate` moves the items.
+- An item command finds an item of `ledger.jsonl` in the unified ledger, with
+  the same open event. This covers a switch made without `migrate`.
+- deskstack writes an item to the unified ledger while `ledger.jsonl` holds no
+  items.
+
+While the file exists, every item command fails when `config.json` names no
+`ledger.root`, or when the ledger at that root does not hold the item, for
+example because the root is not mounted. To recover, mount the root, or set
+`ledger.root` to the ledger that the error names. To start a new ledger on
+purpose, move the file away.
+
+deskstack cannot detect these cases:
+
+- The root was lost before any item command ran after a switch made without
+  `migrate`. No file names the root yet, so the items of `ledger.jsonl` read as
+  they were at the import.
+- `ledger.jsonl` holds items, and the root holds none of them. That is the
+  normal state when nothing was imported, and also the state of a wrong root.
+  Commands read `ledger.jsonl`, open new items at the root and do not write
+  `ledger-root.json`.
+- The root holds an older copy of the right ledger. The copy holds the named
+  item, so later changes are missing without an error.
 
 The only copy of an item record that leaves the host is the kernel's item
 mirror, and `outbound.md` ("The owner's own ledger") sets its limits.

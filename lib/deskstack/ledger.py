@@ -33,9 +33,10 @@ Where the items live (contracts/board.md, "Item records"):
   When both hold an item the unified record wins, and a change that only `ledger.jsonl` holds is an
   error, never hidden. The root must exist; it is never created here.
 
-`migrate` moves the items from the first place to the second. `DESKSTACK_HOME/ledger-root.json` then
-names one item that the unified ledger holds, so that a config.json without the root, or with another
-directory as root, is an error too.
+`migrate` moves the items from the first place to the second. `DESKSTACK_HOME/ledger-root.json` names
+one item that the unified ledger holds, so that a config.json without the root, or with another
+directory as root, is an error too. `migrate` writes that file, and so does the first command that finds
+an item of ledger.jsonl in the unified ledger.
 """
 
 from __future__ import annotations
@@ -189,7 +190,7 @@ def _root_path(root, name: str) -> Path:
     if not isinstance(root, str) or not Path(root).is_absolute():
         raise LedgerError(f"{name} must be an absolute path")
     if not Path(root).is_dir():
-        raise LedgerError(f"{name} {root} is not a directory")
+        raise LedgerError(f"{name} {root} is not a directory; mount it, or name the directory of the unified ledger")
     return Path(root).resolve()
 
 
@@ -214,8 +215,32 @@ def _binding() -> dict | None:
 
 def _bind(root: Path, item_id: str) -> None:
     """Record that the unified ledger at root holds item_id. Item events are never deleted, so one item is enough."""
-    if _binding() is None:
-        _save_json(store.home() / BINDING, {"v": 1, "root": str(root), "item_id": item_id})
+    if _binding() is not None:
+        return
+    target = store.home() / BINDING
+    try:
+        _save_json(target, {"v": 1, "root": str(root), "item_id": item_id})
+    except OSError as exc:
+        raise LedgerError(f"cannot write {target}, which guards against a lost ledger.root: {exc}") from None
+
+
+def _bind_shared(root: Path, rows: dict[str, list[dict]], unified: dict[str, list[dict]]) -> None:
+    """Bind to root when it holds an item of ledger.jsonl: the import may have been made without `migrate`.
+
+    The same open event on both sides shows it. The same id alone does not: another ledger can have drawn it.
+    """
+    shared = next((item_id for item_id, mine in rows.items() if unified.get(item_id, [None])[0] == mine[0]), None)
+    if shared is not None:
+        _bind(root, shared)
+
+
+def _bind_written(root: Path, item_id: str) -> None:
+    """Bind to root for a write to item_id there, unless ledger.jsonl holds items: then only _bind_shared may.
+
+    A root that holds none of the items of ledger.jsonl may be the wrong one.
+    """
+    if not store.read_all("ledger"):
+        _bind(root, item_id)
 
 
 def _save_json(target: Path, value: dict) -> None:
@@ -280,7 +305,9 @@ def _unified_events(root: Path) -> list[dict]:
         events = _unified_ledger(root).events()
     if held is not None and all(event["item_id"] != held["item_id"] for event in events):
         raise LedgerError(f"unified ledger {root} does not hold item {held['item_id']}, which this state directory's "
-                          f"ledger at {held['root']} holds: the root is wrong or not mounted")
+                          f"ledger at {held['root']} holds: the root is wrong or not mounted. Mount it, or set "
+                          f"ledger.root in config.json to the ledger that holds the item. To start a new ledger "
+                          f"instead, move {store.home() / BINDING} away")
     return events
 
 
@@ -324,10 +351,10 @@ def _write_to_holder(item_id: str | None, write):
             unified = _unified_holder(item_id)
     root = unified.store.root
     if item_id is not None:
-        _bind(root, item_id)  # before the write: after it, ledger.jsonl may be out of date
+        _bind_written(root, item_id)  # before the write, so that no written item is without a binding
         return write(unified)
     after = write(unified)
-    _bind(root, after["item_id"])  # after the write: the unified ledger must hold the item that is named
+    _bind_written(root, after["item_id"])  # after the write: the unified ledger must hold the item that is named
     return after
 
 
@@ -359,8 +386,9 @@ def migrate(root: str | None = None, keep_unified: list[str] | None = None) -> d
     and then goes to the unified ledger. Only what the unified ledger lacks is appended, and ledger.jsonl is
     renamed (ARCHIVE) last, so a run that stopped anywhere is finished by the next one.
 
-    An item that changed on both sides after an earlier import stops the move before any write. For the
-    items in `keep_unified` the unified record stands; their rows remain in the archive.
+    An item that changed on both sides after an earlier import stops the move before any item is written, and
+    so do two different items under one id. For the items in `keep_unified` the unified record stands; their
+    rows remain in the archive.
     """
     import ledger_import
 
@@ -379,19 +407,22 @@ def migrate(root: str | None = None, keep_unified: list[str] | None = None) -> d
             raise LedgerError(f"ledger.jsonl: {exc}") from None
         log = _unified_ledger(target).store
         with _unified_errors(target), log.lock():
-            unified = _by_item(_unified_events(target))
+            mine_by_item, unified = _by_item(rows), _by_item(_unified_events(target))
+            if named is not None:  # also when the move is refused below
+                _bind_shared(target, mine_by_item, unified)
             kept, conflicts = [], []
-            for item_id, mine in _by_item(rows).items():
+            for item_id, mine in mine_by_item.items():
                 held = unified.get(item_id, [])
                 if held[:len(mine)] == mine:
                     continue
-                if held and (item_id in (keep_unified or []) or not _is_ahead(mine, held)):
+                if held and item_id in (keep_unified or []):
                     kept.append(item_id)
                 elif mine[:len(held)] != held:
                     conflicts.append(item_id)
             if conflicts:
-                raise LedgerError(f"changed both in ledger.jsonl and in the unified ledger: {', '.join(conflicts)}; "
-                                  "nothing was moved. To let the unified record stand, repeat with "
+                raise LedgerError("changed both in ledger.jsonl and in the unified ledger, or two different items "
+                                  f"under one id: {', '.join(conflicts)}; nothing was moved. "
+                                  "To let the unified record stand, repeat with "
                                   + " ".join(f"--keep-unified {item_id}" for item_id in conflicts))
             missing = [row for row in rows
                        if row["item_id"] not in kept and row["seq"] > len(unified.get(row["item_id"], []))]
@@ -434,10 +465,16 @@ def _fresh_id() -> str:
     Ids carry only 16 random bits per day, so a busy day can draw one twice;
     a reused id would merge two items in the fold.
     """
-    taken = {event["item_id"] for event in store.read_all("ledger")}
+    rows = store.read_all("ledger")
+    taken = {row["item_id"] for row in rows}
     root = unified_root()
     if root is not None:
-        taken.update(event["item_id"] for event in _unified_events(root))
+        unified = _by_item(_unified_events(root))
+        try:
+            _bind_shared(root, _by_item(row_events(rows)), unified)
+        except model.LedgerError as exc:  # a row whose fields the kernel refuses
+            raise LedgerError(f"ledger.jsonl: {exc}") from None
+        taken.update(unified)
     for _ in range(64):
         candidate = ids.new("it")
         if candidate not in taken:
@@ -554,8 +591,9 @@ def fold(events: list[dict] | None = None) -> dict[str, dict]:
     if root is None:
         return items
     unified_log = _unified_events(root)
-    unified = _by_item(unified_log)
-    ahead = [item_id for item_id, mine in _by_item(row_log).items()
+    mine_by_item, unified = _by_item(row_log), _by_item(unified_log)
+    _bind_shared(root, mine_by_item, unified)
+    ahead = [item_id for item_id, mine in mine_by_item.items()
              if item_id in unified and _is_ahead(mine, unified[item_id])]
     if ahead:
         raise LedgerError(f"ledger.jsonl holds changes that the unified ledger lacks: {', '.join(ahead)}; "
