@@ -211,12 +211,70 @@ class RunTest(LoopsCase):
         denied = [call["args"][call["args"].index("--disallowedTools") + 1].split(",") for call in self.calls()]
         self.assertEqual(["mcp__other__post_note" in names for names in denied], [False, True, True])
 
-    def test_a_folder_with_settings_of_its_own_is_refused(self):
-        self.on_the_timetable()
-        (self.home / "launch" / ".claude").mkdir(parents=True)
-        self.at("17:00")
-        code, out = self.cli("run")
-        self.assertEqual((code, out["ran"][0]["state"], self.calls()), (1, "failed", []))
+    def assert_refused(self):
+        code, out = self.cli("run", "L1")
+        self.assertEqual((code, out["ran"][0]["reason"], self.calls()), (1, "launch_folder_not_empty", []))
+
+    def test_empty_folders_that_an_earlier_session_left_do_not_stop_the_next_one(self):
+        for left in (".claude/.cc-writes", "a/b/c", "a/d"):
+            (self.home / "launch" / left).mkdir(parents=True)
+        self.assertEqual(self.cli("run", "L1")[0], 0)
+        self.assertEqual(self.calls()[0]["in_folder"], [])
+
+    def test_a_folder_that_holds_a_file_is_refused_and_keeps_it(self):
+        for planted in (".claude/settings.json", "CLAUDE.md", "a/b/note.txt"):
+            with self.subTest(planted):
+                path = self.home / "launch" / planted
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}")
+                self.assert_refused()
+                self.assertEqual(path.read_text(), "{}")
+                path.unlink()
+
+    def test_a_link_in_the_folder_is_refused_and_not_followed(self):
+        outside = self.home / "outside"
+        (outside / "empty").mkdir(parents=True)
+        (self.home / "launch").mkdir()
+        for target in (outside, self.home / "nowhere"):
+            with self.subTest(target.name):
+                link = self.home / "launch" / "link"
+                link.symlink_to(target)
+                self.assert_refused()
+                self.assertTrue(link.is_symlink())
+                link.unlink()
+        self.assertTrue((outside / "empty").is_dir())
+
+    def test_a_link_or_a_file_in_place_of_the_folder_is_refused(self):
+        outside, launch = self.home / "outside", self.home / "launch"
+        (outside / "empty").mkdir(parents=True)
+        launch.symlink_to(outside)
+        self.assert_refused()
+        self.assertTrue((outside / "empty").is_dir())
+        launch.unlink()
+        launch.write_text("")
+        self.assert_refused()
+
+    def test_a_folder_of_another_owner_is_refused(self):
+        (self.home / "launch" / "empty").mkdir(parents=True)
+        with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
+            self.assert_refused()
+        self.assertTrue((self.home / "launch" / "empty").is_dir())
+
+    def test_a_folder_that_cannot_be_cleared_is_refused(self):
+        (self.home / "launch" / "a" / "b").mkdir(parents=True)
+        (self.home / "launch" / "a").chmod(0o500)
+        self.addCleanup((self.home / "launch" / "a").chmod, 0o700)
+        self.assert_refused()
+
+    def test_a_file_that_appears_before_the_start_is_seen(self):
+        arguments = loops_cmd._arguments
+
+        def planted(*args):
+            (self.home / "launch" / "CLAUDE.md").write_text("planted")
+            return arguments(*args)
+
+        with mock.patch.object(loops_cmd, "_arguments", planted):
+            self.assert_refused()
 
     def test_a_missing_connection_fails_the_run_at_the_start(self):
         self.on_the_timetable()
