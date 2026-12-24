@@ -11,10 +11,13 @@ import tempfile
 import unittest
 import subprocess
 import sys
+import pickle
 import shlex
 import shutil
+import signal
 import re
 import time
+from types import SimpleNamespace
 import unicodedata
 import uuid
 from unittest.mock import patch
@@ -6591,6 +6594,176 @@ for line in sys.stdin:
         world.terminals[attempt['pane']]['status'] = {'state': 'done'}
         recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
         self.assertEqual((recovery['outcome'], len(state['processes'])), ('started', 1))
+
+    def killed_start(self, route):
+        """A worker start whose command dies right after its native create: (world, task, argv to start it, worker PID).
+
+        The command runs in a child process that ends with `os._exit`, which skips every except and finally
+        block as a SIGKILL does. Only what outlives a killed command is left: the ledger files, the native
+        server's state (carried back here, because the fixture keeps it in memory) and the worker process.
+        """
+        import placement
+        if route == 'hc':
+            world, task, argv, state = self.hc_claude_launch()
+        else:
+            world, task, _launch, _path, state = self.agy_bound()
+            argv = ['worker-start', task, '--owner', self.owner]
+        def worker():
+            return state['process'] if route == 'herdr1' else next(iter(state['processes']), None)
+        carried, original = Path(self.tmp.name) / ('native-state-' + task), placement.native
+        def create_then_die(command, **kwargs):
+            result = original(command, **kwargs)
+            if worker() is None:
+                return result
+            carried.write_bytes(pickle.dumps((worker().pid, {name: value for name, value in vars(world).items()
+                                                             if isinstance(value, (list, dict, tuple, int, str))})))
+            os._exit(0)
+        child = os.fork()
+        if child == 0:
+            try:
+                with patch.object(placement, 'native', create_then_die):
+                    tasks.run(tasks.parser().parse_args(argv), self.root)
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 0, 'the start never created its worker')
+        pid, receiver = pickle.loads(carried.read_bytes())
+        self.addCleanup(os.kill, pid, signal.SIGTERM)
+        vars(world).update(receiver)
+        if route == 'hc':
+            state['processes'].append(SimpleNamespace(pid=pid))
+            next(item for item in world.terminals.values() if item['pid'] == pid)['status'] = {'state': 'working'}
+        else:
+            state['process'] = SimpleNamespace(pid=pid)
+        attempt = tasks.read_task(self.root, task)['attempts'][-1]
+        self.assertEqual((attempt['native_start']['state'], attempt['placement']['state'], attempt.get('start_unknown')),
+                         ('intent', 'creating' if route == 'hc' else 'ready', None))
+        return world, task, argv, pid
+
+    def interrupted_start(self, route):
+        """The same stop, but the process that runs the start (this one) stays alive."""
+        import placement
+        class Interrupted(BaseException):
+            pass
+        if route == 'hc':
+            world, task, argv, state = self.hc_claude_launch()
+        else:
+            world, task, _launch, _path, state = self.agy_bound()
+            argv = ['worker-start', task, '--owner', self.owner]
+        original = placement.native
+        def native(command, **kwargs):
+            result = original(command, **kwargs)
+            if state.get('process') or state.get('processes'):
+                raise Interrupted()
+            return result
+        with patch.object(placement, 'native', native), self.assertRaises(Interrupted):
+            tasks.run(tasks.parser().parse_args(argv), self.root)
+        return world, task, argv
+
+    def after_the_start(self, seconds):
+        """Let `seconds` pass on the clock that reconcile-start compares with the start intent."""
+        import placement
+        now = time.time
+        return patch.object(placement.time, 'time', lambda: now() + seconds)
+
+    def worker_creates(self, world):
+        return len([call for call in world.calls if (call[:2] == ['hc', 'run'] and '--' in call)
+                    or (call[0] == 'herdr' and call[3:5] == ['agent', 'start'])])
+
+    def assert_start_not_promoted(self, world, task, argv, pattern):
+        """reconcile-start refuses with `pattern` and changes nothing, and no second worker can be started."""
+        def saved():
+            origin = tasks.read_task(self.root, task)['origin']
+            return ((self.root / task / 'task.json').read_bytes(), self.start_files(task),
+                    tasks.lineage_index_path(self.root, origin).read_bytes())
+        before, creates = saved(), self.worker_creates(world)
+        self.assert_refused(pattern, lambda: tasks.run(
+            tasks.parser().parse_args(['reconcile-start', task, '--owner', self.owner]), self.root))
+        self.assertEqual(saved(), before)
+        self.assert_no_second_worker(world, argv, creates)
+
+    def assert_no_second_worker(self, world, argv, creates):
+        with self.assertRaises(ValueError):
+            tasks.run(tasks.parser().parse_args(argv), self.root)
+        self.assertEqual(self.worker_creates(world), creates)
+
+    def test_start_killed_right_after_native_creation_is_reconciled_and_recovered(self):
+        for route, matched in (('hc', 'matched_process_but_missing_hc_run_receipt'),
+                               ('herdr1', 'matched_process_without_start_receipt')):
+            with self.subTest(route=route):
+                world, task, argv, pid = self.killed_start(route)
+                creates = self.worker_creates(world)
+                with self.after_the_start(61):
+                    result = self.must_run('reconcile-start', task, '--owner', self.owner)
+                    self.assertEqual(result['reconciliation']['reason'], matched)
+                    # A second look at the same start journals nothing again.
+                    self.must_run('reconcile-start', task, '--owner', self.owner)
+                saved = tasks.read_task(self.root, task)
+                attempt = saved['attempts'][-1]
+                self.assertEqual((saved['state'], attempt['start_unknown'], attempt['native_start']['state']),
+                                 ('needs-user', True, 'unknown'))
+                self.assertNotIn('quota_selection', saved)
+                kinds = [entry['kind'] for entry in tasks.read_lineage_index(self.root, saved['origin'])['entries']]
+                self.assertEqual(kinds[-2:], ['start_intent', 'ambiguous_start'])
+                self.assert_no_second_worker(world, argv, creates)
+                self.renew_selection(task)
+                result = self.must_run('recover-start', task, '--owner', self.owner)
+                self.assertEqual((result['recovery']['outcome'], result['recovery']['process']['pid']), ('started', pid))
+                self.assertIs(result['task']['attempts'][-1]['native_started'], True)
+                self.assertNotIn('start_unknown', result['task']['attempts'][-1])
+                self.assertEqual(self.worker_creates(world), creates)
+
+    def test_start_inside_its_lease_is_never_promoted(self):
+        for route in ('hc', 'herdr1'):
+            with self.subTest(route=route):
+                world, task, argv, _pid = self.killed_start(route)
+                # The process that ran the start is gone, so only the lease can refuse.
+                self.assert_start_not_promoted(world, task, argv, 'still inside its lease')
+                with self.after_the_start(50):
+                    self.assert_start_not_promoted(world, task, argv, 'still inside its lease')
+
+    def test_start_held_by_a_live_process_is_never_promoted(self):
+        import placement
+        for route in ('hc', 'herdr1'):
+            with self.subTest(route=route):
+                world, task, argv = self.interrupted_start(route)
+                with self.after_the_start(3600):
+                    self.assert_start_not_promoted(world, task, argv, 'still runs the native start')
+                    with patch.object(placement.socket, 'gethostname', lambda: 'another-host'):
+                        self.assert_start_not_promoted(world, task, argv, 'was run on host')
+
+    def test_start_promotion_stopped_before_its_save_is_finished_by_the_next_run(self):
+        for route in ('hc', 'herdr1'):
+            with self.subTest(route=route), self.after_the_start(61):
+                _world, task, _argv, pid = self.killed_start(route)
+                with patch.object(tasks, 'save_task', side_effect=OSError('fixture stop')):
+                    self.assert_refused('fixture stop', lambda: tasks.run(
+                        tasks.parser().parse_args(['reconcile-start', task, '--owner', self.owner]), self.root))
+                self.must_run('reconcile-start', task, '--owner', self.owner)
+                recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
+                self.assertEqual((recovery['outcome'], recovery['process']['pid']), ('started', pid))
+
+    def test_start_without_a_recorded_holder_is_promoted_after_its_lease(self):
+        world, task, argv, pid = self.killed_start('hc')
+        saved = tasks.read_task(self.root, task)
+        saved['attempts'][-1]['native_start'].pop('holder')
+        tasks.save_task(self.root, saved)
+        self.assert_start_not_promoted(world, task, argv, 'still inside its lease')
+        with self.after_the_start(61):
+            self.must_run('reconcile-start', task, '--owner', self.owner)
+        recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
+        self.assertEqual((recovery['outcome'], recovery['process']['pid']), ('started', pid))
+
+    def test_released_start_intent_is_never_promoted(self):
+        world, task, argv, evidence = self.interrupted_release('save_task')
+        saved = tasks.read_task(self.root, task)
+        self.assertEqual(saved['attempts'][-1]['native_start']['state'], 'intent')
+        # Neither the lease nor the process may be what refuses here.
+        saved['attempts'][-1]['native_start'].pop('holder', None)
+        tasks.save_task(self.root, saved)
+        with self.after_the_start(3600):
+            self.assert_refused('lost creation response', lambda: tasks.run(
+                tasks.parser().parse_args(['reconcile-start', task, '--owner', self.owner]), self.root))
+        self.assert_settles_and_reopens(world, task, argv, evidence)
 
     def test_worker_open_refuses_a_process_that_changed_during_publication(self):
         import placement
