@@ -80,6 +80,7 @@ REVIEWED = {
     ("ledger.py", "ledger_store"): "opens the unified ledger",
     ("ledger.py", "ledger_import"): "moves the items into the unified ledger",
     ("commands/loops.py", "_session"): "claude, with the arguments that settings_gen.check_headless_args passed",
+    ("commands/loops.py", "_last_step"): "bin/deskstack of this repository, with the fixed command of a procedure",
     ("scheduler.py", "_call"): "the timer tools of this PC",
     ("evals/agent.py", "session"): "claude against the fake server, for the agent tier of the evals",
     ("evals/judge.py", "grade"): "the judge command that the operator names in DESKSTACK_JUDGE_CMD",

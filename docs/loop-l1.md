@@ -52,9 +52,40 @@ yet, and a loop that uses it is reported as failed.
 When nothing is due, no model starts. For each due loop, the command starts
 one `claude -p` with the arguments of `settings_gen.headless_args`, in the
 empty folder `DESKSTACK_HOME/launch`. The session makes the reads of
-`l1.reads`, then runs `deskstack l1 tick --closed`. That command marks the run
-as succeeded. The command stops the session after 14 minutes. It also stops
-it at the start when a source that the loop requires is not `connected`.
+`l1.reads`, and the plugin's hook saves the answers. When the session has
+ended without an error, `loops run` itself runs `deskstack l1 tick --closed`.
+That command marks the run as succeeded. The session has 12 minutes and the
+command 2, so both end within the turn of 15. The session is also stopped at
+the start when a source that the loop requires is not `connected`.
+
+The session reads text that anybody can write. It therefore has only
+`ToolSearch` and the reads that its procedure names: no `Bash`, no `deskstack`
+command and no write access to `DESKSTACK_HOME`. A sandbox around Claude Code
+must not be opened for that folder. It holds the approvals (`env.json`), the
+configuration, which can name a program to run (`config.json`), and the queue
+of notices.
+
+A sandbox can leave empty folders in `launch`. The start of a run removes them
+with `rmdir`, which deletes no content. Anything else stays there and stops
+the run.
+
+## What a run reads from the calendar
+
+| Call | When it is not read in full |
+| --- | --- |
+| Today to the end of the last day that the run may prepare, in one call | The run fails and changes nothing. |
+| Each of the 14 days before today, one call per day | The run goes on. The day is a missing day. |
+
+One event that a rule keeps from being read, for example a data loss
+prevention rule, makes the whole call fail. A call per day limits that to the
+day of the event. `harness.calendar_read` finds the missing days from the
+periods that were covered, not from failures, because a call that is stopped
+early leaves no record.
+
+`run.json` lists them in `missing_days`. A meeting of a series is `unknown`,
+and never `unchanged_recurring`, when a missing day may hold its previous
+meeting. The owner hears once of each set of missing days, in a line that
+names only the dates.
 
 | `reason` of a failed run | Meaning |
 | --- | --- |
@@ -62,8 +93,9 @@ it at the start when a source that the loop requires is not `connected`.
 | `not_connected: <store>` | The session has no connection to a required source |
 | `timed_out` | The session was stopped at its deadline |
 | `claude_not_found`, `claude_failed` | `claude` is not installed, or it exited with an error |
-| `no_result` | The session ended, but its last command did not run or failed |
-| `launch_folder_not_empty` | `DESKSTACK_HOME/launch` holds a file. Move the file away. |
+| `no_result` | The session ended, but `l1 tick --closed` failed, for example because the calendar was not read in full. The message is on stderr. |
+| `tick_timed_out` | `l1 tick --closed` was stopped after 2 minutes |
+| `launch_folder_not_empty` | `DESKSTACK_HOME/launch` holds a file or a link, belongs to another user, or could not be cleared. Look at what is there and move it away. |
 | `wrong_permission_mode` | The session did not start in `dontAsk` mode |
 | `no_procedure` | The loop is `implemented` but has no unattended procedure |
 | `unsupported_schedule: after_event` | The schedule has a rule that this version cannot follow |
@@ -99,11 +131,12 @@ for its run. Commands that only read do not check.
 
 ## Steps of one run
 
-1. `classify_events(events, now, for_date)` compares each meeting of the
+1. `classify_events(events, now, for_date, missing_days)` compares each meeting of the
    target day with the latest earlier meeting of the same series. The first
    matching change wins, in this order: `self_only` (the source says that
-   nobody else is invited), `declined`, `new` (no series or no earlier
-   meeting), `materials_added` (an attachment URL the earlier meeting did not
+   nobody else is invited), `declined`, `unknown` (a missing day may hold the
+   previous meeting of the series), `new` (no series or no earlier meeting),
+   `materials_added` (an attachment URL the earlier meeting did not
    have), `agenda_changed` (description differs), `attendees_changed`,
    `time_changed`, and `unchanged_recurring`. Cancelled meetings are left out.
 2. `triage(views, choices)` gives each meeting a class:
@@ -111,8 +144,8 @@ for its run. Commands that only read do not check.
    | Change | Class |
    | --- | --- |
    | `self_only`, `declined`, `unchanged_recurring` | `no_brief` (gate GT24) |
-   | `new` with an attachment, `materials_added`, `agenda_changed` | `prepare` |
-   | `new` without an attachment, `attendees_changed`, `time_changed` | `read_only` |
+   | `new` or `unknown` with an attachment, `materials_added`, `agenda_changed` | `prepare` |
+   | `new` or `unknown` without an attachment, `attendees_changed`, `time_changed` | `read_only` |
 
    The owner can change a class through `choices`. The row then has
    `why: user_choice`. A `no_brief` meeting stays `no_brief`. `skip` comes
@@ -141,8 +174,8 @@ for its run. Commands that only read do not check.
    `structuring_needed` is true exactly when there are three or more points,
    `seen` names every store used, and a brief exists only for a meeting
    triaged `prepare`.
-6. `notify_plan(views, now, config, previous_facts, watch_until, covered_at)`
-   decides the notices of this run. `record_plan(plan, open_session)` gives
+6. `notify_plan(views, now, config, previous_facts, watch_until, covered_at,
+   missing_days)` decides the notices of this run. `record_plan(plan, open_session)` gives
    them and returns those that no other session gave first.
 
 ## When the owner is told
@@ -154,6 +187,8 @@ for its run. Commands that only read do not check.
 | Same day, not told yet, and it appeared or changed after the run that told about the whole day | Once it starts within `immediate_within_minutes` (default 180) | `immediate` |
 | Already told, facts changed | At the next run, naming only what changed | `immediate` |
 | `no_brief`, or already started | Never | none |
+| Already told, same facts, but `unknown` now | Never | none |
+| Past days that were not read, about no single meeting | Once for each set of days | `immediate` |
 
 A run after `batch_at` prepares the next working day, so a Friday evening run
 prepares Monday. A run on a Saturday or Sunday prepares Monday at any hour. No
@@ -214,7 +249,7 @@ All commands print JSON on stdout. State for one day lives under
 
 | Command | What it does |
 | --- | --- |
-| `deskstack l1 tick [--date D] [--closed] [--trigger T]` | Reads the calendar, triages the day, opens the triage question as a `decision_pending` ledger item once per day, writes `packets/<event>.json` (packet plus `skeleton`) for each `prepare` meeting, writes `run.json`, and plans the notices in `plan.json`. With `--closed` it queues the planned notices at once and marks its run as succeeded. Exits 1 and writes nothing when the calendar is not available or a meeting may be missing from what was read. Deletes `packets/` of past days. |
+| `deskstack l1 tick [--date D] [--closed] [--trigger T]` | Reads the calendar, triages the day, opens the triage question as a `decision_pending` ledger item once per day, writes `packets/<event>.json` (packet plus `skeleton`) for each `prepare` meeting, writes `run.json`, and plans the notices in `plan.json`. With `--closed` it queues the planned notices at once and marks its run as succeeded. Exits 1 and writes nothing when the calendar is not available or a meeting may be missing between today and the end of the prepared day. Deletes `packets/` of past days. |
 | `deskstack l1 answer <item_id> <A\|B\|C\|keep>` | Records the owner's answer in the decision log (source `conversation`), closes the ledger item, and writes `answer.json`. When B means "skip the read-only meetings", it writes one `calendar_respond` draft per meeting through `outbound.propose`. Nothing is sent. |
 | `deskstack l1 brief <date> <file>` | Merges one brief from `meeting-prep` into `run.json` after `validate_brief` passes (exit 1 with `errors` otherwise). A later tick keeps the filled brief while the meeting facts stay the same. |
 | `deskstack l1 validate-brief <file>` | Validates a run document. |

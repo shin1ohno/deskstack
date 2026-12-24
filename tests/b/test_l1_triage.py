@@ -29,6 +29,15 @@ def day_of_five():
     ]
 
 
+class UnknownComparisonTest(unittest.TestCase):
+    def test_a_meeting_that_could_not_be_compared_is_never_left_out(self):
+        for attachments, expected in (((), "read_only"), (("plan",), "prepare")):
+            records = [event("a", "2027-01-06T11:00:00+09:00", "2027-01-06T12:00:00+09:00", series="s-a"),
+                       event("b", f"{DAY}T11:00:00+09:00", f"{DAY}T12:00:00+09:00", series="s-a", attachments=attachments)]
+            [row], question = l1.triage(l1.classify_events(records, NOW, DAY, [NOW.date().replace(day=8)]))
+            self.assertEqual((row["class"], row["why"], question is None), (expected, "unknown", False))
+
+
 class TriageTest(unittest.TestCase):
     def setUp(self):
         self.views = l1.classify_events(day_of_five(), NOW, DAY)

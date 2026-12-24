@@ -1,6 +1,7 @@
 """L1 step 1: each meeting of the target day is compared with the previous one of its series."""
 
 import unittest
+from datetime import date
 
 from tests.b.data import AOKI, MORI, OGAWA, event
 from deskstack import clock
@@ -18,8 +19,8 @@ def weekly(local_id, day, *, hour="10:00", end="11:00", **kw):
 
 
 class ClassifyTest(unittest.TestCase):
-    def change_of(self, today, *history):
-        views = l1.classify_events([*history, today], NOW, DAY)
+    def change_of(self, today, *history, missing=()):
+        views = l1.classify_events([*history, today], NOW, DAY, [date.fromisoformat(day) for day in missing])
         self.assertEqual(len(views), 1)
         return views[0]["change"]
 
@@ -68,6 +69,22 @@ class ClassifyTest(unittest.TestCase):
         older = weekly("k0", "2026-12-30", description="古い議題")
         last = weekly("k1", "2027-01-06")
         self.assertEqual(self.change_of(weekly("k2", DAY), older, last), "unchanged_recurring")
+
+    def test_a_missing_day_since_the_earlier_meeting_makes_the_comparison_unknown(self):
+        last = weekly("k1", "2027-01-06")
+        for day, change in (("2027-01-05", "unchanged_recurring"), ("2027-01-06", "unknown"), ("2027-01-11", "unknown")):
+            with self.subTest(day):
+                self.assertEqual(self.change_of(weekly("k2", DAY), last, missing=[day]), change)
+        self.assertEqual(self.change_of(weekly("k2", DAY, attachments=("plan",)), last, missing=["2027-01-08"]), "unknown")
+
+    def test_no_earlier_meeting_and_a_missing_day_is_unknown(self):
+        self.assertEqual(self.change_of(weekly("k2", DAY), missing=["2027-01-05"]), "unknown")
+
+    def test_a_missing_day_does_not_matter_where_nothing_is_compared(self):
+        missing = ["2027-01-08"]
+        self.assertEqual(self.change_of(weekly("k2", DAY, series=None), missing=missing), "new")
+        self.assertEqual(self.change_of(weekly("k2", DAY, self_response="declined"), missing=missing), "declined")
+        self.assertEqual(self.change_of(weekly("k2", DAY, self_only=True), missing=missing), "self_only")
 
     def test_only_meetings_of_the_target_day_in_start_order(self):
         records = [weekly("k1", "2027-01-06"), weekly("k3", "2027-01-14"),

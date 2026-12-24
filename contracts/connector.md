@@ -148,6 +148,13 @@ open is the bound of what this run read. For mail, `since` counts as a bound,
 and the periods of earlier runs count too. `read_at` is the time of the last
 answer that was kept, not of a failure.
 
+`harness.calendar_read()` judges each calendar read alone, for the run that the
+connector serves. It returns the periods that a read covered and whose last
+page it reached without a failure, and names the days that none of them covers.
+A day counts as missing also when no failure was recorded for it, because a
+call that a rule stops may leave none. The batch, `list` and `get` do not use
+this result: for them one incomplete read still makes the store incomplete.
+
 `get` returns `None` only when an answer still on the stage held the record,
 and the newest such answer puts its `at` inside a period that this run read in
 full. For Linear the issue must also have been assigned to the owner. In every

@@ -13,6 +13,8 @@
     "triage_question": {"$ref": "#/$defs/question",
       "description": "The one confirmation asked of the user (principle 7): proposed classes as option A, plus at most one alternative and keep-as-is."},
     "briefs": {"type": "array", "items": {"$ref": "#/$defs/brief"}},
+    "missing_days": {"type": "array", "items": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+      "description": "Past days whose meetings were not read in full, oldest first. A meeting of a series that may have met on one of them has why: unknown."},
     "seen": {"type": "array", "items": {"type": "object", "required": ["store", "read_at"], "additionalProperties": false, "properties": {
       "store": {"enum": ["calendar", "mail", "chat", "linear", "docs", "ledger", "decisions"]},
       "read_at": {"type": "string", "format": "date-time"}}}}
@@ -24,7 +26,7 @@
       "start": {"type": "string", "format": "date-time"},
       "class": {"enum": ["prepare", "read_only", "skip", "no_brief"],
         "description": "prepare: brief; read_only: list reads only; skip: proposes declining or a delegate (draft only); no_brief: self-only, declined, or unchanged recurring meeting, never shown as a brief."},
-      "why": {"enum": ["new", "materials_added", "agenda_changed", "attendees_changed", "time_changed", "unchanged_recurring", "self_only", "declined", "user_choice"]},
+      "why": {"enum": ["new", "unknown", "materials_added", "agenda_changed", "attendees_changed", "time_changed", "unchanged_recurring", "self_only", "declined", "user_choice"]},
       "draft_ids": {"type": "array", "items": {"type": "string", "pattern": "^dr-[0-9]{8}-[0-9a-f]{4}$"}}}},
     "question": {"type": "object", "required": ["text", "options"], "additionalProperties": false, "properties": {
       "text": {"type": "string", "maxLength": 200},

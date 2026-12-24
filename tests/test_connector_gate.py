@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -415,6 +415,40 @@ class CoverageTest(IngestCase):
         self.days(13, 14)
         self.assertEqual(self.records("calendar", self.until(15)), [])
         self.assertEqual(self.records("calendar"), [])
+
+    # The calendar alone: which days a run read, whatever became of its other calls.
+    def missing(self, first=10, last=15):
+        zone = datetime.fromisoformat(NOW).tzinfo
+        days = [date(2027, 1, day) for day in range(first, last)]
+        return [day.day for day in harness.calendar_read().missing_days(days, zone)]
+
+    def test_a_day_that_nobody_read_is_missing(self):
+        self.assertEqual(self.missing(), [10, 11, 12, 13, 14])
+        self.days(12, 14)
+        self.days(10, 11)
+        self.assertEqual(self.missing(), [11, 14])
+
+    def test_a_failed_read_of_one_day_leaves_the_other_days_covered(self):
+        self.days(12, 15)
+        failed = {"startTime": "2027-01-11T00:00:00", "endTime": "2027-01-12T00:00:00"}
+        self.save(CALENDAR, "blocked", failed, hook_event_name="PostToolUseFailure")
+        self.assert_truncated("calendar")  # the store as a whole stays incomplete
+        self.assertEqual(self.missing(), [10, 11])
+        self.assertTrue(harness.calendar_read().covers(*(datetime.fromisoformat(f"2027-01-{day}T00:00:00+09:00")
+                                                         for day in (12, 15))))
+
+    def test_a_day_is_missing_until_the_last_page_of_its_read(self):
+        day = {"startTime": "2027-01-10T00:00:00", "endTime": "2027-01-11T00:00:00"}
+        self.save(CALENDAR, calendar_answer(nextPageToken="p2"), day)
+        self.assertEqual(self.missing(10, 11), [10])
+        self.save(CALENDAR, calendar_answer(), {**day, "pageToken": "p2"})
+        self.assertEqual(self.missing(10, 11), [])
+
+    def test_a_read_of_a_part_of_a_day_or_with_a_filter_covers_no_day(self):
+        self.save(CALENDAR, calendar_answer(), {"startTime": "2027-01-10T08:00:00", "endTime": "2027-01-11T00:00:00"})
+        self.save(CALENDAR, calendar_answer(), {"startTime": "2027-01-11T00:00:00", "endTime": "2027-01-12T00:00:00",
+                                                "fullText": "Kite"})
+        self.assertEqual(self.missing(10, 12), [10, 11])
 
     def test_mail_before_the_read_is_not_absent(self):
         self.save(SEARCH, {}, {"query": "newer_than:2d"})
@@ -1100,7 +1134,7 @@ class HarnessL1Test(IngestCase):
 
     def test_an_ingested_meeting_reaches_the_triage(self):
         self.begin()
-        self.save(CALENDAR, calendar_answer(event()))
+        self.save(CALENDAR, calendar_answer(event()), {"startTime": "2027-01-12T00:00:00", "endTime": "2027-01-14T00:00:00"})
         self.save(SEARCH, search_answer(("t1", 1, [message()])))
         code, out = self.tick()
         self.assertEqual(code, 0, out)

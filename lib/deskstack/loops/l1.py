@@ -20,7 +20,8 @@ a draft through `deskstack.outbound.propose` (in `deskstack.commands.l1`).
 from __future__ import annotations
 
 import hashlib
-from datetime import date, datetime, time, timedelta
+from collections.abc import Collection
+from datetime import date, datetime, time, timedelta, tzinfo
 
 from deskstack import clock, contracts, notices, store
 from deskstack.connectors.base import ConnectorIncomplete, ConnectorUnavailable, Query
@@ -30,7 +31,7 @@ SELF = "p-self"
 LOOP = "L1"
 
 # Changes found by classify_events, in the order they win when several hold.
-CHANGES = ("self_only", "declined", "new", "materials_added", "agenda_changed",
+CHANGES = ("self_only", "declined", "unknown", "new", "materials_added", "agenda_changed",
            "attendees_changed", "time_changed", "unchanged_recurring")
 
 # Meetings that never get a brief (gate GT24, applied in triage_class).
@@ -39,6 +40,7 @@ THIN = ("self_only", "declined", "unchanged_recurring")
 # Triage class for every other change (plan B1 step 2). "skip" is set only by the owner.
 CLASS_OF = {
     "new": "read_only",               # becomes prepare when the invitation carries material
+    "unknown": "read_only",           # the same: nobody can say that it did not change
     "materials_added": "prepare",
     "agenda_changed": "prepare",
     "attendees_changed": "read_only",
@@ -46,7 +48,7 @@ CLASS_OF = {
 }
 
 WHY_JA = {
-    "new": "新しい会議", "materials_added": "資料の追加", "agenda_changed": "議題の変更",
+    "new": "新しい会議", "unknown": "前回と比べられない", "materials_added": "資料の追加", "agenda_changed": "議題の変更",
     "attendees_changed": "参加者の変更", "time_changed": "時刻の変更",
     "unchanged_recurring": "変化のない定例", "self_only": "自分だけの予定",
     "declined": "辞退済み", "user_choice": "利用者の選択",
@@ -56,6 +58,10 @@ FIELD_JA = {"title": "件名", "time": "時刻", "attendees": "参加者", "mate
             "agenda": "議題", "response": "出欠", "status": "状態"}
 
 DEFAULT_CONFIG = {"batch_at": "17:00", "immediate_within_minutes": 180, "lookback_days": 14, "max_reads": 3}
+
+# The one notice that is about no meeting. It names days and nothing else: the event itself could not be read.
+MISSING_KEY = "l1:missing-days"
+MISSING_JA = "L1: 予定を読めなかった日があります: {}。その日より前の回とは比べていません"
 
 READ_LIMIT = 10_000  # records of one query. A connector raises ConnectorIncomplete above it
 
@@ -128,13 +134,16 @@ def _previous_in_series(event: dict, events: list[dict]) -> dict | None:
     return max(earlier, key=_start) if earlier else None
 
 
-def _change(event: dict, events: list[dict]) -> str:
+def _change(event: dict, events: list[dict], missing_days: Collection[date], zone: tzinfo) -> str:
     data = event["data"]
     if data["self_only"]:  # an empty attendee list proves nothing: the source may have left them out
         return "self_only"
     if data["self_response"] == "declined":
         return "declined"
     previous = _previous_in_series(event, events)
+    since = _start(previous).astimezone(zone).date() if previous else date.min
+    if data.get("series_id") and any(day >= since for day in missing_days):
+        return "unknown"  # a later meeting of the series may lie on such a day
     if previous is None:
         return "new"
     if set(_attachments(event)) - set(_attachments(previous)):
@@ -178,30 +187,45 @@ def is_evening_run(now: datetime, target: date, batch_at: str = DEFAULT_CONFIG["
     return target > now.date() and target == target_date(now, batch_at=batch_at)
 
 
+def past_days(first: date) -> list[date]:
+    """The days before `first` that hold the earlier meetings to compare with."""
+    return [first - timedelta(days=back) for back in range(DEFAULT_CONFIG["lookback_days"], 0, -1)]
+
+
 def reads(now: datetime, for_date: str | None = None) -> list[dict]:
     """The connector calls that give a run at `now` what it needs to prepare `for_date`, else today or the next day.
 
-    The calendar is one period that ends at a midnight, because the last meeting of a day may end at
-    any minute of it. The mail search names dates only: any other term would leave mail out, and the
-    connector would then not count the period as read (contracts/connector.md).
+    The first call is the one that a run cannot do without: the calendar from today to the end of the last
+    day. It ends at a midnight, because the last meeting of a day may end at any minute of it. Each past day
+    is a call of its own, so an event that may not be read hides one day and not all of them. The mail search
+    names dates only: any other term would leave mail out, and the connector would then not count the period
+    as read (contracts/connector.md).
     """
     days = [now.date(), schedule.next_working_day(now.date())]
     if for_date:
         days.append(date.fromisoformat(for_date))
     lookback = timedelta(days=DEFAULT_CONFIG["lookback_days"])
-    since, until = (clock.stamp(datetime.combine(day, time(), now.tzinfo))
-                    for day in (min(days) - lookback, max(days) + timedelta(days=1)))
+
+    def calendar(first: date, last: date) -> dict:
+        since, until = (clock.stamp(datetime.combine(day, time(), now.tzinfo))
+                        for day in (first, last + timedelta(days=1)))
+        return {"tool": "mcp__claude_ai_Google_Calendar__list_events", "input": {"startTime": since, "endTime": until}}
+
     return [
-        {"tool": "mcp__claude_ai_Google_Calendar__list_events", "input": {"startTime": since, "endTime": until}},
+        calendar(min(days), max(days)),
         {"tool": "mcp__claude_ai_Gmail__search_threads", "input": {"query": f"after:{now.date() - lookback:%Y/%m/%d}"}},
+        *(calendar(day, day) for day in past_days(min(days))),
     ]
 
 
-def classify_events(events: list[dict], now: datetime, for_date: str | date) -> list[dict]:
+def classify_events(events: list[dict], now: datetime, for_date: str | date,
+                    missing_days: Collection[date] = ()) -> list[dict]:
     """One view per meeting starting on `for_date` (in now's offset), ordered by start.
 
     `events` holds every calendar record the connector returned, including
     earlier meetings of the same series, which serve as the comparison.
+    `missing_days` are the past days that were not read in full. A meeting
+    of a series is `unknown` when one of them may hold its previous meeting.
     A view is {event_id, title, start, series_id, change, facts, event}.
     """
     day = date.fromisoformat(for_date) if isinstance(for_date, str) else for_date
@@ -213,7 +237,7 @@ def classify_events(events: list[dict], now: datetime, for_date: str | date) -> 
             continue
         views.append({
             "event_id": event["id"], "title": event["title"], "start": event["data"]["start"],
-            "series_id": event["data"].get("series_id"), "change": _change(event, events),
+            "series_id": event["data"].get("series_id"), "change": _change(event, events, missing_days, now.tzinfo),
             "facts": event_facts(event), "event": event,
         })
     return sorted(views, key=lambda v: (_start(v["event"]), v["event_id"]))
@@ -228,7 +252,7 @@ def triage_class(view: dict) -> str:
     change = view["change"]
     if change in THIN:
         return "no_brief"
-    if change == "new" and view["facts"]["attachments"]:
+    if change in ("new", "unknown") and view["facts"]["attachments"]:
         return "prepare"
     return CLASS_OF[change]
 
@@ -520,6 +544,11 @@ def _notified_keys() -> set[str]:
     return {line["subject_key"] for line in store.read_all("notices")}
 
 
+def _was_told(key: str, digest: str) -> bool:
+    """Whether the owner ever heard this state. For a meeting only the last state counts, because it can return."""
+    return any((line["subject_key"], line["state_hash"]) == (key, digest) for line in store.read_all("notices"))
+
+
 def _queued() -> dict[str, str]:
     """The state that the queue will tell about each subject: the last one that waits in it."""
     return {q["subject_key"]: q["state_hash"] for q in notices.pending()}
@@ -531,8 +560,8 @@ def _line(view: dict, cls: str, now: datetime, changed_from: dict | None, new: b
     day_word = "明日" if start.date() == now.date() + timedelta(days=1) else start.strftime("%m/%d")
     when = start.strftime("%H:%M") if start.date() == now.date() else f"{day_word} {start:%H:%M}"
     if changed_from is not None:
-        fields = changed_fields(changed_from, view["facts"])
-        what = "、".join(FIELD_JA[f] for f in fields) if changed_from else "内容"
+        fields = changed_fields(changed_from, view["facts"]) if changed_from else []
+        what = "、".join(FIELD_JA[f] for f in fields) or "内容"
         line = f"{when} {view['title']}: {what}が変わりました（{CLASS_JA[cls]}）"
     elif new:
         line = f"{when} {view['title']} が新しく入りました（{CLASS_JA[cls]}）"
@@ -543,7 +572,7 @@ def _line(view: dict, cls: str, now: datetime, changed_from: dict | None, new: b
 
 def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
                 previous_facts: dict | None = None, watch_until: datetime | None = None,
-                covered_at: datetime | None = None) -> list[dict]:
+                covered_at: datetime | None = None, missing_days: Collection[date] = ()) -> list[dict]:
     """Notices this run should give, each at most once per meeting state (GT03).
 
     `views` are classified and triaged (they carry `class`). Rules: a meeting
@@ -556,7 +585,9 @@ def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
     knows it or will hear it from the queue: the last state that waits there
     counts, else the last one told. A meeting that waits there in another
     state is planned at once, also when it returned to the state already told,
-    because `record_plan` must take that notice back. `covered_at` is the time
+    because `record_plan` must take that notice back. A meeting the owner heard
+    of, with the same facts, is not told only because it cannot be compared any
+    more. Each set of `missing_days` is told once. `covered_at` is the time
     of the last run that told about the whole day, None when there was none. In
     the watch period an empty plan becomes one "変化なし" line that is shown
     but not recorded.
@@ -575,7 +606,8 @@ def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
         key = _subject_key(view["event_id"])
         digest = _state_hash(view["facts"], cls)
         known = queued[key] == digest if key in queued else not notices.should_notify(key, digest)
-        if known:
+        if known or view["change"] == "unknown" and (key in told or key in queued) \
+                and previous_facts.get(view["event_id"]) == view["facts"]:
             continue
         if start.date() > now.date():
             if not is_evening_run(now, start.date(), config["batch_at"]):
@@ -592,6 +624,12 @@ def notify_plan(views: list[dict], now: datetime, config: dict | None = None,
                      new=channel == "immediate" and covered_at is not None and key not in queued)
         plan.append({"subject_key": key, "state_hash": digest, "channel": channel, "line": line,
                      "event_id": view["event_id"], "record": True})
+    if missing_days:
+        digest = notices.state_hash([day.isoformat() for day in missing_days])
+        if queued.get(MISSING_KEY) != digest and not _was_told(MISSING_KEY, digest):
+            line = MISSING_JA.format("、".join(f"{day:%m/%d}" for day in missing_days))
+            plan.append({"subject_key": MISSING_KEY, "state_hash": digest, "channel": "immediate", "line": line,
+                         "event_id": None, "record": True})
     if not plan and watch_until is not None and now < watch_until:
         plan.append({"subject_key": "l1:watch", "state_hash": notices.state_hash({"at": clock.stamp(now)}),
                      "channel": "immediate", "line": "L1: 変化なし", "event_id": None, "record": False})
@@ -614,7 +652,8 @@ def record_plan(plan: list[dict], open_session: bool) -> list[dict]:
         key, digest = notice["subject_key"], notice["state_hash"]
         facts = (LOOP, key, digest, notice["channel"], notice["line"])
         if not open_session and notices.should_notify(key, digest):
-            notices.enqueue(*facts, {"kind": "event_upcoming", "ref": notice["event_id"]})
+            notices.enqueue(*facts, {"kind": "event_upcoming", "ref": notice["event_id"]} if notice["event_id"]
+                            else {"kind": "always"})
             given.append(notice)
             continue
         for entry in waiting:

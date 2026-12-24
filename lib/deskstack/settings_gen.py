@@ -11,10 +11,14 @@ every write tool of the real connectors under `permissions.ask`.
 from the `connectors` and `unattended` parts of the same file. Nobody can
 answer a prompt there, so a tool is either listed or denied.
 
+Such a run reads text that anybody can write, so it gets no tool that writes
+or starts a command, not even `deskstack`. The launcher runs what comes after
+the reads itself.
+
 What the arguments cannot do, the launcher must do:
 - Start the run in a dedicated folder that holds nothing else.
   `--setting-sources project` still reads `.claude/settings.json` from the
-  working folder, and dontAsk still lets Bash read files there.
+  working folder.
 - Set MCP_CONNECTION_NONBLOCKING=false. Without it the run can start before
   the connectors are ready and then has no connector tools.
 """
@@ -39,11 +43,6 @@ TOOL = re.compile(r"\w+", re.ASCII)
 MCP_TOOL = re.compile(r"mcp__[A-Za-z0-9_-]+")
 # One permission rule: a tool name, or a tool name with one pair of parentheses that may hold spaces and commas.
 RULE = re.compile(r"[^\s,()]+(\([^()]*\))?")
-
-DESKSTACK_PATH = re.compile(r"(/(?!\.\.?(/|$))[A-Za-z0-9._-]+)+", re.ASCII)
-DESKSTACK_COMMAND = re.compile(r"[a-z0-9-]+( [a-z0-9-]+)*", re.ASCII)
-# Never unattended: these start other sessions, change the setup, or record what the owner decided or approved.
-OWNER_COMMANDS = ("eval", "setup", "realrun", "fake-mcp", "decide", "draft", "l1 answer", "l1 brief")
 
 # Flags that a launcher may add freely. The value says how many arguments the flag takes.
 LAUNCHER_FLAGS = {"-p": 0, "--print": 0, "--verbose": 0, "--model": 1, "--output-format": 1, "--max-budget-usd": 1}
@@ -119,29 +118,8 @@ def _connector_tools(connectors: dict) -> tuple[set[str], set[str]]:
     return reads, writes
 
 
-def bash_rules(deskstack: str, commands: Iterable[str] | None = None) -> set[str]:
-    """Bash rules that each match one exact deskstack command line.
-
-    `deskstack` is the absolute path of the program. `commands` defaults to
-    the committed list. A wildcard is refused, because a caller could then
-    add arguments that name a file or record an approval.
-    """
-    commands = guardrails()["unattended"]["deskstack_commands"] if commands is None else list(commands)
-    errors = []
-    if not DESKSTACK_PATH.fullmatch(deskstack):
-        errors.append(f"{deskstack!r} is not a plain absolute path")
-    for command in commands:
-        if not DESKSTACK_COMMAND.fullmatch(command):
-            errors.append(f"{command!r} is not an exact deskstack command")
-        elif any(f"{command} ".startswith(f"{owner} ") for owner in OWNER_COMMANDS):
-            errors.append(f"deskstack {command} may not run unattended")
-    if errors:
-        raise contracts.SchemaError(errors)
-    return {f"Bash({deskstack} {command})" for command in commands}
-
-
-def headless_args(deskstack: str, observed: Iterable[str] = (), connectors: dict | None = None) -> list[str]:
-    """Permission arguments for `claude -p`. `deskstack` is the absolute path of the program.
+def headless_args(named: Iterable[str], observed: Iterable[str] = (), connectors: dict | None = None) -> list[str]:
+    """Permission arguments for `claude -p`. `named` holds the full names of the reads that the run needs.
 
     `observed` holds tool names that a session reported. dontAsk already
     refuses a call to a tool in neither list. Naming the tool in the deny list
@@ -149,8 +127,11 @@ def headless_args(deskstack: str, observed: Iterable[str] = (), connectors: dict
     """
     connectors = connectors or guardrails()["connectors"]
     reads, writes = _connector_tools(connectors)
-    unlisted = {tool for tool in observed if tool.startswith("mcp__")} - reads
-    malformed = sorted(tool for tool in unlisted if not MCP_TOOL.fullmatch(tool))
+    named = set(named)
+    if not named <= reads:
+        raise contracts.SchemaError([f"{tool!r} is not a listed read" for tool in sorted(named - reads)])
+    unnamed = {tool for tool in observed if tool.startswith("mcp__")} - named
+    malformed = sorted(tool for tool in unnamed if not MCP_TOOL.fullmatch(tool))
     if malformed:
         raise contracts.SchemaError([f"{tool!r} is not a tool name" for tool in malformed])
     # A tool flag takes every argument up to the next flag, so a flag without a value comes last.
@@ -159,11 +140,11 @@ def headless_args(deskstack: str, observed: Iterable[str] = (), connectors: dict
         "--permission-prompts", "none",
         "--setting-sources", "project",
         "--tools", ",".join(guardrails()["unattended"]["tools"]),
-        "--allowedTools", ",".join(sorted(reads | bash_rules(deskstack))),
-        "--disallowedTools", ",".join(sorted(writes | unlisted)),
+        "--allowedTools", ",".join(sorted(named)),
+        "--disallowedTools", ",".join(sorted(writes | unnamed)),
         "--no-session-persistence",
     ]
-    check_headless_args(args, deskstack, connectors)
+    check_headless_args(args, connectors)
     return args
 
 
@@ -201,7 +182,7 @@ def _rules(values: list[str]) -> set[str] | None:
     return {match.group(0) for match in RULE.finditer(text)}
 
 
-def check_headless_args(args: list[str], deskstack: str, connectors: dict | None = None,
+def check_headless_args(args: list[str], connectors: dict | None = None,
                         expected: Mapping[str, str | None] | None = None) -> None:
     """Raise SchemaError unless `args` gives an unattended run no more than `headless_args` does.
 
@@ -210,8 +191,8 @@ def check_headless_args(args: list[str], deskstack: str, connectors: dict | None
 
     Each flag that `headless_args` writes must be there once. The mode, the
     setting sources and the built-in tools must have the same values. The
-    allow list may hold only listed reads and the rules of `bash_rules`. The
-    deny list must name every listed write exactly and may name more tools.
+    allow list may hold only listed reads. The deny list must name every
+    listed write exactly and may name more tools.
 
     A launcher may add the flags in LAUNCHER_FLAGS and one prompt. Any other
     flag, such as --settings, is refused unless `expected` maps it to the
@@ -222,7 +203,6 @@ def check_headless_args(args: list[str], deskstack: str, connectors: dict | None
     folder, managed settings or the content of a file that a flag names.
     """
     reads, writes = _connector_tools(connectors or guardrails()["connectors"])
-    allowed_rules = reads | bash_rules(deskstack)
     expected = dict(expected or {})
     flags, loose, after = _parse_args(args)
     found: dict[str, list[list[str]]] = {}
@@ -249,7 +229,7 @@ def check_headless_args(args: list[str], deskstack: str, connectors: dict | None
         rules[flag] = parsed or set()
     if rules["--tools"] != set(guardrails()["unattended"]["tools"]):
         errors.append("--tools must be exactly " + ",".join(guardrails()["unattended"]["tools"]))
-    errors += [f"{rule} may not be allowed" for rule in sorted(rules["--allowedTools"] - allowed_rules)]
+    errors += [f"{rule} may not be allowed" for rule in sorted(rules["--allowedTools"] - reads)]
     errors += [f"{tool} is not denied" for tool in sorted(writes - rules["--disallowedTools"])]
 
     if len(loose) + len(after) > 1:

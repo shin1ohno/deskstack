@@ -110,6 +110,10 @@ class LoopsCase(unittest.TestCase):
             code = l1_cmd.main(["tick", *argv])
         return code, json.loads(out.getvalue())
 
+    def document(self, day):
+        """The run document that `l1 tick` wrote about a day."""
+        return json.loads((self.home / "briefs" / day / "run.json").read_text())
+
     def on_the_timetable(self):
         """The first check only puts the loop on the timetable."""
         self.assertEqual(self.cli("run"), (0, {"ran": []}))
@@ -132,7 +136,7 @@ class RunTest(LoopsCase):
         self.assertEqual((code, [(r["loop"], r["state"]) for r in out["ran"]]), (0, [("L1", "succeeded")]))
         self.assertEqual([(q["channel"], q["line"]) for q in notices.pending()],
                          [("evening", "明日 10:00 Kite 公開判断: 読むだけ（新しい会議）")])
-        self.assertEqual(json.loads((self.fake / "tick.json").read_text())["triage"][0]["why"], "new")
+        self.assertEqual([row["why"] for row in self.document("2027-01-13")["triage"]], ["new"])
         self.at("17:20")
         self.assertEqual(self.cli("run"), (0, {"ran": []}))
         self.assertEqual(len(self.calls()), 1)
@@ -142,21 +146,52 @@ class RunTest(LoopsCase):
         self.at("17:00")
         self.cli("run")
         self.assertEqual(list((self.home / "stage").glob("runs/*/bodies")), [])
-        self.assertEqual(len(list((self.home / "stage").glob("runs/*/pages/*.json"))), 2)
+        self.assertEqual(len(list((self.home / "stage").glob("runs/*/pages/*.json"))), len(l1.reads(clock.now())))
 
     def test_the_session_gets_the_checked_permissions_an_empty_folder_and_its_number(self):
         self.on_the_timetable()
         self.at("17:00")
         self.cli("run")
         call = self.calls()[0]
-        settings_gen.check_headless_args(call["args"], DESKSTACK, expected={"--plugin-dir": str(REPO_ROOT)})
+        settings_gen.check_headless_args(call["args"], expected={"--plugin-dir": str(REPO_ROOT)})
         self.assertEqual((call["in_folder"], call["nonblocking"]), ([], "false"))
         self.assertTrue(Path(call["cwd"]).is_relative_to(self.home))
         self.assertEqual(int(call["run"]), lease.runs("L1")[0]["run"])
 
+    def test_the_session_can_only_make_the_reads_of_its_prompt(self):
+        self.on_the_timetable()
+        self.at("17:00")
+        self.cli("run")
+        args = self.calls()[0]["args"]
+        self.assertEqual(args[args.index("--tools") + 1], "ToolSearch")
+        self.assertEqual(set(args[args.index("--allowedTools") + 1].split(",")),
+                         {"mcp__claude_ai_Google_Calendar__list_events", "mcp__claude_ai_Gmail__search_threads",
+                          "mcp__claude_ai_Gmail__get_thread"})
+        self.assertNotIn("deskstack", args[-1])
+
+    def test_a_session_that_fails_after_its_reads_tells_nothing(self):
+        self.on_the_timetable()
+        self.behave("crashes_late")
+        self.at("17:00")
+        code, out = self.cli("run")
+        self.assertEqual((code, out["ran"][0]["reason"]), (1, "claude_failed"))
+        self.assertEqual((notices.pending(), (self.home / "briefs").exists()), ([], False))
+
+    def test_a_last_step_that_takes_too_long_is_stopped_and_fails_the_run(self):
+        self.on_the_timetable()
+        self.at("17:00")
+        with mock.patch.object(loops_cmd, "TICK_SECONDS", 0.01):
+            code, out = self.cli("run")
+        self.assertEqual((code, out["ran"][0]["state"], out["ran"][0]["reason"]), (1, "failed", "tick_timed_out"))
+        self.assertEqual(self.cli("run", "L1")[0], 0)
+
+    def test_the_session_and_the_last_step_end_before_the_turn_does(self):
+        self.assertLess(loops_cmd.SESSION_SECONDS + loops_cmd.TICK_SECONDS, loops_cmd.RUN_MINUTES * 60)
+
     def test_the_session_hands_over_large_answers_whole(self):
         # Above its limit the harness saves an answer to a file that no rule ties to this session.
         self.on_the_timetable()
+        self.behave("silent")
         self.at("17:00")
         for own, expected in ((None, "1000000"), ("25000", "1000000"), ("1000000", "1000000"), ("2000000", "2000000"),
                               ("", "1000000"), ("many", "1000000"), ("-1", "1000000")):
@@ -177,12 +212,70 @@ class RunTest(LoopsCase):
         denied = [call["args"][call["args"].index("--disallowedTools") + 1].split(",") for call in self.calls()]
         self.assertEqual(["mcp__other__post_note" in names for names in denied], [False, True, True])
 
-    def test_a_folder_with_settings_of_its_own_is_refused(self):
-        self.on_the_timetable()
-        (self.home / "launch" / ".claude").mkdir(parents=True)
-        self.at("17:00")
-        code, out = self.cli("run")
-        self.assertEqual((code, out["ran"][0]["state"], self.calls()), (1, "failed", []))
+    def assert_refused(self):
+        code, out = self.cli("run", "L1")
+        self.assertEqual((code, out["ran"][0]["reason"], self.calls()), (1, "launch_folder_not_empty", []))
+
+    def test_empty_folders_that_an_earlier_session_left_do_not_stop_the_next_one(self):
+        for left in (".claude/.cc-writes", "a/b/c", "a/d"):
+            (self.home / "launch" / left).mkdir(parents=True)
+        self.assertEqual(self.cli("run", "L1")[0], 0)
+        self.assertEqual(self.calls()[0]["in_folder"], [])
+
+    def test_a_folder_that_holds_a_file_is_refused_and_keeps_it(self):
+        for planted in (".claude/settings.json", "CLAUDE.md", "a/b/note.txt"):
+            with self.subTest(planted):
+                path = self.home / "launch" / planted
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}")
+                self.assert_refused()
+                self.assertEqual(path.read_text(), "{}")
+                path.unlink()
+
+    def test_a_link_in_the_folder_is_refused_and_not_followed(self):
+        outside = self.home / "outside"
+        (outside / "empty").mkdir(parents=True)
+        (self.home / "launch").mkdir()
+        for target in (outside, self.home / "nowhere"):
+            with self.subTest(target.name):
+                link = self.home / "launch" / "link"
+                link.symlink_to(target)
+                self.assert_refused()
+                self.assertTrue(link.is_symlink())
+                link.unlink()
+        self.assertTrue((outside / "empty").is_dir())
+
+    def test_a_link_or_a_file_in_place_of_the_folder_is_refused(self):
+        outside, launch = self.home / "outside", self.home / "launch"
+        (outside / "empty").mkdir(parents=True)
+        launch.symlink_to(outside)
+        self.assert_refused()
+        self.assertTrue((outside / "empty").is_dir())
+        launch.unlink()
+        launch.write_text("")
+        self.assert_refused()
+
+    def test_a_folder_of_another_owner_is_refused(self):
+        (self.home / "launch" / "empty").mkdir(parents=True)
+        with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
+            self.assert_refused()
+        self.assertTrue((self.home / "launch" / "empty").is_dir())
+
+    def test_a_folder_that_cannot_be_cleared_is_refused(self):
+        (self.home / "launch" / "a" / "b").mkdir(parents=True)
+        (self.home / "launch" / "a").chmod(0o500)
+        self.addCleanup((self.home / "launch" / "a").chmod, 0o700)
+        self.assert_refused()
+
+    def test_a_file_that_appears_before_the_start_is_seen(self):
+        arguments = loops_cmd._arguments
+
+        def planted(*args):
+            (self.home / "launch" / "CLAUDE.md").write_text("planted")
+            return arguments(*args)
+
+        with mock.patch.object(loops_cmd, "_arguments", planted):
+            self.assert_refused()
 
     def test_a_missing_connection_fails_the_run_at_the_start(self):
         self.on_the_timetable()
@@ -339,14 +432,17 @@ class OutageTest(HalfHourlyCase):
         self.on_the_timetable()
         tries, worked = [], []
 
-        def session(_entry, run):
+        def session(*_):
             if clock.now() < back:
                 tries.append(clock.now().strftime("%H:%M"))
                 raise loops_cmd.Failed("no_result")
+
+        def last_step(_procedure, run):
             worked.append(clock.now().strftime("%d %H:%M"))
             lease.finish("L1", run, "succeeded")
 
-        with mock.patch.object(loops_cmd, "_session", side_effect=session):
+        with mock.patch.object(loops_cmd, "_session", side_effect=session), \
+             mock.patch.object(loops_cmd, "_last_step", side_effect=last_step):
             while not worked and now < clock.parse(f"2027-01-{end}:00+09:00"):
                 self.state.at(clock.stamp(now))
                 self.cli("run")
@@ -631,7 +727,7 @@ class FlushAfterRunTest(LoopsCase):
     def test_a_page_that_cannot_be_read_does_not_hide_the_notices(self):
         self.read_again(calendar_answer(("e1", "Kite 公開判断", "2027-01-13")))
         newest = max((self.home / "stage" / "runs").iterdir(), key=lambda p: int(p.name))
-        [page] = [p for p in newest.glob("pages/*.json") if json.loads(p.read_text())["store"] == "calendar"]
+        [page] = [p for p in newest.glob("pages/*.json") if json.loads(p.read_text())["records"]]
         for number, broken in enumerate(("{", "{}", "[]", None)):
             with self.subTest(broken=broken):
                 if broken is None:  # a folder in its place: reading it is an OSError
@@ -654,10 +750,111 @@ class FlushAfterRunTest(LoopsCase):
         self.assertIn("（17:20 に読んだ予定）", self.flush("2027-01-12T17:40")["lines"][1])
 
     def test_a_move_that_no_run_told_is_not_shown_as_checked(self):
-        self.read_again(calendar_answer(("e1", "Kite 公開判断", "2027-01-13"), hour=15), mode="reads_only")
+        self.read_again(calendar_answer(("e1", "Kite 公開判断", "2027-01-13"), hour=15), mode="crashes_late")
         out = self.flush("2027-01-12T17:40")
         self.assertEqual((len(out["shown"]), out["unchecked"]), (1, out["shown"]))
         self.assertIn("（今の状態は未確認）", out["lines"][1])
+
+
+def weekly(*days, texts=(), **kw):
+    """Meetings of one series, a day each, with the invitation text of `texts` in the same order."""
+    answer = calendar_answer(*((f"k{day}", "Kite 定例", day) for day in days), **kw)
+    for at, row in enumerate(answer["events"]):
+        row.update(recurringEventId="kite", description=texts[at] if texts else "進み具合")
+    return answer
+
+
+class PastDaysTest(LoopsCase):
+    """One event that may not be read hides its day. The run goes on without that day, unless it has to know it."""
+
+    LINE = "L1: 予定を読めなかった日があります: {}。その日より前の回とは比べていません"
+
+    def setUp(self):
+        super().setUp()
+        self.at("17:00")
+        (self.fake / "calendar.json").write_text(json.dumps(weekly("2027-01-06", "2027-01-13")))
+
+    def block(self, how="fails", *days):
+        (self.fake / "blocked.json").write_text(json.dumps({day: how for day in days}))
+
+    def run_loop(self, moment="17:00"):
+        self.at(moment)
+        code, out = self.cli("run", "L1")
+        self.assertEqual((code, out["ran"][0]["state"]), (0, "succeeded"))
+        doc = self.document("2027-01-13")
+        return doc["missing_days"], [(row["class"], row["why"]) for row in doc["triage"]]
+
+    @staticmethod
+    def lines():
+        return [q["line"] for q in notices.store.read_all("queue") if "line" in q]
+
+    def test_with_every_day_read_nothing_is_missing(self):
+        self.assertEqual(self.run_loop(), ([], [("no_brief", "unchanged_recurring")]))
+        self.assertEqual(self.lines(), [])
+
+    def test_a_missing_day_after_the_earlier_meeting_leaves_the_comparison_open(self):
+        for how in ("fails", "silent"):
+            with self.subTest(how):
+                self.block(how, "2027-01-08")
+                self.assertEqual(self.run_loop(), (["2027-01-08"], [("read_only", "unknown")]))
+        self.assertEqual(self.lines(), ["明日 10:00 Kite 定例: 読むだけ（前回と比べられない）", self.LINE.format("01/08")])
+
+    def test_a_missing_day_that_may_hold_the_earlier_meeting_leaves_the_comparison_open(self):
+        self.block("silent", "2027-01-06")
+        self.assertEqual(self.run_loop(), (["2027-01-06"], [("read_only", "unknown")]))
+
+    def test_a_missing_day_before_the_earlier_meeting_changes_no_comparison(self):
+        self.block("fails", "2027-01-05")
+        self.assertEqual(self.run_loop(), (["2027-01-05"], [("no_brief", "unchanged_recurring")]))
+        self.assertEqual(self.lines(), [self.LINE.format("01/05")])
+
+    def test_a_day_that_the_run_needs_may_not_be_missing(self):
+        for day in ("2027-01-12", "2027-01-13"):
+            for how in ("fails", "silent"):
+                with self.subTest(day=day, how=how):
+                    self.block(how, day)
+                    code, out = self.cli("run", "L1")
+                    self.assertEqual((code, out["ran"][0]["reason"]), (1, "no_result"))
+        self.assertEqual((self.lines(), (self.home / "briefs" / "2027-01-13").exists()), ([], False))
+
+    def test_the_owner_hears_once_of_each_set_of_missing_days(self):
+        (self.fake / "calendar.json").write_text(json.dumps(calendar_answer()))
+        shown = []
+        for moment, days in (("17:00", ["2027-01-04", "2027-01-08"]), ("17:10", ["2027-01-04", "2027-01-08"]),
+                             ("17:20", ["2027-01-08"]), ("17:30", ["2027-01-04", "2027-01-08"]), ("17:40", [])):
+            self.block("fails", *days)
+            self.run_loop(moment)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(digest_cmd.main(["flush"]), 0)
+            shown += json.loads(out.getvalue())["lines"][1:]
+        self.assertEqual(shown, [self.LINE.format("01/04、01/08"), self.LINE.format("01/08")])
+
+    def test_a_session_with_the_owner_is_told_too(self):
+        begun = self.cli("begin", "L1")[1]
+        self.read_calendar(begun, calendar_answer())  # only the read that the run needs
+        code, out = self.tick(begun)
+        self.assertEqual((code, len(out["missing_days"])), (0, 14))
+        told = io.StringIO()
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(begun["run"])}), contextlib.redirect_stdout(told):
+            self.assertEqual(l1_cmd.main(["notify"]), 0)
+        [notice] = json.loads(told.getvalue())["notices"]
+        self.assertIn("12/29、12/30", notice["line"])
+        self.assertEqual(self.tick(begun)[1]["planned_notices"], [])
+
+    def test_a_flush_does_not_compare_over_a_missing_day_either(self):
+        (self.fake / "calendar.json").write_text(json.dumps(weekly("2027-01-06", "2027-01-13", texts=("a", "b"))))
+        self.block("fails", "2027-01-08")
+        self.run_loop()
+        self.at("17:20")
+        begun = self.cli("begin", "L1")[1]
+        moved = weekly("2027-01-13", texts="b", hour=15)
+        moved["events"] += weekly("2027-01-06", texts="a")["events"]
+        self.read_calendar(begun, moved)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(begun["run"])}), contextlib.redirect_stdout(out):
+            self.assertEqual(digest_cmd.main(["flush"]), 0)
+        self.assertIn("明日 15:00 Kite 定例: 読むだけ（前回と比べられない）", json.loads(out.getvalue())["lines"])
 
 
 class ReadsTest(LoopsCase):
@@ -665,15 +862,15 @@ class ReadsTest(LoopsCase):
 
     def test_the_reads_cover_what_the_tick_asks(self):
         self.state.at("2027-01-15T17:00:00+09:00")  # Friday: the next working day is Monday
-        reads = {r["tool"]: r["input"] for r in l1.reads(l1_cmd.clock.now())}
-        self.assertEqual(reads["mcp__claude_ai_Google_Calendar__list_events"],
-                         {"startTime": "2027-01-01T00:00:00+09:00", "endTime": "2027-01-19T00:00:00+09:00"})
+        needed, *past = [r["input"] for r in l1.reads(l1_cmd.clock.now()) if r["tool"].endswith("__list_events")]
+        self.assertEqual(needed, {"startTime": "2027-01-15T00:00:00+09:00", "endTime": "2027-01-19T00:00:00+09:00"})
+        self.assertEqual(sorted((r["startTime"][:10], r["endTime"][:10]) for r in past),
+                         [(f"2027-01-{day:02d}", f"2027-01-{day + 1:02d}") for day in range(1, 15)])
         (self.fake / "calendar.json").write_text(json.dumps(calendar_answer(("e1", "Kite 公開判断", "2027-01-18"))))
         code, out = self.cli("run", "L1")
         self.assertEqual((code, out["ran"][0]["state"]), (0, "succeeded"))
-        tick = json.loads((self.fake / "tick.json").read_text())
-        self.assertEqual((tick["for_date"], tick["queued"]), ("2027-01-18", 1))
-        self.assertNotIn("mail", tick["missing_sources"])
+        self.assertEqual(len(self.document("2027-01-18")["triage"]), 1)
+        self.assertEqual([q["recheck"]["kind"] for q in notices.pending()], ["event_upcoming"])
         self.assertEqual(len(ledger.list_items(kind="decision_pending")), 1)
 
 

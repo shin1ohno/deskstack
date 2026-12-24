@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Stands in for `claude -p` in tests/b/test_loops.py. FAKE_CLAUDE holds its folder: `mode` in, `calls.jsonl` out.
 
-In mode `works` it does what the real session does: it reads through the connectors, hands each answer
-to `deskstack ingest save` as the hook will, and runs the one Bash command it is allowed to. Mode `reads_only`
-stops before that command, and in mode `unreadable` the calendar answers with something else.
+In mode `works` it does what the real session does: it makes the reads of the prompt and hands each answer to the
+hooks that hooks/hooks.json registers. For the past days, one call each, it calls the same hook script without a
+process of its own, which keeps the tests fast. Mode `crashes_late` exits with an error after the reads, and in mode
+`unreadable` the calendar answers with something else.
+
+The calendar holds the events of `calendar.json`. `blocked.json` names days that may not be read, each with `fails`
+(the call ends in an error) or `silent` (the call is stopped before any hook runs). A read that touches such a day
+gets nothing.
 """
 
 import json
@@ -12,22 +17,53 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tests import load_script, run_hook  # noqa: E402
 
 FOLDER = Path(os.environ["FAKE_CLAUDE"])
 ARGS = sys.argv[1:]
 MODE = (FOLDER / "mode").read_text().strip()
+HOOK = load_script("hooks", "session_hook.py")
 
 
 def emit(event):
     print(json.dumps(event), flush=True)
 
 
-def ingest(deskstack, tool, tool_input, answer, check=True):
-    event = {"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": tool_input,
-             "tool_response": json.dumps(answer)}
-    subprocess.run([deskstack, "ingest", "save", "--hook"], input=json.dumps(event), text=True, check=check,
-                   stdout=subprocess.DEVNULL)
+def overlaps(since, until, call):
+    return since < datetime.fromisoformat(call["endTime"]) and datetime.fromisoformat(call["startTime"]) < until
+
+
+def calendar(call):
+    """(what stops the call, its answer)"""
+    blocked = json.loads((FOLDER / "blocked.json").read_text()) if (FOLDER / "blocked.json").exists() else {}
+    for day, how in blocked.items():
+        start = datetime.fromisoformat(day + "T00:00:00+09:00")
+        if overlaps(start, start + timedelta(days=1), call):
+            return how, None
+    if MODE == "unreadable":
+        return None, "not a calendar"
+    answer = json.loads((FOLDER / "calendar.json").read_text())
+    answer["events"] = [e for e in answer["events"] if overlaps(
+        *(datetime.fromisoformat(e[side]["dateTime"]) for side in ("start", "end")), call)]
+    return None, answer
+
+
+def read(tool, call, past_day):
+    """Make one call and give its result to the hooks, as Claude Code does."""
+    stopped, answer = calendar(call) if tool.endswith("__list_events") else (None, {"resultCountEstimate": "0"})
+    event = {"session_id": "unattended", "tool_name": tool, "tool_input": call}
+    if stopped == "silent":
+        return
+    if stopped == "fails":
+        event.update(hook_event_name="PostToolUseFailure", error="blocked")
+    else:
+        event.update(hook_event_name="PostToolUse", tool_response=json.dumps(answer))
+    codes = [HOOK.main(json.dumps(event))] if past_day else run_hook(event)[0]
+    assert codes == [0] or stopped or MODE == "unreadable", codes
 
 
 with (FOLDER / "calls.jsonl").open("a") as log:
@@ -41,21 +77,15 @@ if MODE == "signed_out":
     servers["claude.ai Google Calendar"] = "needs-auth"
 emit({"type": "system", "subtype": "init", "permissionMode": "dontAsk",
       "mcp_servers": [{"name": n, "status": s} for n, s in servers.items()],
-      "tools": ["Bash", "ToolSearch", "mcp__claude_ai_Google_Calendar__list_events", "mcp__other__post_note"]})
+      "tools": ["ToolSearch", "mcp__claude_ai_Google_Calendar__list_events", "mcp__other__post_note"]})
 if MODE in ("hangs", "signed_out"):
     time.sleep(60)
 if MODE == "crashes":
     sys.exit(1)
-if MODE in ("works", "reads_only", "unreadable"):
-    deskstack, command = re.search(r"Bash\((\S+) ([^)]*)\)", ARGS[ARGS.index("--allowedTools") + 1]).groups()
-    reads = {tool: json.loads(text) for tool, text in re.findall(r"^\d+\. (mcp__\S+) (\{.*\})$", ARGS[-1], re.M)}
-    calendar, mail = "mcp__claude_ai_Google_Calendar__list_events", "mcp__claude_ai_Gmail__search_threads"
-    if MODE == "unreadable":
-        ingest(deskstack, calendar, reads[calendar], "not a calendar", check=False)
-        sys.exit(0)
-    ingest(deskstack, calendar, reads[calendar], json.loads((FOLDER / "calendar.json").read_text()))
-    ingest(deskstack, mail, reads[mail], {"resultCountEstimate": "0"})
-    if MODE == "works":
-        done = subprocess.run([deskstack, *command.split()], stdout=subprocess.PIPE, text=True)
-        (FOLDER / "tick.json").write_text(done.stdout)
+if MODE in ("works", "crashes_late", "unreadable"):
+    calls = [(tool, json.loads(text)) for tool, text in re.findall(r"^\d+\. (mcp__\S+) (\{.*\})$", ARGS[-1], re.M)]
+    for at, (tool, call) in enumerate(calls):
+        read(tool, call, past_day=at > 1)
+if MODE == "crashes_late":
+    sys.exit(1)
 emit({"type": "result", "subtype": "success", "is_error": False})
