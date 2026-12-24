@@ -93,6 +93,8 @@ deskstack ledger open --kind decision_pending --title "暫定の型 <型の名�
 
 ループ L<n> を回すときは、`references/loop-l<n>.md` を読んでその手順どおりに動く。v1 で使えるのは L1（会議のブリーフ）だけ。
 
+承認の後は、この PC の定期実行がループを自動で動かす。手で回すのは頼まれたときだけ。「ループの状態は？」には `deskstack loops list`、「L1 を止めて」には `deskstack loops off L1`、戻すときは `deskstack loops on L1` を使う。
+
 ## 初回設定
 
-初めての `/secretary` では `references/setup.md` の手順で環境を調べ、始めるループを1回の問いで聞く。承認の前にループを登録しない。
+初めての `/secretary` では `references/setup.md` の手順で環境を調べ、ループを自動で動かすかを1回の問いで聞く。承認の前に定期実行を登録しない。承認されたら secretary が登録まで行う。
