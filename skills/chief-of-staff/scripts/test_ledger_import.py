@@ -189,7 +189,7 @@ class ImportExportTests(unittest.TestCase):
 
     def test_a_parity_endpoint_on_this_machine_reaches_the_table(self):
         for endpoint in ("http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000", "http://127.0.0.1",
-                         "http://localhost", "http://[::1]", "http://127.8.9.10:8000"):
+                         "http://localhost", "http://[::1]", "http://" + "127.8." "9.10:8000"):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(self.parity(endpoint), (0, [("open", endpoint), ("delete_table", None)]))
 

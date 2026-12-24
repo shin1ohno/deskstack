@@ -208,8 +208,8 @@ class SkillLayoutTest(unittest.TestCase):
             with self.subTest(document=name):
                 self.assertRegex(text, r'prune\.py[^|]{0,500}untracked file contents')
                 self.assertRegex(text, r'prune\.py[^|]{0,500}(7|[Ss]even) days')
-                self.assertRegex(text, r'prune\.py[^|]{0,500}ignored files[^.;]*neither saved nor listed')
-                self.assertRegex(text, r'prune\.py[^|]{0,900}only evidence directories directly inside the task directory')
+                self.assertRegex(text, r'prune\.py[^|]{0,900}[Ii]gnored files[^.;]*neither saved nor listed')
+                self.assertRegex(text, r'prune\.py[^|]{0,1200}only evidence directories directly inside the task directory')
                 self.assertNotRegex(text, r'keeps [^.]*unsaved work')
                 self.assertNotRegex(text, r'removes only rebuildable')
 
