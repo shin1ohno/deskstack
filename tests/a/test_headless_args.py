@@ -1,4 +1,4 @@
-"""Arguments for an unattended `claude -p`: connector reads and one deskstack command, nothing else."""
+"""Arguments for an unattended `claude -p`: the reads that its procedure names, nothing else."""
 
 import copy
 import unittest
@@ -30,12 +30,8 @@ READS = (
 )
 
 
-DESKSTACK = "/opt/deskstack/bin/deskstack"
-TICK = f"Bash({DESKSTACK} l1 tick --closed)"
-
-
-def generate(**kwargs):
-    return settings_gen.headless_args(DESKSTACK, **kwargs)
+def generate(named=READS, **kwargs):
+    return settings_gen.headless_args(named, **kwargs)
 
 
 def values(args, flag):
@@ -63,29 +59,18 @@ class HeadlessArgsTest(unittest.TestCase):
         self.assertEqual(values(args, "--permission-prompts"), ["none"])
         self.assertIn("--no-session-persistence", args)
 
-    def test_only_two_built_in_tools_exist_and_user_settings_are_not_read(self):
+    def test_the_only_built_in_tool_finds_tools_and_user_settings_are_not_read(self):
         args = generate()
-        self.assertEqual(values(args, "--tools"), ["Bash", "ToolSearch"])
+        self.assertEqual(values(args, "--tools"), ["ToolSearch"])
         self.assertEqual(values(args, "--setting-sources"), ["project"])
 
-    def test_the_only_bash_rule_is_the_closed_tick(self):
-        allowed = values(generate(), "--allowedTools")
-        self.assertEqual([tool for tool in allowed if not tool.startswith("mcp__")], [TICK])
+    def test_only_the_named_reads_are_allowed(self):
+        self.assertEqual(values(generate(named=READS[:2]), "--allowedTools"), sorted(READS[:2]))
 
-    def test_a_deskstack_path_that_could_widen_the_rule_is_refused(self):
-        for path in ("deskstack", "bin/deskstack", "/opt/*/deskstack", "/opt/a b/deskstack", "/opt/x) Bash(rm",
-                     "/opt/../tmp/deskstack", "/opt/..", "/opt/./x", "/opt/a,b/deskstack", ""):
-            with self.subTest(path), self.assertRaises(ValueError):
-                settings_gen.headless_args(path)
-
-    def test_a_deskstack_command_that_must_stay_with_the_owner_is_refused(self):
-        self.assertEqual(settings_gen.bash_rules(DESKSTACK, ["l4 tick --closed"]),
-                         {f"Bash({DESKSTACK} l4 tick --closed)"})
-        for command in ("*", "l1 *", "l1 tick *", "l1 tick --closed > x", "", "eval run", "setup approve", "realrun plan",
-                        "fake-mcp", "decide record", "decide choose", "draft approve", "draft discard", "l1 answer",
-                        "l1 brief"):
-            with self.subTest(command), self.assertRaises(ValueError):
-                settings_gen.bash_rules(DESKSTACK, [command])
+    def test_a_name_that_is_not_a_listed_read_is_refused(self):
+        for name in (WRITES[0], "Bash", "Bash(ls)", "mcp__claude_ai_Gmail__*", "mcp__other__get_thing", "", "*"):
+            with self.subTest(name), self.assertRaises(ValueError):
+                generate(named=[READS[0], name])
 
     def test_reads_are_allowed_and_writes_are_denied_by_name(self):
         args = generate()
@@ -100,9 +85,9 @@ class HeadlessArgsTest(unittest.TestCase):
     def test_an_unclassified_tool_is_denied(self):
         new_send = "mcp__claude_ai_Gmail__send_later"
         other_server = "mcp__some-server__get_thing"
-        args = generate(observed=[new_send, other_server, READS[0], "ToolSearch"])
+        args = generate(named=READS[:1], observed=[new_send, other_server, *READS[:2], "ToolSearch"])
         allowed, denied = values(args, "--allowedTools"), values(args, "--disallowedTools")
-        for tool in (new_send, other_server):
+        for tool in (new_send, other_server, READS[1]):  # a read that no call names is out of reach too
             self.assertIn(tool, denied)
             self.assertNotIn(tool, allowed)
         self.assertIn(READS[0], allowed)
@@ -122,18 +107,18 @@ class HeadlessArgsTest(unittest.TestCase):
     def test_a_write_tool_listed_as_read_is_refused(self):
         for tool in ("send_message", "create_draft", "download_gmail_attachment", "getaway_send", "*", "get_*"):
             with self.subTest(tool), self.assertRaises(ValueError):
-                generate(connectors=connectors(read=["get_thread", tool], write=["reply"]))
+                generate(READS[1:2], connectors=connectors(read=["get_thread", tool], write=["reply"]))
 
     def test_a_tool_in_both_lists_is_refused(self):
         with self.assertRaises(ValueError):
-            generate(connectors=connectors(read=["get_thread"], write=["get_thread"]))
+            generate(READS[1:2], connectors=connectors(read=["get_thread"], write=["get_thread"]))
 
 
 class CheckHeadlessArgsTest(unittest.TestCase):
     """The check a launcher runs on its final arguments, everything after the program name."""
 
     def check(self, args, **kwargs):
-        settings_gen.check_headless_args(args, DESKSTACK, **kwargs)
+        settings_gen.check_headless_args(args, **kwargs)
 
     def refused(self, args, **kwargs):
         with self.assertRaises(ValueError):
@@ -174,8 +159,8 @@ class CheckHeadlessArgsTest(unittest.TestCase):
                 self.refused(generate() + extra)
 
     def test_another_set_of_built_in_tools_is_refused(self):
-        self.check(self.changed("--tools", "ToolSearch,Bash"))
-        for value in ("Bash", "Bash,ToolSearch,SendMessage", "Bash,ToolSearch,Agent", "default", "", "Bash(ls),ToolSearch"):
+        for value in ("Bash", "Bash,ToolSearch", "ToolSearch,SendMessage", "ToolSearch,Agent", "default", "",
+                      "Bash(ls),ToolSearch"):
             with self.subTest(value):
                 self.refused(self.changed("--tools", value))
 
@@ -212,10 +197,9 @@ class CheckHeadlessArgsTest(unittest.TestCase):
 
     def test_an_allowed_tool_outside_the_generated_rules_is_refused(self):
         allowed = generate()[generate().index("--allowedTools") + 1]
-        self.check(self.changed("--allowedTools", f"{READS[0]} {TICK}"))
+        self.check(self.changed("--allowedTools", f"{READS[0]} {READS[1]}"))
         for tool in (WRITES[0], "mcp__claude_ai_Gmail", "mcp__claude_ai_Gmail__*", "mcp__other__get", "*", "Read",
-                     "WebFetch", "Bash", "Bash(*)", f"Bash({DESKSTACK} *)", f"Bash({DESKSTACK}:*)",
-                     f"Bash({DESKSTACK} l1 tick *)", f"Bash({DESKSTACK} eval run)", "Bash(/tmp/deskstack l1 tick --closed)",
+                     "WebFetch", "Write", "Bash", "Bash(*)", "Bash(/opt/deskstack/bin/deskstack l1 tick --closed)",
                      f"{READS[0]}(x)", "Bash(", ")"):
             with self.subTest(tool):
                 self.refused(self.changed("--allowedTools", f"{allowed},{tool}"))

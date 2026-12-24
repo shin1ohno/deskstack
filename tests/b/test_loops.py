@@ -110,6 +110,10 @@ class LoopsCase(unittest.TestCase):
             code = l1_cmd.main(["tick", *argv])
         return code, json.loads(out.getvalue())
 
+    def document(self, day):
+        """The run document that `l1 tick` wrote about a day."""
+        return json.loads((self.home / "briefs" / day / "run.json").read_text())
+
     def on_the_timetable(self):
         """The first check only puts the loop on the timetable."""
         self.assertEqual(self.cli("run"), (0, {"ran": []}))
@@ -132,7 +136,7 @@ class RunTest(LoopsCase):
         self.assertEqual((code, [(r["loop"], r["state"]) for r in out["ran"]]), (0, [("L1", "succeeded")]))
         self.assertEqual([(q["channel"], q["line"]) for q in notices.pending()],
                          [("evening", "明日 10:00 Kite 公開判断: 読むだけ（新しい会議）")])
-        self.assertEqual(json.loads((self.fake / "tick.json").read_text())["triage"][0]["why"], "new")
+        self.assertEqual([row["why"] for row in self.document("2027-01-13")["triage"]], ["new"])
         self.at("17:20")
         self.assertEqual(self.cli("run"), (0, {"ran": []}))
         self.assertEqual(len(self.calls()), 1)
@@ -149,10 +153,40 @@ class RunTest(LoopsCase):
         self.at("17:00")
         self.cli("run")
         call = self.calls()[0]
-        settings_gen.check_headless_args(call["args"], DESKSTACK, expected={"--plugin-dir": str(REPO_ROOT)})
+        settings_gen.check_headless_args(call["args"], expected={"--plugin-dir": str(REPO_ROOT)})
         self.assertEqual((call["in_folder"], call["nonblocking"]), ([], "false"))
         self.assertTrue(Path(call["cwd"]).is_relative_to(self.home))
         self.assertEqual(int(call["run"]), lease.runs("L1")[0]["run"])
+
+    def test_the_session_can_only_make_the_reads_of_its_prompt(self):
+        self.on_the_timetable()
+        self.at("17:00")
+        self.cli("run")
+        args = self.calls()[0]["args"]
+        self.assertEqual(args[args.index("--tools") + 1], "ToolSearch")
+        self.assertEqual(set(args[args.index("--allowedTools") + 1].split(",")),
+                         {"mcp__claude_ai_Google_Calendar__list_events", "mcp__claude_ai_Gmail__search_threads",
+                          "mcp__claude_ai_Gmail__get_thread"})
+        self.assertNotIn("deskstack", args[-1])
+
+    def test_a_session_that_fails_after_its_reads_tells_nothing(self):
+        self.on_the_timetable()
+        self.behave("crashes_late")
+        self.at("17:00")
+        code, out = self.cli("run")
+        self.assertEqual((code, out["ran"][0]["reason"]), (1, "claude_failed"))
+        self.assertEqual((notices.pending(), (self.home / "briefs").exists()), ([], False))
+
+    def test_a_last_step_that_takes_too_long_is_stopped_and_fails_the_run(self):
+        self.on_the_timetable()
+        self.at("17:00")
+        with mock.patch.object(loops_cmd, "TICK_SECONDS", 0.01):
+            code, out = self.cli("run")
+        self.assertEqual((code, out["ran"][0]["state"], out["ran"][0]["reason"]), (1, "failed", "tick_timed_out"))
+        self.assertEqual(self.cli("run", "L1")[0], 0)
+
+    def test_the_session_and_the_last_step_end_before_the_turn_does(self):
+        self.assertLess(loops_cmd.SESSION_SECONDS + loops_cmd.TICK_SECONDS, loops_cmd.RUN_MINUTES * 60)
 
     def test_the_session_hands_over_large_answers_whole(self):
         # Above its limit the harness saves an answer to a file that no rule ties to this session.
@@ -654,7 +688,7 @@ class FlushAfterRunTest(LoopsCase):
         self.assertIn("（17:20 に読んだ予定）", self.flush("2027-01-12T17:40")["lines"][1])
 
     def test_a_move_that_no_run_told_is_not_shown_as_checked(self):
-        self.read_again(calendar_answer(("e1", "Kite 公開判断", "2027-01-13"), hour=15), mode="reads_only")
+        self.read_again(calendar_answer(("e1", "Kite 公開判断", "2027-01-13"), hour=15), mode="crashes_late")
         out = self.flush("2027-01-12T17:40")
         self.assertEqual((len(out["shown"]), out["unchecked"]), (1, out["shown"]))
         self.assertIn("（今の状態は未確認）", out["lines"][1])
@@ -671,9 +705,8 @@ class ReadsTest(LoopsCase):
         (self.fake / "calendar.json").write_text(json.dumps(calendar_answer(("e1", "Kite 公開判断", "2027-01-18"))))
         code, out = self.cli("run", "L1")
         self.assertEqual((code, out["ran"][0]["state"]), (0, "succeeded"))
-        tick = json.loads((self.fake / "tick.json").read_text())
-        self.assertEqual((tick["for_date"], tick["queued"]), ("2027-01-18", 1))
-        self.assertNotIn("mail", tick["missing_sources"])
+        self.assertEqual(len(self.document("2027-01-18")["triage"]), 1)
+        self.assertEqual([q["recheck"]["kind"] for q in notices.pending()], ["event_upcoming"])
         self.assertEqual(len(ledger.list_items(kind="decision_pending")), 1)
 
 
