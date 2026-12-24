@@ -833,8 +833,12 @@ class GuardTest(GateCase):
         self.arm(env, 7)
         self.run_guard(env)
         self.assertEqual(pr_gate.owner_key(OWNER), watch.owner_key(OWNER))
-        self.assertEqual(watch.pr_event(self.root, OWNER),
-                         "pull request closed https://github.com/o/r/pull/7 (deadline; task %s)" % self.task)
+        text = "pull request closed https://github.com/o/r/pull/7 (deadline; task %s)" % self.task
+        self.assertEqual(watch.pr_event(self.root, OWNER), (1, text))
+        store = watch.ledger_store.open(self.root)
+        with mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual((watch.report_pr_event(store, OWNER), watch.report_pr_event(store, OWNER)), (True, False))
+        self.assertEqual(out.getvalue(), "wake: %s\n" % text)
         self.assertIsNone(watch.pr_event(self.root, OWNER))
 
     def test_guard_runs_through_main_and_stops_when_already_recorded(self):

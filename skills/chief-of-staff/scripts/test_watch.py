@@ -330,6 +330,38 @@ class PullRequestWindowTest(WatchCase):
         self.assertEqual(len(self.calls()), 3)
 
 
+    def test_a_guard_event_whose_wake_line_was_not_written_wakes_the_next_watcher(self):
+        self.task("c9" * 8)
+        events = self.state / "watchers" / (hashlib.sha256(OWNER.encode()).hexdigest()[:16] + ".pr-events.jsonl")
+        events.parent.mkdir(mode=0o700)
+        events.write_text(json.dumps({"action": "merged", "url": "https://github.com/o/r/pull/7", "task": "c9" * 8,
+                                      "sha": "c" * 40}) + "\n")
+        lost = subprocess.Popen([sys.executable, str(WATCH), "run", "--owner", OWNER, "--max-seconds", "5",
+                                 "--interval", "0.1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+        lost.stdout.close()   # the reader is gone before the watcher has anything to say
+        lost.stderr.read()
+        lost.stderr.close()
+        self.assertNotEqual(lost.wait(timeout=10), 0)
+        result, _ = self.run_watch(max_seconds="5")
+        self.assertWake(result, "pull request merged https://github.com/o/r/pull/7")
+        result, _ = self.run_watch(max_seconds="1")
+        self.assertWake(result, "heartbeat")
+
+
+class LostWakeLineTest(WatchCase):
+    def test_a_blocked_terminal_whose_wake_line_was_not_written_wakes_the_next_watcher(self):
+        self.task("d8" * 8)
+        self.hc_answer("t5", BLOCKED)
+        lost = subprocess.Popen([sys.executable, str(WATCH), "run", "--owner", OWNER, "--max-seconds", "5",
+                                 "--interval", "0.1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+        lost.stdout.close()   # the reader is gone before the watcher has anything to say
+        lost.stderr.read()
+        lost.stderr.close()
+        self.assertNotEqual(lost.wait(timeout=10), 0)
+        result, _ = self.run_watch(max_seconds="5")
+        self.assertWake(result, "terminal t5 is blocked")
+
+
 class RunRecordTest(WatchCase):
     def start(self):
         process = subprocess.Popen([sys.executable, str(WATCH), "run", "--owner", OWNER,
@@ -390,6 +422,33 @@ class RunRecordTest(WatchCase):
         second.send_signal(signal.SIGTERM)
         second.communicate(timeout=10)
         self.assertFalse(self.record_file().exists())
+
+    def test_a_newer_watcher_ends_the_older_one_so_one_wake_is_reported(self):
+        task_dir = self.task("c7" * 8)
+        first = self.start()
+        second = subprocess.Popen([sys.executable, str(WATCH), "run", "--owner", OWNER,
+                                   "--max-seconds", "60", "--interval", "0.1"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        self.addCleanup(lambda: second.poll() is None and second.kill())
+        out, err = first.communicate(timeout=10)   # ends by itself: nothing woke it and nobody stopped it
+        self.assertEqual((first.returncode, err), (0, ""))
+        self.assertEqual(out, "superseded: watcher %d now watches for %s\n" % (second.pid, OWNER))
+        self.assertTrue(json.loads(self.status("--owner", OWNER).stdout)["armed"])
+        (task_dir / "envelope-1.json").write_text("{}")
+        out, _ = second.communicate(timeout=10)
+        self.assertIn("wake: envelope", out)
+
+    def test_a_record_of_a_dead_watcher_ends_nobody(self):
+        self.task("c8" * 8)
+        first = self.start()
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        record = json.loads(self.record_file().read_text())
+        self.record_file().write_text(json.dumps(dict(record, pid=gone.pid)))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            first.communicate(timeout=2.5)
+        first.send_signal(signal.SIGTERM)
+        first.communicate(timeout=10)
 
     def test_record_removed_on_sigterm(self):
         self.task("9" * 16)
