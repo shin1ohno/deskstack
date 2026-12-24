@@ -88,7 +88,12 @@ class NoSendPathTest(unittest.TestCase):  # GT04
                      "from deskstack.ledger import ledger_client",
                      "import sys\nsys.modules['subprocess'].run('x')",
                      "import urllib.parse\nurllib.request.urlopen('x')",
-                     "import urllib.parse\nu = urllib\n",
+                     "import urllib.parse\nu = urllib\n", "import os\nos.__dict__['system']('x')",
+                     "import subprocess\nglobals()['subprocess'].run('x')", "import os\nlocals()['os'].system('x')",
+                     "import os\nvars()['os'].system('x')", "import os\ndef f(x: os.system('y')):\n    pass\n",
+                     "import os\nx: os.system('y') = 1\n",
+                     "import importlib.util\nimportlib.util.find_spec('socket').loader.load_module()\n",
+                     "from importlib.metadata import entry_points\nentry_points()\n",
                      "def f():\n    import subprocess as x\n    x.run('y')\ndef g():\n    import json as x\n"):
             with self.subTest(text=text):
                 self.assertNotEqual(self.found(text), [])
