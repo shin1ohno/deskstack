@@ -6712,6 +6712,59 @@ for line in sys.stdin:
                 self.assertNotIn('start_unknown', result['task']['attempts'][-1])
                 self.assertEqual(self.worker_creates(world), creates)
 
+    def test_start_inside_its_lease_is_never_promoted(self):
+        for route in ('hc', 'herdr1'):
+            with self.subTest(route=route):
+                world, task, argv, _pid = self.killed_start(route)
+                # The process that ran the start is gone, so only the lease can refuse.
+                self.assert_start_not_promoted(world, task, argv, 'still inside its lease')
+                with self.after_the_start(50):
+                    self.assert_start_not_promoted(world, task, argv, 'still inside its lease')
+
+    def test_start_held_by_a_live_process_is_never_promoted(self):
+        import placement
+        for route in ('hc', 'herdr1'):
+            with self.subTest(route=route):
+                world, task, argv = self.interrupted_start(route)
+                with self.after_the_start(3600):
+                    self.assert_start_not_promoted(world, task, argv, 'still runs the native start')
+                    with patch.object(placement.socket, 'gethostname', lambda: 'another-host'):
+                        self.assert_start_not_promoted(world, task, argv, 'was run on host')
+
+    def test_start_promotion_stopped_before_its_save_is_finished_by_the_next_run(self):
+        for route in ('hc', 'herdr1'):
+            with self.subTest(route=route), self.after_the_start(61):
+                _world, task, _argv, pid = self.killed_start(route)
+                with patch.object(tasks, 'save_task', side_effect=OSError('fixture stop')):
+                    self.assert_refused('fixture stop', lambda: tasks.run(
+                        tasks.parser().parse_args(['reconcile-start', task, '--owner', self.owner]), self.root))
+                self.must_run('reconcile-start', task, '--owner', self.owner)
+                recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
+                self.assertEqual((recovery['outcome'], recovery['process']['pid']), ('started', pid))
+
+    def test_start_without_a_recorded_holder_is_promoted_after_its_lease(self):
+        world, task, argv, pid = self.killed_start('hc')
+        saved = tasks.read_task(self.root, task)
+        saved['attempts'][-1]['native_start'].pop('holder')
+        tasks.save_task(self.root, saved)
+        self.assert_start_not_promoted(world, task, argv, 'still inside its lease')
+        with self.after_the_start(61):
+            self.must_run('reconcile-start', task, '--owner', self.owner)
+        recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
+        self.assertEqual((recovery['outcome'], recovery['process']['pid']), ('started', pid))
+
+    def test_released_start_intent_is_never_promoted(self):
+        world, task, argv, evidence = self.interrupted_release('save_task')
+        saved = tasks.read_task(self.root, task)
+        self.assertEqual(saved['attempts'][-1]['native_start']['state'], 'intent')
+        # Neither the lease nor the process may be what refuses here.
+        saved['attempts'][-1]['native_start'].pop('holder', None)
+        tasks.save_task(self.root, saved)
+        with self.after_the_start(3600):
+            self.assert_refused('lost creation response', lambda: tasks.run(
+                tasks.parser().parse_args(['reconcile-start', task, '--owner', self.owner]), self.root))
+        self.assert_settles_and_reopens(world, task, argv, evidence)
+
     def test_worker_open_refuses_a_process_that_changed_during_publication(self):
         import placement
         world, task, argv, state = self.hc_claude_launch()

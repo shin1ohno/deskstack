@@ -439,6 +439,15 @@ gate('S05-herdr1-predates','attest_herdr1_start',"int(process['start_identity'])
 gate('S05-herdr1-binary','attest_herdr1_start',"intent['native_executable']",AGY,"os.readlink('/proc/%d/exe' % native_worker_foreground(backend, member)['pid'])")
 text_gate('S06-herdr1-recover-route',C+'scripts/tasks_impl.py',"(placement.recover_herdr1_start if herdr1 else placement.recover_hc_start)","placement.recover_hc_start",P+AGY)
 text_gate('S06-herdr1-reconcile-route',C+'scripts/tasks_impl.py',"placement.inspect_herdr1_unknown_start if herdr1 else placement.inspect_hc_unknown_start","placement.inspect_hc_unknown_start",P+AGY)
+# A start whose command was killed becomes an unknown start only after its lease, and never while its process lives.
+KILLED='test_start_killed_right_after_native_creation_is_reconciled_and_recovered'
+HELD='test_start_held_by_a_live_process_is_never_promoted'
+text_gate('S07-promote',C+'scripts/tasks_impl.py',"        placement.promote_abandoned_start(root, task)\n","",P+KILLED)
+gate('S07-promote-lease','promote_abandoned_start',"left > 0",'test_start_inside_its_lease_is_never_promoted')
+gate('S07-promote-holder','promote_abandoned_start',"hc_worker_is_live(holder)",HELD)
+gate('S07-promote-host','promote_abandoned_start',"holder['host'] != socket.gethostname()",HELD)
+gate('S07-promote-journal','promote_abandoned_start',"kinds not in (['start_intent'], ['start_intent', 'ambiguous_start'])",'test_released_start_intent_is_never_promoted')
+gate('S07-promote-once','promote_abandoned_start',"kinds == ['start_intent']",'test_start_promotion_stopped_before_its_save_is_finished_by_the_next_run','True')
 
 # Acceptance checks the recorded start for its controller, not the worker's place.
 ACCEPT='test_accept_needs_the_recorded_start_but_not_a_located_worker'
