@@ -18,7 +18,8 @@ once. It exits 0 with one line naming the cause when one of these appears:
   (exit 3 with error kind not_found, or a terminal no longer live);
 - an event the PR window gate's guard (pr_gate.py) appended to
   <state>/watchers/<key>.pr-events.jsonl: a pull request it merged or closed.
-  Each event wakes once; <key>.pr-seen.json counts the events already reported;
+  <key>.pr-seen.json counts the events already reported. An event counts once its wake line is written, so one
+  whose line could not be written wakes the next watcher;
 - the time limit (heartbeat).
 
 After each wake (not after a signal) it runs the sweep of `pr_gate.py sweep
@@ -38,7 +39,10 @@ once with "no live attempts".
 
 While it runs, <state>/watchers/<key>.json (key: the first 16 hex digits of
 sha256(owner)) holds {owner, pid, started_at, expires_at, tasks}, written
-atomically and removed on every exit path, SIGTERM included.
+atomically and removed on every exit path, SIGTERM included. One watcher per
+owner: a new one takes the record over, and the one before it, which may belong to
+a session that ended, sees that within a second, prints "superseded: ..." and
+exits 0 without a sweep.
 
 With "reads": "remote" in the ledger client config (design 13, M7), `run` takes its live set from the read
 function and its change feed (watched_attempts) and records the source in the client state's
@@ -441,14 +445,11 @@ def has_new_file(store, item, seen):
         return False
 
 
-def check_files(store, owner, items, seen_inbox, box):
+def check_files(store, items, seen_inbox, box):
     """The look between two ledger reads: (wake text or None, whether the ledger must be read now).
 
     items may be up to one interval old, and a message judged against an older attempt would be marked seen and
     lost. So a new file is judged only once its task.json, read now, still gives the same item."""
-    event = pr_event(store, owner)
-    if event:
-        return event, False
     for item in items:
         seen = seen_inbox.setdefault(item["task"], set())
         if not has_new_file(store, item, seen):
@@ -489,7 +490,8 @@ def terminal_condition(terminal):
 
 
 def pr_event(store, owner):
-    """The first PR window event not yet reported, as wake text, marking it reported; else None.
+    """(the count of reported events once this one is, its wake text) for the first PR window event not yet
+    reported, else None.
 
     `store` may also be a ledger root path: test_pr_gate and other callers outside watch.py pass one."""
     if not isinstance(store, ledger_store.FileStore):
@@ -503,7 +505,6 @@ def pr_event(store, owner):
         seen = 0
     if seen >= len(lines):
         return None
-    store.write_watcher(pr_seen_name(owner), seen + 1)
     try:
         event = json.loads(lines[seen])
     except ValueError:
@@ -511,8 +512,27 @@ def pr_event(store, owner):
     if not isinstance(event, dict):
         event = {}
     detail = event.get("reason") or str(event.get("sha") or "")[:12] or "?"
-    return "pull request %s %s (%s; task %s)" % (event.get("action") or "event", event.get("url") or "?", detail,
-                                                 event.get("task") or "?")
+    return seen + 1, "pull request %s %s (%s; task %s)" % (event.get("action") or "event", event.get("url") or "?",
+                                                           detail, event.get("task") or "?")
+
+
+def report_pr_event(store, owner):
+    """Print the wake line of the first PR window event not yet reported, and only then count it as reported.
+    False when there is none; OSError when the line cannot be written, and then the event stays unreported."""
+    event = pr_event(store, owner)
+    if event is None:
+        return False
+    count, text = event
+    print("wake: " + text, flush=True)
+    store.write_watcher(pr_seen_name(owner), count)
+    return True
+
+
+def successor(store, owner):
+    """The pid of the live watcher that took this owner's record over from this process, else None."""
+    record = store.read_watcher(record_name(owner), None)
+    pid = record.get("pid") if isinstance(record, dict) else None
+    return pid if pid != os.getpid() and pid_alive(pid) else None
 
 
 def sweep_once(owner):
@@ -551,6 +571,8 @@ def sweep_once(owner):
 def run(args):
     import contextlib
     code = wait(args)
+    if code is None:   # superseded: the sweep belongs to the watcher whose lines the controller reads
+        return 0
     with contextlib.suppress(OSError):   # the wake line is out before anything the sweep may do to this process
         sys.stdout.flush()
     lines, running = sweep_once(args.owner)
@@ -564,6 +586,7 @@ def run(args):
 
 
 def wait(args):
+    """Watch until something wakes the controller: 0 after the wake line, None once a newer watcher took over."""
     from datetime import datetime, timedelta, timezone
     import signal
     import time
@@ -594,10 +617,16 @@ def wait(args):
     next_read = None   # None: items were read just now
     try:
         while True:
+            newer = successor(store, owner) if written is not None else None
+            if newer is not None:
+                print("superseded: watcher %d now watches for %s" % (newer, owner))
+                return None
             if next_read is not None:
                 now = time.monotonic()
                 if now < next_read and now < deadline:
-                    wake, read_now = check_files(store, owner, items, seen_inbox, box)
+                    if report_pr_event(store, owner):
+                        return 0
+                    wake, read_now = check_files(store, items, seen_inbox, box)
                     if wake:
                         print("wake: " + wake)
                         return 0
@@ -615,9 +644,7 @@ def wait(args):
                                     "expires_at": iso(started + timedelta(seconds=args.max_seconds)),
                                     "tasks": tasks})
                 written = tasks
-            event = pr_event(store, owner)
-            if event:
-                print("wake: " + event)
+            if report_pr_event(store, owner):
                 return 0
             reported = store.read_watcher(seen_name(owner), [])
             reported = [r for r in reported if isinstance(r, dict)] if isinstance(reported, list) else []
@@ -641,9 +668,9 @@ def wait(args):
                 elif condition in ("blocked", "gone"):
                     entry = dict(key, condition=condition)
                     if entry not in reported:
-                        store.write_watcher(seen_name(owner), reported + [entry])
                         print("wake: terminal %s is %s (%s attempt %s)" % (item["terminal"], condition,
-                                                                           item["task"], item["attempt"]))
+                                                                           item["task"], item["attempt"]), flush=True)
+                        store.write_watcher(seen_name(owner), reported + [entry])
                         return 0
             now = time.monotonic()
             if now >= deadline:
