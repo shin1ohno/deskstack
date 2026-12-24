@@ -249,7 +249,7 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
 
     told = read_json(folder / "told.json", {})
     covered = read_json(folder / "covered.json")
-    plan = l1.notify_plan(views, now, l1_config, previous_facts=told, watch_until=_watch_until(cfg),
+    plan = l1.notify_plan(views, now, l1_config, previous_facts=told, watch_until=_watch_until(),
                           covered_at=clock.parse(covered["run_at"]) if covered else None)
     planned = {"run_at": doc["run_at"], "plan": plan, "facts": {v["event_id"]: v["facts"] for v in views},
                "covers": (l1.is_evening_run(now, target_day, l1_config["batch_at"])
@@ -280,8 +280,9 @@ def _trigger(now, target: str) -> str:
     return "new_within_3h"
 
 
-def _watch_until(cfg: dict):
-    value = cfg.get("l1", {}).get("watch_until")
+def _watch_until() -> datetime | None:
+    """The end of the watch period, which `deskstack setup approve` writes to env.json."""
+    value = (envprobe.read() or {}).get("watch_until")
     return clock.parse(value) if value else None
 
 

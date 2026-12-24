@@ -1,8 +1,9 @@
 """`deskstack digest flush`: show what was queued while no session was open (LC-1).
 
 Run it first when a session opens. Each queued notice is checked against the
-current state (gate GT25); resolved ones are dropped and the rest are shown
-once. Output is JSON: {"lines", "shown", "dropped", "unchecked", "left"}.
+current state (gate GT25), or against the last calendar read when no run of the
+harness connector is open; resolved ones are dropped and the rest are shown once.
+A line that was checked against such a read says its time. Output is JSON: {"lines", "shown", "dropped", "unchecked", "left"}.
 `--room N` leaves the notices queued whose lines do not fit in N characters;
 `left` counts them. `--wait S` exits 3 and tells nothing when another write of
 L1 is not done after S seconds. It never cuts off a flush that has begun,
@@ -22,7 +23,36 @@ import sys
 
 from deskstack import clock, digest, ledger
 from deskstack.commands.l1 import config, moved_notice, open_all, remember_moved, saved_facts
+from deskstack.connectors import ConnectorUnavailable, harness
 from deskstack.loops import l1, lease
+
+
+def _with_last_read(cfg: dict, connectors: dict) -> tuple[dict, dict]:
+    """(connectors, {record id: read time}): the calendar of the newest finished read when no open run holds one.
+
+    The harness connector serves open runs only, and a session usually opens when none is.
+    """
+    if cfg["connector"] == "harness" and "calendar" in cfg["sources"] and "calendar" not in connectors:
+        found = harness.last_read("calendar")
+        if found:
+            return {**connectors, "calendar": found[0]}, found[1]
+    return connectors, {}
+
+
+def _flush(args) -> dict:
+    now, cfg, saved = clock.now(), config(), saved_facts()
+    connectors, read_at = _with_last_read(cfg, open_all(cfg, args.quiet))
+
+    def moved(entry: dict) -> dict | None:
+        found = moved_notice(entry, connectors, saved, now)
+        if found and read_at:
+            # A finished read has no invitation text, so the next run would not know the state that is told here.
+            raise ConnectorUnavailable("calendar", "the meeting moved and no run told it")
+        return found
+
+    result = digest.flush(now, connectors, ledger.fold(), moved, args.room, read_at)
+    remember_moved(result["moved"], now)
+    return result
 
 
 def main(argv: list[str]) -> int:
@@ -40,10 +70,7 @@ def main(argv: list[str]) -> int:
     loop = None if os.environ.get("DESKSTACK_RUN") else l1.LOOP
     try:
         with lease.writing(loop, step=False, wait=args.wait):
-            now, connectors, saved = clock.now(), open_all(config(), args.quiet), saved_facts()
-            result = digest.flush(now, connectors, ledger.fold(),
-                                  lambda entry: moved_notice(entry, connectors, saved, now), args.room)
-            remember_moved(result["moved"], now)
+            result = _flush(args)
     except lease.Refused as exc:
         print(f"deskstack digest: [{exc.gate}] {exc}", file=sys.stderr)
         print(json.dumps({"error": f"[{exc.gate}] {exc}", "gate": exc.gate}, ensure_ascii=False))
