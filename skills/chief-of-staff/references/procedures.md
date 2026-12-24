@@ -445,8 +445,10 @@ After closing the pane at `accepted` or `cancelled`, run `scripts/prune.py <task
 at once it removes caches and the checkouts that hold no unsaved work. Seven days after the task
 ended it also removes worker trees, copying nothing from them, and unsaved checkouts. Of such a
 checkout it saves the diff, the list of untracked files, and the unpushed commits and stash under
-`<task>/pruned/`, but not the untracked file contents. Task records and evidence directories stay
-(ledger.md, "Local state pruning").
+`<task>/pruned/`, but not the untracked file contents. Ignored files do not make a checkout unsaved:
+they go with it, so at once with a clean one, neither saved nor listed. Task records stay, and
+only evidence directories directly inside the task directory: one in a checkout, a worker tree or
+the work root goes with it (ledger.md, "Local state pruning").
 
 ## Reconcile ledger drift
 
