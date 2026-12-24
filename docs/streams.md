@@ -56,8 +56,9 @@ One pull request updates `contracts/` and every test that the change affects.
   `Refused` (exit code 3, `gate`, `message`), `find_send_paths(root)`.
   Unknown actions classify as `hard_deny`.
 - `deskstack.connectors.open_connector(store, config)` with config keys
-  `connector` (`"fake"`; `"live"` is reserved) and `sources` (available
-  stores). A connector class extends
+  `connector` (`"harness"` or `"fake"`; `"live"` is reserved) and `sources`
+  (available stores). `connector` has no default: without it every store is
+  unavailable. Only tests and evals name `"fake"`, the Sample Co. fixtures. A connector class extends
   `deskstack.connectors.base.ReadOnlyConnector`, is constructed as
   `Class(store, config)`, and may define no public method besides `list` and
   `get` (refused at class creation, gate GT05).

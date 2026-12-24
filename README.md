@@ -26,6 +26,29 @@ that sends anything.
 
 The skills are listed in `config/skill-index.json`.
 
+## Connect your sources
+
+deskstack reads no source until you name a connector. Write `config.json` in the
+state directory (`DESKSTACK_HOME`, default `~/.local/state/deskstack`):
+
+```json
+{
+  "connector": "harness",
+  "sources": ["calendar", "mail", "linear"],
+  "approved_models": []
+}
+```
+
+- `connector`: `harness` serves what Claude Code read through its own MCP
+  connectors. `fake` serves the fictional data of Sample Co. and is for tests
+  and evals only. There is no default.
+- `sources`: the stores that deskstack may read. The default is every store.
+- `approved_models`: the models that your company approved. deskstack never
+  guesses them.
+
+Until `connector` is set, `/secretary setup` offers no loop, and
+`deskstack l1 tick` stops and says what to write.
+
 ## Status board
 
 The status board reads the Chief of Staff task records only through the Agent
