@@ -197,11 +197,16 @@ def task_path(root, task_id):
     return ledger_at(root).task_path(task_id)
 
 
-def task_files(root, task_id):
-    """The directory of the task's files (brief, envelope, skills report). It is under the ledger root on every
-    backend: the SQLite store holds only the record, and its runtime is the FileStore over that root."""
+def host_files(root):
+    """The store that names the files of this host under the ledger root: the tasks' directories and the lineage
+    index. The SQLite store holds only the records, and its runtime is the FileStore over that root."""
     store = ledger_at(root)
-    return getattr(store, "runtime", store).task_dir(task_id)
+    return getattr(store, "runtime", store)
+
+
+def task_files(root, task_id):
+    """The directory of the task's files (owner request, brief, envelope, skills report), on every backend."""
+    return host_files(root).task_dir(task_id)
 
 
 def validate_slug(slug):
@@ -1474,7 +1479,7 @@ def require_skills_line(root, task, attempt, args):
     gate = attempt.get("skills_gate")
     if gate is None:
         return
-    brief = task_path(root, task["id"]).parent / ("brief-%d.md" % attempt["number"])
+    brief = task_files(root, task["id"]) / ("brief-%d.md" % attempt["number"])
     digest = hashlib.sha256(brief.read_bytes()).hexdigest() if brief.is_file() else None
     if gate["state"] != "pending" and gate["brief_sha256"] == digest:
         return  # an earlier command judged this exact brief
@@ -1540,7 +1545,7 @@ def hand_over_skills_record(root, task, counts):
         if keep is None:
             return None
         attempt = task["attempts"][-1]
-        path = task_path(root, task["id"]).parent / ("skills-report-%d.json" % attempt["number"])
+        path = task_files(root, task["id"]) / ("skills-report-%d.json" % attempt["number"])
         try:
             report = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -1862,7 +1867,7 @@ def worker_ledger_record(terminal):
     except ledger_store.ConfigError:
         store = None   # a config that cannot be read hides no worker: the record is the file, as on files
     try:
-        if service_authoritative(store):
+        if store is not None and store.backend != "files":   # a task.json there is an export, or older than the import
             task = store.read_task(task_id)
         else:
             task = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
@@ -2491,7 +2496,7 @@ def lineage_snapshot(root, task, *, _candidates=None):
 
 def lineage_index_path(root, origin):
     key = json.dumps([origin['request_key'], origin['action_id']], ensure_ascii=False, separators=(',', ':')).encode()
-    return ledger_at(root).lineage_dir() / (hashlib.sha256(key).hexdigest() + '.jsonl')
+    return host_files(root).lineage_dir() / (hashlib.sha256(key).hexdigest() + '.jsonl')
 
 
 def read_lineage_index(root, origin):
@@ -2545,7 +2550,7 @@ def append_lineage_index(root, origin, event_item, *, create=False, expected_hea
             or (event_item['kind'] in {'start_intent', 'start_intent_released'}
                 and not re.fullmatch(r'[a-f0-9]{64}', str(event_item.get('intent_token_sha256') or '')))):
         raise ValueError('lineage allocation event identity is invalid')
-    lineage_dir = ledger_at(root).lineage_dir()
+    lineage_dir = host_files(root).lineage_dir()
     new_directory = not lineage_dir.exists()
     directory = placement.directory(lineage_dir, create=True)
     quota._private_parent(directory)
@@ -2732,7 +2737,7 @@ def registered_codex_signal(root, task, receipt, *, codex_home, executable, at):
     """Re-read ledger-registered bytes; a matching caller file is not a receipt."""
     if receipt not in task.get('quota_rpc_history', []):
         raise ValueError('quota evidence is not registered to this task')
-    directory = task_path(root, task['id']).parent
+    directory = task_files(root, task['id'])
     path = Path(receipt.get('path') or '')
     if (not path.is_absolute() or path.parent != directory or receipt.get('source') != 'fixed_rpc'
             or receipt.get('host') != socket_module.gethostname() or receipt.get('codex_home') != str(codex_home)
@@ -2804,7 +2809,7 @@ def selection_inputs(root, task, document, at, *, allow_reserved=False, pending_
     hold = task.get('policy_hold') or {}
     if hold.get('state') == 'active' and hold.get('source') == 'exclusion_violation':
         raise ValueError('exclusion_violation_needs_owner')
-    directory = task_path(root, task['id']).parent
+    directory = task_files(root, task['id'])
     proposal = quota.selection_request(document, task, directory, placement.owner_epoch(task))
     tool_declarations = None
     if proposal['required_tools']:
@@ -2984,7 +2989,7 @@ def verify_current_selection(root, task, *, allow_reserved=False, pending_alloca
     saved = task.get('quota_selection') or {}
     source = saved.get('source') or {}
     path = Path(source.get('path') or '')
-    directory = task_path(root, task['id']).parent
+    directory = task_files(root, task['id'])
     if not path.is_absolute() or not path.is_relative_to(directory):
         raise ValueError('registered selection source is missing or foreign')
     raw = agy.read_regular(path, limit=1024 * 1024)
@@ -3061,7 +3066,7 @@ def advance_selection(root, task, *, pending_allocation=None, pending_start=None
     saved = task.get('quota_selection') or {}
     source = saved.get('source') or {}
     path = Path(source.get('path') or '')
-    if not path.is_absolute() or not path.is_relative_to(task_path(root, task['id']).parent):
+    if not path.is_absolute() or not path.is_relative_to(task_files(root, task['id'])):
         raise ValueError('selection transition has no task-local source')
     raw = agy.read_regular(path, limit=1024 * 1024)
     if hashlib.sha256(raw).hexdigest() != source.get('sha256'):
@@ -3255,7 +3260,7 @@ def managed_codex_prompt(root, task, attempt, prompt):
     """
     if not isinstance(prompt, str) or not re.fullmatch(r'[a-f0-9]{16}', str(attempt.get('nonce') or '')):
         raise ValueError('Codex launch requires its attempt nonce')
-    brief = task_path(root, task['id']).parent / ('brief-%s.md' % attempt['number'])
+    brief = task_files(root, task['id']) / ('brief-%s.md' % attempt['number'])
     if str(brief) not in prompt:
         raise ValueError('Codex launch prompt must identify this attempt brief')
     agy.read_regular(brief, limit=1024 * 1024)
@@ -3320,7 +3325,7 @@ def freeze_agy_plan(root, task, args, previous):
             raise ValueError('agy attempt requires a default-plan')
         path = args.default_plan
         source = Path(path)
-        if not source.is_absolute() or not source.is_relative_to(ledger_at(Path(root)).entry_dir(task['id'])):
+        if not source.is_absolute() or not source.is_relative_to(task_files(root, task['id'])):
             raise ValueError('agy default-plan must be inside the task directory')
         try:
             plan = json.loads(agy.read_regular(source, limit=1024 * 1024))
@@ -3479,7 +3484,7 @@ def run(args, root):
             matches = [item for item in held if item['id'] == args.continues_task and item['owner'] == args.owner]
             if len(matches) != 1:
                 raise ValueError('continuation requires the exact owned held action')
-            return {'task': matches[0], 'directory': str(task_path(root, matches[0]['id']).parent), 'continued': True}
+            return {'task': matches[0], 'directory': str(task_files(root, matches[0]['id'])), 'continued': True}
         if held:
             raise ValueError('duplicate_held_action')
         legacy_runs = [item for item in candidates if not item.get('origin')
@@ -3528,7 +3533,7 @@ def run(args, root):
         if unsaved:
             # The creation goes on where it stopped: with its ID, its line and the receipt it froze then.
             task_id = unsaved[0]['task_id']
-            origin_path = task_path(root, task_id).parent / 'owner-request.json'
+            origin_path = task_files(root, task_id) / 'owner-request.json'
             origin = quota.owner_request(origin_path, args.owner, args.action_id)
             if (origin['receipt_sha256'] != unsaved[0]['origin_receipt_sha256']
                     or origin['receipt']['source_sha256'] != receipt['source_sha256']):
@@ -3567,7 +3572,7 @@ def run(args, root):
         if args.linear_waiver:
             task["history"][-1]["linear_waiver"] = {
                 "owner": args.owner, "reason": args.linear_waiver}
-        directory = task_path(root, task_id).parent
+        directory = task_files(root, task_id)
         placement.directory(directory, create=True)
         frozen = agy.read_regular(origin_path, limit=1024 * 1024)
         if hashlib.sha256(frozen).hexdigest() != origin['receipt_sha256']:
@@ -3728,7 +3733,7 @@ def run(args, root):
                 raise ValueError('agy requires its frozen default plan')
             agy.verify_frozen_plan(root, task, attempt, placement.owner_epoch(task))
             freeze_launch_request(task, attempt, args.prompt)
-            log = task_path(root, task['id']).parent / ('agy-cli-%s.log' % attempt['number'])
+            log = task_files(root, task['id']) / ('agy-cli-%s.log' % attempt['number'])
             trusted = placement.verified_cos_worktree(attempt['execution_context']['execution_cwd'])
             attempt['trusted_worktree'] = trusted
             argv = agy.launch_argv(plan['argv'][0], attempt['model'], attempt['effort'], log,
@@ -3796,7 +3801,7 @@ def run(args, root):
                             'from_owner': old_owner, 'to_owner': args.to, 'from_epoch': old_epoch,
                             'to_epoch': placement.owner_epoch(task),
                             'facts_sha256': hashlib.sha256(placement.compact(workspace['facts']).encode()).hexdigest()}
-                path = task_path(root, task['id']).parent / ('workspace-transfer-' + uuid.uuid4().hex + '.json')
+                path = task_files(root, task['id']) / ('workspace-transfer-' + uuid.uuid4().hex + '.json')
                 transfer_path, digest = placement.receipt(path, transfer)
                 transfers.append({'path': transfer_path, 'sha256': digest})
                 placement.verify_workspace_binding(root, task, Path.home())
@@ -3831,7 +3836,7 @@ def run(args, root):
         if task.get('state') not in {'queued', 'retry', 'needs-user'}:
             raise ValueError('workspace attachment requires an idle task state')
         path = args.receipt
-        directory = task_path(root, task['id']).parent
+        directory = task_files(root, task['id'])
         if not path.is_absolute() or path.parent != directory:
             raise ValueError('workspace receipt must be inside this task directory')
         raw = agy.read_regular(path, limit=1024 * 1024)
@@ -3883,7 +3888,7 @@ def run(args, root):
         if args.selection_file:
             if args.plan_sha256 or not re.fullmatch(r'[a-f0-9]{64}', str(args.selection_sha256 or '')):
                 raise ValueError('selection registration requires its exact SHA-256')
-            directory = task_path(root, task['id']).parent
+            directory = task_files(root, task['id'])
             if not args.selection_file.is_absolute() or not args.selection_file.is_relative_to(directory):
                 raise ValueError('selection request must be inside this task directory')
             raw = agy.read_regular(args.selection_file, limit=1024 * 1024)
@@ -3938,7 +3943,7 @@ def run(args, root):
             repository_key(Path(task['source_cwd']), deadline=deadline - 2)
         except (OSError, subprocess.SubprocessError, KeyError) as error:
             raise ValueError('task repository context is unavailable') from error
-        directory = task_path(root, task['id']).parent
+        directory = task_files(root, task['id'])
         if not args.plan.is_absolute() or not args.plan.is_relative_to(directory):
             raise ValueError('prepared quota plan must be inside this task directory')
         plan_bytes = agy.read_regular(args.plan, limit=1024 * 1024)
@@ -4074,7 +4079,7 @@ def run(args, root):
         is_screen = args.screen_ref is not None
         is_rollout = args.rollout_sha256 is not None
         if is_screen:
-            if (not args.screen_ref.is_absolute() or args.screen_ref.parent != task_path(root, task['id']).parent
+            if (not args.screen_ref.is_absolute() or args.screen_ref.parent != task_files(root, task['id'])
                     or not args.screen_sha256):
                 raise ValueError('screen evidence must be a hashed task-local file')
             screen = agy.read_regular(args.screen_ref, limit=16 * 1024 * 1024)
@@ -4185,7 +4190,7 @@ def run(args, root):
         raw = json.dumps(request, ensure_ascii=False, sort_keys=True).encode() + b'\n'
         if len(raw) > 1024 * 1024:
             raise ValueError('quota question exceeds the evidence limit')
-        request_path = task_path(root, task['id']).parent / ('quota-question-' + str(generation) + '.json')
+        request_path = task_files(root, task['id']) / ('quota-question-' + str(generation) + '.json')
         try:
             fd = os.open(request_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         except FileExistsError:
@@ -4226,7 +4231,7 @@ def run(args, root):
         if not exclusions or hold.get('state') == 'active':
             raise ValueError('continuation requires exclusions and no active policy hold')
         path = args.file
-        if not path.is_absolute() or path.parent != task_path(root, task['id']).parent:
+        if not path.is_absolute() or path.parent != task_files(root, task['id']):
             raise ValueError('continuation plan must be task-local')
         verifier = getattr(placement, 'verify_continuation_source', None)
         if verifier is None:
@@ -4254,7 +4259,7 @@ def run(args, root):
             raise ValueError('policy dialog requires a native attempt')
         attempt = task['attempts'][-1]
         path = args.screen_ref
-        if not path.is_absolute() or path.parent != task_path(root, task['id']).parent:
+        if not path.is_absolute() or path.parent != task_files(root, task['id']):
             raise ValueError('policy screen evidence must be task-local')
         raw = agy.read_regular(path, limit=16 * 1024 * 1024)
         digest = hashlib.sha256(raw).hexdigest()
@@ -4356,7 +4361,7 @@ def run(args, root):
         if hold.get('state') != 'active' or hold.get('source') not in {'exclusion_violation', 'native_policy'}:
             raise ValueError('policy question requires an active policy hold')
         path = args.request_file
-        if not path.is_absolute() or not path.is_relative_to(task_path(root, task['id']).parent):
+        if not path.is_absolute() or not path.is_relative_to(task_files(root, task['id'])):
             raise ValueError('policy question request must be inside the task directory')
         raw = agy.read_regular(path, limit=1024 * 1024)
         digest = hashlib.sha256(raw).hexdigest()
@@ -4442,7 +4447,7 @@ def run(args, root):
                 or episode.get('hold_generation') != (task.get('policy_hold') or {}).get('generation')):
             raise ValueError('quota clearance requires the current pending episode')
         path = args.inspection_file
-        if not path.is_absolute() or path.parent != task_path(root, task['id']).parent:
+        if not path.is_absolute() or path.parent != task_files(root, task['id']):
             raise ValueError('quota clearance evidence must be task-local')
         raw = agy.read_regular(path, limit=1024 * 1024)
         if hashlib.sha256(raw).hexdigest() != args.inspection_sha256:
@@ -4470,7 +4475,7 @@ def run(args, root):
                 or episode.get('hold_generation') != (task.get('policy_hold') or {}).get('generation')):
             raise ValueError('quota episode exclusions or policy generation changed')
         request_path = Path(episode.get('request_path') or '')
-        if not request_path.is_absolute() or request_path.parent != task_path(root, task['id']).parent:
+        if not request_path.is_absolute() or request_path.parent != task_files(root, task['id']):
             raise ValueError('quota question request path is invalid')
         request_bytes = agy.read_regular(request_path, limit=1024 * 1024)
         if hashlib.sha256(request_bytes).hexdigest() != episode.get('request_sha256'):
@@ -4744,7 +4749,7 @@ def run(args, root):
             "execution_context": {"execution_cwd": task['cwd'], "source_cwd": task.get('source_cwd', task['cwd']),
                                   "workspace_mode": task.get('workspace_mode'), "codex_trust": codex_trust,
                                   "workspace_receipt_sha256": (task.get('workspace_receipt') or {}).get('sha256'),
-                                  "artifact_roots": [str(task_path(root, task['id']).parent), task['cwd'],
+                                  "artifact_roots": [str(task_files(root, task['id'])), task['cwd'],
                                                      work_root],
                                   "read_scope_before": read_scope, "work_root": work_root},
         }
