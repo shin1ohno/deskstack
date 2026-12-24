@@ -144,6 +144,16 @@ class LostRootTest(SwitchCase):
         self.configure(None)
         self.assertEqual(ledger.fold(), self.unified())   # the close did not happen on either side
 
+    def test_a_lost_root_is_an_error_when_every_item_was_opened_in_the_unified_ledger(self):
+        self.configure(self.root)
+        item_id = ledger.open_item("commitment", "Sample Co. invoice")
+        for wrong in (None, self.new_root("not-mounted")):
+            with self.subTest(root=wrong and wrong.name):
+                self.configure(wrong)
+                self.assert_ledger_refuses()
+        self.configure(self.root)
+        self.assertEqual(list(ledger.fold()), [item_id])
+
     def test_after_migrate_a_lost_root_is_an_error_and_the_right_one_works_again(self):
         item_id = ledger.open_item("commitment", "Sample Co. invoice")
         ledger.migrate(str(self.root))
@@ -164,6 +174,83 @@ class LostRootTest(SwitchCase):
             ledger.migrate(str(self.new_root("other")))
         ledger.migrate(str(self.root))
         self.assertEqual(list(ledger.fold()), [item_id])
+
+
+class SwitchedByOldCodeTest(SwitchCase):
+    """A switch made before ledger-root.json existed: imported, configured and written to, and no binding file."""
+
+    def setUp(self):
+        super().setUp()
+        self.done = ledger.open_item("commitment", "Sample Co. invoice")
+        self.other = ledger.open_item("tracking", "Sample Co. parcel")
+        self.import_by_hand()
+        self.configure(self.root)
+        # The old code wrote through the kernel and left no other trace in the state directory.
+        ledger_store.open_items(self.root).close(self.done, "completed", at="2027-01-12T10:20:00+09:00")
+        self.assertEqual(sorted(path.name for path in self.home.iterdir()),
+                         ["config.json", "ledger.jsonl", "ledger.lock"])
+
+    def assert_every_command_refuses(self):
+        rows = store.read_all("ledger")
+        for argv in (("list",), ("show", self.done), ("open", "--kind", "tracking", "--title", "Sample Co. order"),
+                     ("update", self.done, "--json", '{"state": "doing"}'),
+                     ("close", self.done, "--reason", "completed")):
+            with self.subTest(refused=argv[0]):
+                code, out, err = self.cli(*argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(str(self.root), err)   # where the items are, and how to start without them
+                self.assertIn(str(self.home / "ledger-root.json"), err)
+        self.assertEqual(store.read_all("ledger"), rows)
+
+    def test_a_root_lost_after_any_command_does_not_reopen_a_closed_item(self):
+        state = {path.name: path.read_bytes() for path in self.home.iterdir()}
+        first_commands = (("list",), ("show", self.done), ("open", "--kind", "tracking", "--title", "Sample Co. order"),
+                          ("update", self.other, "--json", '{"state": "doing"}'))
+        for number, argv in enumerate(first_commands):
+            with self.subTest(first=argv[0]), tempfile.TemporaryDirectory(dir=self.base) as home, \
+                    mock.patch.dict(os.environ, {"DESKSTACK_HOME": home}), mock.patch.object(self, "home", Path(home)):
+                for name, content in state.items():
+                    (self.home / name).write_bytes(content)
+                code, _, err = self.cli(*argv)
+                self.assertEqual(code, 0, err)
+                for wrong in (None, self.new_root(f"not-mounted-{number}")):
+                    self.configure(wrong)
+                    self.assert_every_command_refuses()
+                self.configure(self.root)
+                self.assertTrue(ledger.fold()[self.done]["closed"])
+
+    def test_a_refused_migrate_also_remembers_the_root(self):
+        store.append("ledger", {"v": 2, "record": "item", "at": "2027-01-12T10:30:00+09:00", "op": "update",
+                                "item_id": self.done, "seq": 2, "state": "doing"})
+        self.assert_refused_naming(self.done, "migrate")
+        self.configure(None)
+        self.assert_every_command_refuses()
+
+    def test_a_root_that_cannot_be_remembered_is_an_error(self):
+        with mock.patch.object(os, "replace", side_effect=OSError(28, "No space left on device")):
+            code, out, err = self.cli("list")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(str(self.home / "ledger-root.json"), err)
+        self.assertEqual(self.cli("list")[0], 0)
+
+    def test_a_wrong_root_is_not_remembered_and_the_right_one_works_again(self):
+        self.configure(self.new_root("not-mounted"))
+        self.assertEqual(self.cli("list")[0], 0)
+        opened = ledger.open_item("tracking", "Sample Co. order")
+        ledger.update(opened, state="doing")
+        self.configure(self.root)
+        self.assertTrue(ledger.fold()[self.done]["closed"])
+
+    def test_another_item_under_the_same_id_does_not_make_a_root_the_right_one(self):
+        foreign = self.new_root("foreign")
+        ledger_store.open_items(foreign).open("tracking", "Sample Co. visit", item_id=self.done,
+                                              at="2027-01-12T10:30:00+09:00")
+        self.configure(foreign)
+        self.assertEqual(self.cli("list")[0], 0)
+        self.configure(self.root)
+        self.assertTrue(ledger.fold()[self.done]["closed"])
+        self.configure(None)
+        self.assert_every_command_refuses()   # and names the right root
 
 
 class MigrateTest(SwitchCase):
@@ -355,6 +442,41 @@ class MigrateTest(SwitchCase):
         self.assertEqual(receipt["kept_unified"], [item_id])
         self.assertEqual(Path(receipt["archive"]).read_bytes(), rows)
         self.assertEqual((ledger.fold()[item_id]["state"], ledger.fold()[item_id]["closed"]), ("doing", False))
+
+    def test_two_different_items_under_one_id_stop_the_move_before_any_write(self):
+        for name, unified_at in (("ledger.jsonl is older", "2027-01-12T10:30:00+09:00"),
+                                 ("ledger.jsonl is newer", "2027-01-12T09:30:00+09:00")):
+            with self.subTest(name), tempfile.TemporaryDirectory(dir=self.base) as home, \
+                    mock.patch.dict(os.environ, {"DESKSTACK_HOME": home}):
+                root = self.new_root(name.replace(" ", "-"))
+                item_id = ledger.open_item("commitment", "Sample Co. invoice")
+                unified = ledger_store.open_items(root)
+                unified.open("tracking", "Sample Co. visit", item_id=item_id, at=unified_at)
+                rows, events = store.path("ledger").read_bytes(), unified.events()
+                self.assert_refused_naming(item_id, "migrate", "--root", str(root))
+                self.assertEqual((store.path("ledger").read_bytes(), unified.events()), (rows, events))
+                self.assertFalse((Path(home) / "config.json").exists())
+                code, out, err = self.cli("migrate", "--root", str(root), "--keep-unified", item_id)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(out)["kept_unified"], [item_id])
+                self.assertEqual(ledger.fold()[item_id]["title"], "Sample Co. visit")
+
+    def test_a_read_that_meets_the_rename_shows_the_moved_items(self):
+        # The whole move happens when the reader is about to open ledger.jsonl.
+        item_id = ledger.open_item("commitment", "Sample Co. invoice")
+        real_open, moved = Path.open, []
+
+        def open_after_the_move(path, *args, **kwargs):
+            if path.name == "ledger.jsonl" and not moved:
+                moved.append(True)
+                ledger.migrate(str(self.root))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", open_after_the_move):
+            code, out, err = self.cli("list")
+        self.assertTrue(moved)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual([item["item_id"] for item in json.loads(out)], [item_id])
 
     def test_a_later_ledger_jsonl_gets_an_archive_of_its_own(self):
         ledger.open_item("commitment", "Sample Co. invoice")
