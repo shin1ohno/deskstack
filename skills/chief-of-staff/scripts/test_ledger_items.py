@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -230,6 +231,33 @@ class FilesLogTests(Scratch):
         with self.assertRaises(ValueError):
             self.ledger(store).open("tracking", "another")
         self.assertEqual(log.read_bytes(), held)
+
+
+    def test_a_read_during_an_append_waits_for_the_whole_line(self):
+        store = self.files_store()
+        item = self.ledger(store).open("tracking", "Sample Co. watch")["item_id"]
+        real_write, seen = os.write, []
+
+        def read():
+            try:
+                seen.append(len(self.files_store().item_events()))
+            except ValueError as error:
+                seen.append(error)
+
+        reader = threading.Thread(target=read)
+
+        def in_two_steps(descriptor, data):
+            if reader.ident is not None or not data.endswith(b"}\n"):
+                return real_write(descriptor, data)
+            half = real_write(descriptor, data[:len(data) // 2])
+            reader.start()
+            reader.join(timeout=0.5)   # a reader that waits for this writer is still there afterwards
+            return half + real_write(descriptor, data[half:])
+
+        with mock.patch.object(os, "write", in_two_steps):
+            self.ledger(store).update(item, state="doing")
+        reader.join(timeout=30)
+        self.assertEqual(seen, [2])
 
 
 class StaleWriterTests(Scratch):
