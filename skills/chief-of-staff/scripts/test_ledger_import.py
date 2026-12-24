@@ -4,14 +4,17 @@ import argparse
 import collections
 import contextlib
 import hashlib
+import http.server
 import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
+import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -152,6 +155,80 @@ class ImportExportTests(unittest.TestCase):
         report = conservation.run_all(self.frozen, self.store, self.blobs, self.work / "read-only")
         self.assertEqual({c["check"]: c["failures"] for c in report["checks"] if not c["pass"]}, {})
         self.assertEqual({c["check"]: c for c in report["checks"]}["C6 lineage"]["spent_compared"], 1)
+
+    def parity(self, endpoint):
+        """Run the checks with this --parity-endpoint: (exit code, calls that reached the table client)."""
+        calls = []
+
+        class Table:
+            def __init__(self, table, *, endpoint):
+                calls.append(("open", endpoint))
+
+            def delete_table(self):
+                calls.append(("delete_table", None))
+                raise SystemExit(0)  # the first table call; the rest of the check needs a server
+
+        with mock.patch("item_store.DynamoItemStore", Table), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as ended:
+            conservation.main(["--frozen", str(self.frozen), "--store", "sqlite:" + str(self.db), "--blobs",
+                               str(self.blobs), "--work", str(self.work / "parity"), "--parity-endpoint", endpoint])
+        return ended.exception.code, calls
+
+    def test_a_parity_endpoint_on_another_host_is_refused_before_any_table_call(self):
+        """The parity check deletes and re-creates its table, so it may only reach a server on this machine."""
+        near, far = "127.0.0.1", "sample.example"
+        hosts = ("dynamodb." + far, "192.0.2." "1:8000", near + "." + far, "localhost." + far, near + "@" + far,
+                 near + ":8000@" + far, far + "@" + near, "0.0.0.0:8000", "[2001:db8::1]:8000", "", "[::1",
+                 # a parser that reads only the brackets takes these for ::1; the connection goes to the whole name
+                 "[::1]." + far, far + "[::1]", "[::1]" + far + ":8000",
+                 near + ":", near + ":x", "localhost:80:80", "127.0.0.256", "127.1", "[::1%25lo]", "[::ffff:" + near + "]")
+        for endpoint in (*("http://" + host for host in hosts), "https://" + far, "ftp://" + near, near + ":8000"):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(self.parity(endpoint), (2, []))
+                self.assertFalse((self.work / "parity").exists())
+
+    def test_a_parity_endpoint_on_this_machine_reaches_the_table(self):
+        for endpoint in ("http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000", "http://127.0.0.1",
+                         "http://localhost", "http://[::1]", "http://" + "127.8." "9.10:8000"):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(self.parity(endpoint), (0, [("open", endpoint), ("delete_table", None)]))
+
+    def listen(self):
+        """A server on a loopback port that refuses every table call: (its port, the calls it received)."""
+        calls = []
+
+        class Refuses(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                calls.append(self.headers["X-Amz-Target"].rpartition(".")[2])
+                body = b'{"__type": "x#AccessDeniedException"}'
+                self.send_response(400)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refuses)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1], calls
+
+    def test_the_parity_calls_never_go_through_a_proxy(self):
+        """A proxy would send them to whatever runs on the loopback address of its own machine."""
+        (table, reached), (proxy, proxied) = self.listen(), self.listen()
+        urllib.request.install_opener(None)  # an opener made earlier has read the environment already
+        self.addCleanup(urllib.request.install_opener, None)
+        environment = {name: value for name, value in os.environ.items() if not name.lower().endswith("_proxy")}
+        environment["http_proxy"] = environment["all_proxy"] = f"http://127.0.0.1:{proxy}"
+        with mock.patch.dict(os.environ, environment, clear=True), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(model.Rejected):
+            conservation.main(["--frozen", str(self.frozen), "--store", "sqlite:" + str(self.db), "--blobs",
+                               str(self.blobs), "--work", str(self.work / "parity"),
+                               "--parity-endpoint", f"http://127.0.0.1:{table}"])
+        self.assertEqual((reached, proxied), (["DeleteTable"], []))
 
     def test_each_negative_control_fails_its_check(self):
         outcomes = conservation.negative_controls(self.frozen, str(self.db), self.blobs, self.work / "neg")

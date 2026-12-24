@@ -629,6 +629,20 @@ def _link_or_copy(src, dst):
         shutil.copy2(src, dst)
 
 
+def setup_root(runner):
+    """The setup checkout that holds this runner. Anywhere else, one line on stderr and exit 2.
+
+    The runners copy files of that checkout. In another layout the same levels up are a directory outside the
+    checkout, such as the parent of a home directory, so each runner calls this before it copies or writes."""
+    scripts=Path(runner).resolve().parent
+    root=Path(os.path.normpath(scripts/'../../../../../..'))
+    if scripts!=root/C/'scripts' or not (root/'cookbooks/claude-code/chief-of-staff-skill.rb').is_file():
+        print(f'{Path(runner).name}: run this from a setup checkout that holds the skill at {C}; nothing was copied',
+              file=sys.stderr)
+        raise SystemExit(2)
+    return root
+
+
 def shard(text):
     """The slice of shard K of N for "K/N": it deals the rows to the N shards one at a time."""
     index, count = (int(part) for part in text.split('/'))
@@ -654,11 +668,10 @@ def main():
     cli.add_argument('--gate',action='append',help='Run selected gate prefixes during diagnosis.')
     cli.add_argument('--jobs',type=int,default=min(8,os.cpu_count() or 1))
     cli.add_argument('--shard',type=shard,default='1/1',help='Run part K of N of the selected gates, as K/N.')
-    args=cli.parse_args();args.output.mkdir(parents=True,exist_ok=False,mode=0o700)
+    args=cli.parse_args();repo=setup_root(__file__)
+    args.output.mkdir(parents=True,exist_ok=False,mode=0o700)
     if args.jobs < 1:
         raise ValueError('--jobs must be positive')
-    skill=Path(__file__).resolve().parents[1]
-    repo=skill.parents[4]
     rows=[r for r in GATES if not args.gate or any(r['id'].startswith(g) for g in args.gate)][args.shard]
     skipped=left_out(rows)
     if skipped:print('left out, they need a later Python:',*skipped,flush=True)

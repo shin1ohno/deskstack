@@ -357,7 +357,8 @@ python3 <skill-dir>/scripts/pr_gate.py open <task-id> --owner <verified-owner> \
   --body-file <file> --authorization <file> [--also-require <advisory check>]
 ```
 
-`open` refuses a non-default base (no stacked PRs), a pushed head other than
+`open` refuses a non-default base (no stacked PRs), no required check (name one
+with `--also-require`), a pushed head other than
 `--sha`, a branch that does not merge cleanly with origin/main (merge it forward,
 re-test), a file overlap with an open CoS PR (wait until it closes) and a second
 PR for the branch; it never opens a draft. Its guard merges with `--squash
