@@ -22,8 +22,10 @@ This page is reference for the scripted half. The model's steps live in
 
 ## When a run starts
 
-A timer calls `deskstack loops run`. The command starts a loop when all of
-these hold:
+One timer, registered with `deskstack setup register`, calls
+`deskstack setup tick` every ten minutes. That command brings the approved loops
+in `env.json` up to date and calls `deskstack loops run`, which starts a loop
+when all of these hold:
 
 - The loop is `implemented` in `config/loops.json`, approved in `env.json`,
   and not switched off.
@@ -82,8 +84,8 @@ These commands make the check before they write: `l1 tick`, `l1 notify`,
 `l1 brief`, `l1 answer`, `digest flush`, `ingest begin|save|fail|end`,
 `decide record`, `ledger open|update|close`, `board --fold`,
 `board --format agent-board-html`, `journal end`, `env probe` and
-`setup ask|approve|register`. `loops end` ends only the run it names, and
-refuses when `DESKSTACK_RUN` names another one.
+`setup ask|approve|decline|register|unregister`. `loops end` ends only the run
+it names, and refuses when `DESKSTACK_RUN` names another one.
 `loops off` and `loops on` refuse a number that is not the current run of that
 loop, and they always work without one. A command that belongs to no single
 loop holds the lock of the loop whose run `DESKSTACK_RUN` names. Without
