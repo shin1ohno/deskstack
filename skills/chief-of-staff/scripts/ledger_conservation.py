@@ -11,6 +11,9 @@ Usage:
   ledger_conservation.py --freeze <dir> --to files:<dir> [--out <json>]
   ledger_conservation.py --frozen <dir> --service --tasks-only [--pace <seconds>] [--out <json>]
 
+--parity-endpoint names a DynamoDB Local server on this machine. C12 deletes and re-creates --parity-table there, so an
+endpoint whose host is not localhost or a loopback address is refused before anything runs (exit 2).
+
 --freeze makes the frozen copy: the files that the importer reads, and no others. C10 compares every file, so it fails
 on a copy that holds more, such as an envelope-1.fixed.json. It counts the files left out of the directories that the
 importer reads from; --out names them. The work trees below a task directory are not searched.
@@ -31,11 +34,13 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
 import sqlite3
 import sys
+from urllib.parse import urlsplit
 
 import ledger_model as model
 from ledger_export import PACE_SECONDS, empty_directory, export_ledger, with_service, write_file
@@ -635,6 +640,17 @@ def write_report(out, report):
         Path(out).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def on_this_machine(endpoint):
+    """True for an http(s) URL whose host is `localhost` or a literal loopback address, without a user part."""
+    try:
+        parts = urlsplit(endpoint)
+        if parts.scheme not in ("http", "https") or "@" in parts.netloc or not parts.hostname:
+            return False
+        return parts.hostname == "localhost" or ipaddress.ip_address(parts.hostname).is_loopback
+    except ValueError:  # not a URL, or a host name that is no address
+        return False
+
+
 def freeze_main(args):
     report = freeze(args.freeze, args.to[len("files:"):])
     write_report(args.out, report)
@@ -667,11 +683,14 @@ def main(argv=None):
     cli.add_argument("--store")
     cli.add_argument("--blobs")
     cli.add_argument("--work")
-    cli.add_argument("--parity-endpoint")
+    cli.add_argument("--parity-endpoint", metavar="URL",
+                     help="a DynamoDB Local server on this machine; --parity-table is deleted and re-created there")
     cli.add_argument("--parity-table", default="cos-ledger-c12")
     cli.add_argument("--negative-controls", action="store_true")
     cli.add_argument("--out")
     args = cli.parse_args(argv)
+    if args.parity_endpoint and not on_this_machine(args.parity_endpoint):
+        cli.error("--parity-endpoint must name localhost or a loopback address: its table is deleted")
     if args.freeze is not None:
         if args.frozen or args.service or args.store or not (args.to or "").startswith("files:"):
             cli.error("--freeze <dir> goes with --to files:<dir>")
