@@ -1,15 +1,23 @@
 """GT03: the same notice is delivered once."""
 
+import contextlib
+import io
+import json
 import multiprocessing
 import os
 import signal
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
-from tests import REPO_ROOT  # noqa: F401
-from deskstack import notices, store
+from tests import REPO_ROOT, load_script, run_hook
+from deskstack import ledger, notices, store
+from deskstack.loops import lease
 
 FORK = multiprocessing.get_context("fork")
 WAIT = 30  # seconds before a stuck process fails the test
@@ -134,6 +142,181 @@ class NoticesTest(unittest.TestCase):
         holder.kill()
         self.assertTrue(results.get(timeout=WAIT))
         claimer.join(WAIT)
+
+
+class SessionCase(unittest.TestCase):
+    NOW = "2027-01-12T10:00:00+09:00"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"DESKSTACK_HOME": tmp.name, "DESKSTACK_NOW": self.NOW,
+                                           "CLAUDE_CODE_SESSION_ATTENDED": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("DESKSTACK_RUN", None)
+
+
+class SessionNoticeTest(SessionCase):
+    """The SessionStart and UserPromptSubmit hooks show what was queued, once."""
+
+    LINE = "見積りの返事が届きました"
+
+    def queue(self):
+        notices.enqueue("L3", "l3:mail:t-9", notices.state_hash({"n": 1}), "on_open", self.LINE, {"kind": "always"})
+
+    def shown(self, name="SessionStart", session="one", **env):
+        codes, outputs, said = run_hook({"hook_event_name": name, "session_id": session}, **env)
+        self.assertEqual((codes, said), ([0], ""))
+        for out in outputs:
+            self.assertEqual(out["hookSpecificOutput"]["hookEventName"], name)
+            self.assertIn(out["systemMessage"], out["hookSpecificOutput"]["additionalContext"])
+        return [out["systemMessage"] for out in outputs]
+
+    def test_a_queued_notice_is_shown_once_with_the_time_of_the_check(self):
+        self.assertEqual(self.shown(), [])
+        self.queue()
+        [text] = self.shown("UserPromptSubmit")
+        self.assertIn(self.LINE, text)
+        self.assertIn(self.NOW, text)
+        self.assertEqual(self.shown("UserPromptSubmit") + self.shown(session="two"), [])
+
+    def test_two_sessions_that_open_together_show_it_once(self):
+        self.queue()
+        with ThreadPoolExecutor(6) as pool:
+            texts = list(pool.map(lambda n: self.shown(session=str(n)), range(6)))
+        self.assertEqual(sum(map(len, texts)), 1)
+
+    def test_a_session_that_nobody_watches_leaves_the_notice(self):
+        self.queue()
+        for env in ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, {"DESKSTACK_RUN": "1"},
+                    {"CLAUDE_CODE_SESSION_ATTENDED": None, "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.shown(**env), [])
+        self.assertEqual(len(self.shown()), 1)
+
+    def test_a_flush_that_cannot_get_its_turn_gives_up_and_loses_nothing(self):
+        self.queue()
+        started = time.monotonic()
+        with lease.writing("L1"):
+            codes, outputs, said = run_hook({"hook_event_name": "SessionStart", "session_id": "one"})
+        self.assertLess(time.monotonic() - started, WAIT)
+        self.assertEqual((codes, outputs), ([1], []))
+        self.assertIn("GT27", said)
+        self.assertEqual(len(self.shown()), 1)
+
+    def test_more_notices_than_claude_code_shows_at_once_come_in_parts(self):
+        lines = [f"{n:02d} " + "\U0001f4c5" * 290 for n in range(40)]  # each sign counts twice in Claude Code
+        for n, line in enumerate(lines):
+            notices.enqueue("L3", f"l3:mail:t-{n}", notices.state_hash(n), "on_open", line, {"kind": "always"})
+        seen = []
+        while notices.pending():
+            left = len(notices.pending())
+            _, [out], _ = run_hook({"hook_event_name": "UserPromptSubmit", "session_id": "one"})
+            for text in (out["systemMessage"], out["hookSpecificOutput"]["additionalContext"]):
+                self.assertLessEqual(len(text.encode("utf-16-le")) // 2, 10_000)
+            told = [line for line in lines if line in out["systemMessage"]]
+            self.assertEqual(len(told), left - len(notices.pending()))
+            if notices.pending():
+                self.assertIn(f"ほか {len(notices.pending())} 件", out["systemMessage"])
+            seen += told
+        self.assertEqual(seen, lines)
+
+    def test_a_host_without_deskstack_state_gets_none(self):
+        missing = self.home / "none"
+        self.assertEqual(self.shown(DESKSTACK_HOME=str(missing)), [])
+        self.assertFalse(missing.exists())
+
+
+class DueTodayTest(SessionCase):
+    """The monitor tells a session that the owner left open what is due today."""
+
+    def setUp(self):
+        super().setUp()
+        [self.entry] = json.loads((REPO_ROOT / "monitors" / "monitors.json").read_text(encoding="utf-8"))
+        self.module = load_script("monitors", "due_today.py")
+
+    def item(self, title, due, **fields):
+        return ledger.open_item("commitment", title, due=due, **fields)
+
+    def told(self):
+        return self.module.due_today()
+
+    def test_it_starts_with_the_secretary_skill_under_the_name_claude_code_gives_it(self):
+        # A skill of a plugin is invoked as <plugin>:<skill>. The bare name never starts the monitor.
+        plugin = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"]
+        self.assertTrue((REPO_ROOT / "skills" / "secretary" / "SKILL.md").is_file())
+        self.assertEqual(self.entry["when"], f"on-skill-invoke:{plugin}:secretary")
+
+    def test_only_what_is_due_today_and_still_open_is_told(self):
+        self.item("見積りの返事", "2027-01-12T15:00:00+09:00")
+        self.item("朝の確認", "2027-01-11T22:00:00+00:00")  # 07:00 today for the owner
+        self.item("明日の資料", "2027-01-13T09:00:00+09:00")
+        self.item("昨日の資料", "2027-01-11T18:00:00+09:00")
+        ledger.close(self.item("済んだ返事", "2027-01-12T16:00:00+09:00"), "completed")
+        lines = self.told()
+        self.assertEqual(len(lines), 2)
+        for line, title, due in zip(lines, ("見積りの返事", "朝の確認"), ("15:00", "07:00")):
+            for part in ("今日が期限", title, due, "10:00 時点"):
+                self.assertIn(part, line)
+        self.assertEqual(self.told(), [])
+
+    def test_a_due_date_that_moved_to_another_time_today_is_told_again(self):
+        item = self.item("見積りの返事", "2027-01-12T15:00:00+09:00")
+        self.assertEqual(len(self.told()), 1)
+        ledger.update(item, due="2027-01-12T17:00:00+09:00")
+        self.assertIn("17:00", self.told()[0])
+
+    def test_a_title_with_line_breaks_stays_one_notification(self):
+        self.item("一行目\n二行目", "2027-01-12T15:00:00+09:00")
+        self.assertNotIn("\n", self.told()[0])
+
+    def test_two_sessions_tell_it_once_and_an_item_added_later_too(self):
+        self.item("見積りの返事", "2027-01-12T15:00:00+09:00")
+        command = self.entry["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(REPO_ROOT))
+        self.assertIn("python3 ", command)
+        command = command.replace("python3 ", f"exec {sys.executable} ", 1)
+        with tempfile.TemporaryFile() as out:
+            monitors = [subprocess.Popen(command, shell=True, stdout=out, env={**os.environ,
+                                         "DESKSTACK_MONITOR_SECONDS": "0.2"}) for _ in range(2)]
+            try:
+                for count, title in enumerate(("見積りの返事", "資料の確認"), start=1):
+                    if count == 2:
+                        self.item(title, "2027-01-12T18:00:00+09:00")
+                    deadline = time.monotonic() + WAIT
+                    while os.fstat(out.fileno()).st_size == 0 or title not in self.text(out):
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.1)
+                time.sleep(0.6)  # both have looked again
+                self.assertEqual([m.poll() for m in monitors], [None, None])
+                self.assertEqual(len(self.text(out).splitlines()), 2)
+            finally:
+                for monitor in monitors:
+                    monitor.kill()
+                    monitor.wait()
+
+    @staticmethod
+    def text(out):
+        return os.pread(out.fileno(), 1 << 16, 0).decode("utf-8")
+
+    def test_a_round_that_fails_does_not_end_the_watch(self):
+        rounds = []
+
+        def sleep(_seconds):
+            rounds.append(1)
+            if len(rounds) == 1:
+                (self.home / "ledger.jsonl").unlink()
+                self.item("見積りの返事", "2027-01-12T15:00:00+09:00")
+            else:
+                raise KeyboardInterrupt
+
+        (self.home / "ledger.jsonl").write_text("{broken\n")
+        out = io.StringIO()
+        with mock.patch.object(time, "sleep", sleep), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            self.module.main()
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
 
 
 if __name__ == "__main__":

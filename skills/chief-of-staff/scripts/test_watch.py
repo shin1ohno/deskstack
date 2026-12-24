@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -700,10 +702,19 @@ class HookSuiteTest(unittest.TestCase):
 
     def test_retirement_hook(self):
         """T34-T40: warn-cos-retirement-due.rb against the real watch.py and tasks.py and a fake hc."""
-        hooks = WATCH.resolve().parents[3] / "hooks"
-        result = subprocess.run(["bash", str(hooks / "test-warn-cos-retirement-due.sh"),
-                                 str(hooks / "warn-cos-retirement-due.rb"), str(WATCH.resolve().parent)],
-                                capture_output=True, text=True, timeout=600)
+        hooks, scripts = WATCH.resolve().parents[3] / "hooks", WATCH.resolve().parent
+        with tempfile.TemporaryDirectory() as extra:
+            # The suite, a file of the setup repository, copies only scripts/*.py and clears the environment. On a
+            # Python without tomllib placement.py also needs tomli/, so the suite gets a python3 that finds it. A
+            # release has the directory (tests/cos/test_deploy_list.py).
+            shutil.copytree(scripts / "tomli", Path(extra) / "tomli", ignore=shutil.ignore_patterns("__pycache__"))
+            python = Path(extra) / "python3"
+            python.write_text("#!/bin/sh\nPYTHONPATH=%s exec %s \"$@\"\n" % (shlex.quote(extra), shlex.quote(sys.executable)))
+            python.chmod(0o755)
+            env = dict(os.environ, PATH=extra + os.pathsep + os.environ["PATH"])
+            result = subprocess.run(["bash", str(hooks / "test-warn-cos-retirement-due.sh"),
+                                     str(hooks / "warn-cos-retirement-due.rb"), str(scripts)],
+                                    capture_output=True, text=True, timeout=600, env=env)
         self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-1000:])
         self.assertRegex(result.stdout, r"passed=\d+ failed=0")
 

@@ -439,6 +439,15 @@ gate('S05-herdr1-predates','attest_herdr1_start',"int(process['start_identity'])
 gate('S05-herdr1-binary','attest_herdr1_start',"intent['native_executable']",AGY,"os.readlink('/proc/%d/exe' % native_worker_foreground(backend, member)['pid'])")
 text_gate('S06-herdr1-recover-route',C+'scripts/tasks_impl.py',"(placement.recover_herdr1_start if herdr1 else placement.recover_hc_start)","placement.recover_hc_start",P+AGY)
 text_gate('S06-herdr1-reconcile-route',C+'scripts/tasks_impl.py',"placement.inspect_herdr1_unknown_start if herdr1 else placement.inspect_hc_unknown_start","placement.inspect_hc_unknown_start",P+AGY)
+# A start whose command was killed becomes an unknown start only after its lease, and never while its process lives.
+KILLED='test_start_killed_right_after_native_creation_is_reconciled_and_recovered'
+HELD='test_start_held_by_a_live_process_is_never_promoted'
+text_gate('S07-promote',C+'scripts/tasks_impl.py',"        placement.promote_abandoned_start(root, task)\n","",P+KILLED)
+gate('S07-promote-lease','promote_abandoned_start',"left > 0",'test_start_inside_its_lease_is_never_promoted')
+gate('S07-promote-holder','promote_abandoned_start',"hc_worker_is_live(holder)",HELD)
+gate('S07-promote-host','promote_abandoned_start',"holder['host'] != socket.gethostname()",HELD)
+gate('S07-promote-journal','promote_abandoned_start',"kinds not in (['start_intent'], ['start_intent', 'ambiguous_start'])",'test_released_start_intent_is_never_promoted')
+gate('S07-promote-once','promote_abandoned_start',"kinds == ['start_intent']",'test_start_promotion_stopped_before_its_save_is_finished_by_the_next_run','True')
 
 # Acceptance checks the recorded start for its controller, not the worker's place.
 ACCEPT='test_accept_needs_the_recorded_start_but_not_a_located_worker'
@@ -629,6 +638,20 @@ def _link_or_copy(src, dst):
         shutil.copy2(src, dst)
 
 
+def setup_root(runner):
+    """The setup checkout that holds this runner. Anywhere else, one line on stderr and exit 2.
+
+    The runners copy files of that checkout. In another layout the same levels up are a directory outside the
+    checkout, such as the parent of a home directory, so each runner calls this before it copies or writes."""
+    scripts=Path(runner).resolve().parent
+    root=Path(os.path.normpath(scripts/'../../../../../..'))
+    if scripts!=root/C/'scripts' or not (root/'cookbooks/claude-code/chief-of-staff-skill.rb').is_file():
+        print(f'{Path(runner).name}: run this from a setup checkout that holds the skill at {C}; nothing was copied',
+              file=sys.stderr)
+        raise SystemExit(2)
+    return root
+
+
 def shard(text):
     """The slice of shard K of N for "K/N": it deals the rows to the N shards one at a time."""
     index, count = (int(part) for part in text.split('/'))
@@ -637,18 +660,31 @@ def shard(text):
     return slice(index - 1, None, count)
 
 
+# Mutants that an older Python cannot kill, with the version each needs. The test of G19-brief runs a hook suite of the
+# setup repository. Its listener expects TimeoutError from a socket timeout, which Python raises since 3.10. Before
+# that the listener stops, and the suite passes whatever the brief sends.
+NEEDS_PYTHON={'G19-brief':(3,10)}
+
+
+def left_out(rows,version=sys.version_info):
+    """The names of the rows that need a later Python than version."""
+    return [r['id'] for r in rows if tuple(version[:2])<NEEDS_PYTHON.get(r['id'],(0,))]
+
+
 def main():
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--output',required=True,type=Path)
     cli.add_argument('--gate',action='append',help='Run selected gate prefixes during diagnosis.')
     cli.add_argument('--jobs',type=int,default=min(8,os.cpu_count() or 1))
     cli.add_argument('--shard',type=shard,default='1/1',help='Run part K of N of the selected gates, as K/N.')
-    args=cli.parse_args();args.output.mkdir(parents=True,exist_ok=False,mode=0o700)
+    args=cli.parse_args();repo=setup_root(__file__)
+    args.output.mkdir(parents=True,exist_ok=False,mode=0o700)
     if args.jobs < 1:
         raise ValueError('--jobs must be positive')
-    skill=Path(__file__).resolve().parents[1]
-    repo=skill.parents[4]
     rows=[r for r in GATES if not args.gate or any(r['id'].startswith(g) for g in args.gate)][args.shard]
+    skipped=left_out(rows)
+    if skipped:print('left out, they need a later Python:',*skipped,flush=True)
+    rows=[r for r in rows if r['id'] not in skipped]
     if not rows:raise ValueError('no selected gates')
     template=args.output/'_template'
     # bin/test-claude-distribution (G23) also reads the vendored pstack cookbook (#1392).

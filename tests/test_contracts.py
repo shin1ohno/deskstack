@@ -46,6 +46,14 @@ class ValidateTest(unittest.TestCase):
     def test_valid_event_record_passes(self):
         self.assertEqual(contracts.validate(calendar_record(), self.schema), [])
 
+    def test_a_fraction_of_a_second_may_have_any_number_of_digits(self):
+        for fraction in (".5", ".456", ".1234567"):
+            with self.subTest(fraction=fraction):
+                record = {**calendar_record(), "at": f"2027-01-13T10:00:00{fraction}Z"}
+                self.assertEqual(contracts.validate(record, self.schema), [])
+        record = {**calendar_record(), "at": "2027-01-13T10:00:61.5Z"}
+        self.assertEqual(len(contracts.validate(record, self.schema)), 1)
+
     def test_discriminator_applies_the_kind_definition(self):
         # An event carrying message data must fail through x-discriminator.
         record = calendar_record()

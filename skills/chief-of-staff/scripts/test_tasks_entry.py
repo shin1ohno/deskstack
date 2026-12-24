@@ -63,6 +63,7 @@ class Scripts(unittest.TestCase):
         for path in SCRIPTS.iterdir():
             if path.is_file() and not path.name.startswith("test_"):
                 shutil.copy2(path, self.scripts / path.name)
+        shutil.copytree(SCRIPTS / "tomli", self.scripts / "tomli", ignore=shutil.ignore_patterns("__pycache__"))
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(("COS_", "PYTHON"))}
         self.env.update(COS_STATE_DIR=str(self.root), COS_LEDGER_CONFIG=str(self.base / "no-config.json"),
                         COS_LEDGER_STATE=str(self.base / "client-state"))
@@ -129,7 +130,7 @@ record = lambda: {"state": "queued", "history": []}
 a, b = record(), record()
 one.event(a, "x"); two.event(b, "x")
 print(json.dumps({"patched": a["updated_at"], "other": b["updated_at"] == "patched", "name": tasks.run.__module__,
-                  "file": one.__file__.rsplit("/", 1)[1], "apart": one.COMMAND is not two.COMMAND,
+                  "file": one.__file__.rsplit("/", 1)[-1], "apart": one.COMMAND is not two.COMMAND,
                   "impl_imported": "tasks_impl" in sys.modules, "program": one.run.__code__.co_filename.rsplit("/", 1)[1]}))
 """)
         self.assertEqual(answer, {"patched": "patched", "other": False, "name": "tasks", "file": "tasks.py",

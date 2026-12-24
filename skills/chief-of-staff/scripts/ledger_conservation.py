@@ -11,6 +11,10 @@ Usage:
   ledger_conservation.py --freeze <dir> --to files:<dir> [--out <json>]
   ledger_conservation.py --frozen <dir> --service --tasks-only [--pace <seconds>] [--out <json>]
 
+--parity-endpoint names a DynamoDB Local server on this machine. C12 deletes and re-creates --parity-table there, so an
+endpoint is refused before anything runs (exit 2) unless its host is localhost, 127.x.x.x or [::1]. The calls go to it
+directly, whatever proxy the environment names.
+
 --freeze makes the frozen copy: the files that the importer reads, and no others. C10 compares every file, so it fails
 on a copy that holds more, such as an envelope-1.fixed.json. It counts the files left out of the directories that the
 importer reads from; --out names them. The work trees below a task directory are not searched.
@@ -34,8 +38,11 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
+from urllib.parse import urlsplit
+import urllib.request
 
 import ledger_model as model
 from ledger_export import PACE_SECONDS, empty_directory, export_ledger, with_service, write_file
@@ -228,7 +235,9 @@ def c4_worker_facts(frozen_root, frozen, store):
                 want[(kind, number)] += count
                 totals[kind] += count
         want_read = Counter({number: count for (kind, number), count in facts.items() if kind == "read"})
-        if want != have or digests != have_digests or want_read != acked:
+        # An empty events file counts zero events. Before Python 3.10 a Counter with a zero count differs from one
+        # without the key; the unary plus drops the zero counts.
+        if +want != +have or digests != have_digests or +want_read != +acked:
             failures.append({"task": task_id})
         totals["state_files"] += len(digests)
         totals["read"] += sum(want_read.values())
@@ -635,6 +644,33 @@ def write_report(out, report):
         Path(out).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+OCTET = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+LOOPBACK = re.compile(rf"(localhost|127(\.{OCTET}){{3}}|\[::1\])(:[0-9]{{1,5}})?")
+
+
+def on_this_machine(endpoint):
+    """True for an http(s) URL whose whole netloc is a loopback host and an optional port.
+
+    The netloc is not split further: urlsplit reads the host of `[::1].name` as ::1, and the connection goes to the
+    whole name.
+    """
+    try:
+        parts = urlsplit(endpoint)
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and LOOPBACK.fullmatch(parts.netloc) is not None
+
+
+@contextlib.contextmanager
+def no_proxy():
+    """urllib connects directly. A proxy would look for the loopback address on its own machine."""
+    urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+    try:
+        yield
+    finally:
+        urllib.request.install_opener(None)
+
+
 def freeze_main(args):
     report = freeze(args.freeze, args.to[len("files:"):])
     write_report(args.out, report)
@@ -655,6 +691,30 @@ def service_main(args):
     return with_service(compare, args.pace)
 
 
+def parity_check(args, store, report):
+    """C12 and its negative control, on a table that is deleted before and after."""
+    from item_store import DynamoItemStore
+    dynamo = DynamoItemStore(args.parity_table, endpoint=args.parity_endpoint)
+    dynamo.delete_table()
+    dynamo.create_table()
+    ids = sorted(frozen_tasks(args.frozen))
+    copied = replay_into(store, dynamo, ids)
+    parity = c12_parity(store, dynamo, ids)
+    parity["events_replayed"] = copied
+    report["checks"].append(parity)
+    pk, sk = store.connection.execute(
+        "SELECT pk, max(sk) FROM items WHERE sk LIKE 'EV#%' GROUP BY pk HAVING count(*) > 1 ORDER BY pk LIMIT 1").fetchone()
+    saved = dynamo.get(pk, sk)
+    dynamo.call("DeleteItem", {"TableName": dynamo.table, "Key": {"pk": {"S": pk}, "sk": {"S": sk}}})
+    negative = c12_parity(store, dynamo, ids)
+    report.setdefault("negative_controls", []).append({
+        "control": "C12 event dropped from dynamodb-local", "injected": f"deleted {pk}/{sk}",
+        "check": negative["check"], "failed_as_required": not negative["pass"],
+        "failure_count": negative["failure_count"]})
+    dynamo.put_if_absent(saved)
+    dynamo.delete_table()
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     cli.add_argument("--freeze", metavar="DIR", help="copy the files of this ledger that the importer reads")
@@ -667,11 +727,14 @@ def main(argv=None):
     cli.add_argument("--store")
     cli.add_argument("--blobs")
     cli.add_argument("--work")
-    cli.add_argument("--parity-endpoint")
+    cli.add_argument("--parity-endpoint", metavar="URL",
+                     help="a DynamoDB Local server on this machine; --parity-table is deleted and re-created there")
     cli.add_argument("--parity-table", default="cos-ledger-c12")
     cli.add_argument("--negative-controls", action="store_true")
     cli.add_argument("--out")
     args = cli.parse_args(argv)
+    if args.parity_endpoint and not on_this_machine(args.parity_endpoint):
+        cli.error("--parity-endpoint must name localhost, 127.x.x.x or [::1]: its table is deleted")
     if args.freeze is not None:
         if args.frozen or args.service or args.store or not (args.to or "").startswith("files:"):
             cli.error("--freeze <dir> goes with --to files:<dir>")
@@ -686,26 +749,8 @@ def main(argv=None):
     store = SqliteItemStore(path, check_modes=False)
     report = run_all(Path(args.frozen), store, args.blobs, args.work)
     if args.parity_endpoint:
-        from item_store import DynamoItemStore
-        dynamo = DynamoItemStore(args.parity_table, endpoint=args.parity_endpoint)
-        dynamo.delete_table()
-        dynamo.create_table()
-        ids = sorted(frozen_tasks(args.frozen))
-        copied = replay_into(store, dynamo, ids)
-        parity = c12_parity(store, dynamo, ids)
-        parity["events_replayed"] = copied
-        report["checks"].append(parity)
-        pk, sk = store.connection.execute(
-            "SELECT pk, max(sk) FROM items WHERE sk LIKE 'EV#%' GROUP BY pk HAVING count(*) > 1 ORDER BY pk LIMIT 1").fetchone()
-        saved = dynamo.get(pk, sk)
-        dynamo.call("DeleteItem", {"TableName": dynamo.table, "Key": {"pk": {"S": pk}, "sk": {"S": sk}}})
-        negative = c12_parity(store, dynamo, ids)
-        report.setdefault("negative_controls", []).append({
-            "control": "C12 event dropped from dynamodb-local", "injected": f"deleted {pk}/{sk}",
-            "check": negative["check"], "failed_as_required": not negative["pass"],
-            "failure_count": negative["failure_count"]})
-        dynamo.put_if_absent(saved)
-        dynamo.delete_table()
+        with no_proxy():
+            parity_check(args, store, report)
     if args.negative_controls:
         report.setdefault("negative_controls", []).extend(negative_controls(Path(args.frozen), path, args.blobs, args.work))
     write_report(args.out, report)

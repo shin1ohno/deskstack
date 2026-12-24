@@ -18,12 +18,13 @@ say so in one line and do nothing else with it.
    its `lines` first, before anything else. Show nothing when `lines` is empty.
 2. Run `deskstack loops begin L1`. For a manual request about one day, add
    `--date YYYY-MM-DD`. If it exits 3, another run of L1 is in
-   progress: say so in one line and stop. Otherwise keep the `run` number and
-   put `DESKSTACK_RUN=<run>` before every `deskstack` command below. Make each
-   call under `reads` with exactly the given `input`, and follow its next
-   pages. Then run `deskstack l1 tick`. For a manual request about one day,
-   run `deskstack l1 tick --date YYYY-MM-DD --trigger manual`, and give
-   `deskstack l1 notify` in step 7 the same `--date`.
+   progress: say so in one line and stop. If it exits 1, this session did not
+   get the turn: say the `error` in one line and stop. Otherwise keep the
+   `run` number and put `DESKSTACK_RUN=<run>` before every `deskstack` command
+   below. Make each call under `reads` with exactly the given `input`, and
+   follow its next pages. Then run `deskstack l1 tick`. For a manual request
+   about one day, run `deskstack l1 tick --date YYYY-MM-DD --trigger manual`,
+   and give `deskstack l1 notify` in step 7 the same `--date`.
 3. If the tick exits 1 with `missing_sources: ["calendar"]`, tell the owner
    in one line that the calendar could not be read in full. If it exits 1
    with `configure` instead, no connector is configured: show that text as it
@@ -56,6 +57,9 @@ say so in one line and do nothing else with it.
 When a command exits 3 and names gate GT27, the turn is over: it passed its
 deadline of 60 minutes, or the loop was switched off. Do not repeat the
 command without the number. Start again at step 2 if the owner still wants it.
+Otherwise run `deskstack loops end L1 --run N --failed`, with the `run` number
+of step 2 as N. After the deadline this session can still only read through its
+connectors until you do so. If this command exits 3, the run is over already.
 
 ## What not to do
 

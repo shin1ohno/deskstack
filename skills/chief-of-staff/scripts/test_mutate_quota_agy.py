@@ -738,7 +738,7 @@ if sys.platform == 'darwin':
     ]
 
 
-REPO = SOURCE.parents[5]
+REPO = Path(os.path.normpath(SOURCE / '../../../../../..'))  # the setup checkout, once main() has checked the layout
 SCRIPTS = Path('cookbooks/claude-code/files/skills/chief-of-staff/scripts')
 # Repository files the focused tests read besides the scripts directory; each
 # mutant gets a private mirror so doc/recipe/workflow gates can be mutated too.
@@ -907,6 +907,17 @@ def shard(text):
     return slice(index - 1, None, count)
 
 
+# Scripts of the setup repository that import tomllib, which Python has since 3.11. The mutants they test change files
+# that only setup has.
+NEEDS_PYTHON = {'script:bin/test-worker-profiles-recipe:': (3, 11)}
+
+
+def left_out(rows, version=sys.version_info):
+    """The names of the rows whose test needs a later Python than version."""
+    return [row[0] for row in rows for target, needed in NEEDS_PYTHON.items()
+            if row[4].startswith(target) and tuple(version[:2]) < needed]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
@@ -915,6 +926,8 @@ def main():
                         help='run only the named mutants (development aid; CI runs all)')
     parser.add_argument('--shard', type=shard, default='1/1', help='run part K of N of the mutants, as K/N')
     args = parser.parse_args()
+    from test_mutate_worker_placement import setup_root  # here: CI loads this file by path, without its directory
+    setup_root(__file__)
     if args.jobs < 1:
         raise ValueError('--jobs must be positive')
     rows = MUTATIONS
@@ -924,6 +937,10 @@ def main():
             raise ValueError('unknown mutation: ' + ', '.join(unknown))
         rows = [row for row in MUTATIONS if row[0] in args.only]
     rows = rows[args.shard]
+    skipped = left_out(rows)
+    if skipped:
+        print('left out, they need a later Python:', *skipped, flush=True)
+    rows = [row for row in rows if row[0] not in skipped]
     if not rows:
         raise ValueError('no mutants in this shard')
     summary = run(args.output, rows, args.jobs)

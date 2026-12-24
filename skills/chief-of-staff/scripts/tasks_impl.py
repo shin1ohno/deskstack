@@ -1211,8 +1211,8 @@ def text(value):
 
 def log_time(record):
     try:
-        moment = datetime.fromisoformat(record["timestamp"])
-    except (KeyError, TypeError, ValueError):
+        moment = datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00"))   # Python 3.9 rejects "Z"
+    except (AttributeError, KeyError, TypeError, ValueError):
         raise ValueError("a counted log entry lacks a valid timestamp") from None
     if moment.tzinfo is None:
         raise ValueError("a counted log entry has a timestamp without a time zone")
@@ -4025,6 +4025,7 @@ def run(args, root):
     elif args.command == 'reconcile-start':
         if not args.owner or not task.get('attempts'):
             raise ValueError('start reconciliation requires the owned current attempt')
+        placement.promote_abandoned_start(root, task)
         herdr1 = start_route(task) == 'herdr1'
         inspect = placement.inspect_herdr1_unknown_start if herdr1 else placement.inspect_hc_unknown_start
         result['reconciliation'] = inspect(root, task, task['attempts'][-1])

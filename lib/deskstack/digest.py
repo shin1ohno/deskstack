@@ -11,6 +11,7 @@ the session, and recorded in notices.jsonl so it is not told again.
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from typing import Callable
 
@@ -71,36 +72,50 @@ def recheck(entry: dict, now: datetime, connectors: dict, ledger_items: dict[str
     return "show"
 
 
+def _width(line: str) -> int:
+    """The characters of a line and its line end as Claude Code counts them, in UTF-16 units."""
+    return len(line.encode("utf-16-le")) // 2 + 1
+
+
 def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
-          moved: Callable[[dict], dict | None] = lambda entry: None) -> dict:
+          moved: Callable[[dict], dict | None] = lambda entry: None, room: int | None = None) -> dict:
     """Check every pending queued notice, close it in the queue, and return what to show.
 
-    Returns {"lines": [...], "shown": [...], "dropped": [{entry, reason}], "unchecked": [...], "moved": [...]}.
+    Returns {"lines": [...], "shown": [...], "dropped": [{entry, reason}], "unchecked": [...], "moved": [...],
+    "left": how many notices stay queued}. They stay when their lines would not fit in `room` characters
+    (the first line of the result, the heading, is not counted). At least one notice is told.
     `moved` says what to tell instead of an entry whose meeting has moved (`loops.l1.moved_notice`). The
     meeting is then told at its time of now, unless the owner was last told that state. `moved` in the result
-    holds the notices that were told this way. A notice whose store cannot be read now is shown with a note
-    that it was not checked, never silently dropped. Each notice is claimed before it is shown, so sessions
-    that open together show it once (GT03).
+    holds the notices that were told this way. A notice whose store cannot be read now, or whose check fails, is
+    shown with a note that it was not checked, never silently dropped. The type of the error goes to stderr. Each
+    notice is claimed before it is shown, so sessions that open together show it once (GT03).
     """
     pending = sorted(notices.pending(), key=lambda q: clock.parse(q["at"]))  # stable: queue order
     latest = {}
     for entry in pending:
         latest[entry["subject_key"]] = entry
     shown, dropped, unchecked, replaced, lines = [], [], [], [], []
-    for entry in pending:
-        verdict = "superseded"
+    left, used = 0, 0
+    for at, entry in enumerate(pending):
+        verdict, current = "superseded", None
         if latest[entry["subject_key"]] is entry:
-            verdict = recheck(entry, now, connectors, ledger_items)
-        try:
-            current = moved(entry) if verdict == "show" else None
-        except ConnectorUnavailable:
-            current, verdict = None, "unknown"
+            try:
+                verdict = recheck(entry, now, connectors, ledger_items)
+                current = moved(entry) if verdict == "show" else None
+            except ConnectorUnavailable:
+                verdict = "unknown"
+            except Exception as exc:  # noqa: BLE001  the notices claimed before this one would be lost
+                print(f"deskstack digest: {type(exc).__name__} in the check of a notice", file=sys.stderr)
+                verdict = "unknown"
         if current and current["line"] is None:
             verdict = "superseded"
         line = current["line"] if current else entry["line"]
         if verdict == "unknown":
             line = f"{line}（今の状態は未確認）"
         reason = verdict if verdict in ("resolved", "superseded") else None
+        if reason is None and room is not None and lines and used + _width(line) > room:
+            left = len(pending) - at
+            break
         if reason is None and notices.claim(entry["loop"], entry["subject_key"], (current or entry)["state_hash"],
                                             "on_open", line[:300]) is None:
             reason = "already_notified"
@@ -114,6 +129,8 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
             replaced.append(current)
         shown.append(entry)
         lines.append(line)
+        used += _width(line)
     if lines:
         lines.insert(0, f"閉じていた間の動き {len(lines)} 件（{clock.stamp(now)} に確認）")
-    return {"lines": lines, "shown": shown, "dropped": dropped, "unchecked": unchecked, "moved": replaced}
+    return {"lines": lines, "shown": shown, "dropped": dropped, "unchecked": unchecked, "moved": replaced,
+            "left": left}

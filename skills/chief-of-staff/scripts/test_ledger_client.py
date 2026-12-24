@@ -102,6 +102,16 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(client.ConfigError):
                 client.read_config(self.path)
 
+    def test_sqlite_is_read_for_a_work_boundary_and_refused_otherwise(self):
+        work = {"schema": 1, "boundary": "work", "backend": "sqlite", "path": "~/ledger.sqlite3"}
+        self.assertEqual(self.read_on("lab-dev", work), work)
+        self.assertEqual(self.read_on("work-cloud", work), work)
+        for change in ({"boundary": "personal"}, {"boundary": None}, {"boundary": "Work"}, {"boundary": ["work"]},
+                       {"backend": "SQLite"}, {"backend": ["sqlite"]}, {"backend": None}, {"backend": "dynamodb"},
+                       {"path": None}, {"path": "ledger.sqlite3"}, {"reads": "remote"}, {"urls": URL}):
+            with self.subTest(change=change), self.assertRaises(client.ConfigError):
+                self.read_on("lab-dev", {**work, **change})
+
     def test_a_live_config_with_backend_remote_is_refused(self):
         """No host runs with the service as the authority yet; only the test transport may select it."""
         inproc = {**CONFIG, "backend": "remote", "transport": "inproc", "inproc_store": "/tmp/x"}

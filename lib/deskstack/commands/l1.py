@@ -91,10 +91,14 @@ def sweep_packets(now: datetime) -> None:
         except ValueError:
             continue
         if past:
-            shutil.rmtree(folder, onexc=_already_gone)
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(folder, onexc=_already_gone)
+            else:
+                shutil.rmtree(folder, onerror=_already_gone)
 
 
 def _already_gone(_function, _path, error) -> None:
+    error = error if isinstance(error, BaseException) else error[1]  # onerror passes exc_info
     if not isinstance(error, FileNotFoundError):  # another process sweeps the same folder
         raise error
 

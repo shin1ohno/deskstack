@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chief of Staff PR window gate: a pull request is open 10 minutes, at most 25 while required checks run.
+"""Chief of Staff PR window gate: a pull request is open 10 minutes, at most 25 while checks run.
 
 The pull request is the last step of a task. Review and the full tests run on the
 pushed branch head first; the controller then opens the pull request through
@@ -11,7 +11,8 @@ this script, which merges it at green or closes it, keeping the branch.
 branch, the branch is pushed and its remote head equals --sha, the branch
 merges cleanly with origin/<base>, no open Chief of Staff pull request (a ledger
 `pr` entry with neither a merge nor a close) shares a file with it, no pull
-request is already open for the branch, and controller mode names an existing
+request is already open for the branch, at least one check is required (by the
+base branch's ruleset or --also-require), and controller mode names an existing
 authorization file. It then runs `gh pr create` (never a draft), records the
 pull request with its deadline (createdAt + 10 minutes) through `tasks.py pr`,
 and starts a detached guard whose pid and log sit in the task directory. Its
@@ -26,11 +27,12 @@ merged` only after the pull request reads MERGED. It closes the pull request
 with `gh pr close` (never --delete-branch) and records `tasks.py pr-closed` at
 once on a failed required check, a head change, a conflict (DIRTY) or a draft,
 and otherwise at the end of the window (owner decision 2026-12-12). The window
-ends at createdAt + 9:30, unless a required check is reported: while one is
-queued or running and none has failed, or once all are green (the merge guards,
-the owner's merge in owner mode, can still settle), the pull request stays open
-up to the cap, createdAt + 24:30. With no required check reported, or required
-checks that cannot be read, the 10-minute window holds. Owner mode never merges.
+ends at createdAt + 9:30, unless no required check has failed and any check is
+queued or running (a required verdict job does not exist until the jobs it needs
+have ended), or all required ones are green (the merge guards, the owner's merge
+in owner mode, can still settle): then the pull request stays open up to the cap,
+createdAt + 24:30. With no check running, or required checks that cannot be read,
+the 10-minute window holds. Owner mode never merges.
 Each outcome also appends one journal line and one event that wakes the owner's
 `watch.py run`.
 
@@ -42,7 +44,7 @@ per controller wake by `watch.py run`; there is no timer.
 
 `pr_gate.py report --repo R [--no-ci]` lists open pull requests with age and
 ledger tie. It exits 1 when an armed pull request is past its window (its
-deadline, or its cap while the required checks extend it), else 2
+deadline, or its cap while the checks extend it), else 2
 when the p90 wall time of the required checks over the last 20 pull-request
 runs exceeds 8.5 minutes.
 """
@@ -387,13 +389,16 @@ def check_state(rollup, names):
 
 
 def extends(rollup, names):
-    """True when the required checks keep the window open past createdAt + 9:30, up to the cap: none has failed
-    and one is queued or running, or all are green. False when none is known or reported (the 10-minute
-    window), when one failed, or when the only unfinished ones were never reported."""
+    """True when the checks keep the window open past createdAt + 9:30, up to the cap: no required one has
+    failed, and all are green or any check on the head is queued or running. That check need not be a required
+    one: GitHub creates a job, such as a required verdict, only when the jobs it needs have ended. False when
+    no required check is known, when one failed, or when a missing one has nothing left to wait for."""
     if not names:
         return False
     states = set(check_states(rollup, names).values())
-    return FAILED not in states and ("running" in states or states == {"green"})
+    reported = {item.get("name") or item.get("context") for item in rollup or [] if isinstance(item, dict)}
+    running = "running" in check_states(rollup, reported - {None}).values()
+    return FAILED not in states and (running or states == {"green"})
 
 
 def decide(pr, entry, required, now, authorized):
@@ -552,8 +557,9 @@ def guard(env, task_id, url, out=None):
                 return 0
             if act(env, task, entry, pr, action, why, cwd, store):
                 return 0
-        except ValueError as error:
-            # A sweep may have recorded the same pull request first; the next pass reads its record.
+        except (ValueError, ledger_store.LockBusy) as error:
+            # A sweep may have recorded the same pull request first, or the ledger lock stayed busy; the next pass
+            # reads the record, or what GitHub says now, and records that.
             print(json.dumps({"guard": "ledger refused", "why": str(error), "url": url}), file=out, flush=True)
         env.sleep(POLL)
 
@@ -620,8 +626,9 @@ def sweep(env, owner=None):
                 done = record_external(env, task, entry, pr, store, False)
             else:
                 continue
-        except ValueError as error:
-            # A guard may have recorded it in the meantime; one entry never stops the pass.
+        except (ValueError, ledger_store.LockBusy) as error:
+            # A guard may have recorded it in the meantime, or the ledger lock stayed busy; one entry never stops
+            # the pass, and the next pass sees an entry without a record again.
             done = {"action": "ledger refused", "url": entry["url"], "task": task["id"], "reason": str(error)}
         actions.append(done or {"action": "close failed", "url": entry["url"], "task": task["id"]})
     return {"actions": actions}
@@ -650,6 +657,15 @@ def preflight(env, store, args):
     base = args.base or default
     if base != default:
         raise Refused("base %s is not the default branch %s: stacked pull requests are not opened" % (base, default))
+    names = required_checks(env, repo, base, repo_dir)
+    if names is None:
+        raise Refused("cannot read the required checks of %s in %s, and the gate never merges without them"
+                      % (base, repo))
+    names |= set(args.also_require or [])
+    if not any(check.strip() for check in names):
+        raise Refused("no check is required, so the gate would close the pull request unmerged at the end of its "
+                      "window: name the check that must pass with --also-require <check>, or add a required status "
+                      "check to the ruleset of %s in %s" % (base, repo))
     code, out, _err = env.run(["git", "-C", repo_dir, "ls-remote", "origin", "refs/heads/" + args.branch])
     pushed = out.split()[0] if not code and out.split() else None
     if pushed is None:

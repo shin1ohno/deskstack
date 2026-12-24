@@ -44,8 +44,8 @@ Commands (the remote-worker CLI, D0:468): creds, brief, post, tasks, publish, ob
 Controller wiring: tasks.py worker-open --ledger-mode work issues the attempt's credential file through
 issue_credentials(), tasks.py's save deletes it through remove_credentials() once the attempt has ended (receive,
 accept, retry, cancel), and watch.py renews it through renew_credentials() while the attempt is live.
-Needs Python 3.10 or later (sigv4's PEP 604 annotations); an older interpreter exits 3 with one line before
-anything is imported. Standard library only; never prints a credential.
+Needs Python 3.9 or later, the oldest version the skill is tested on; an older interpreter exits 3 with one line
+before anything is imported. Standard library only; never prints a credential.
 """
 
 import argparse
@@ -62,8 +62,8 @@ import urllib.error
 import urllib.request
 import weakref
 
-MIN_PYTHON = (3, 10)
-if sys.version_info < MIN_PYTHON:   # sigv4.Credentials has `str | None` fields: older Pythons fail at import
+MIN_PYTHON = (3, 9)
+if sys.version_info < MIN_PYTHON:   # the oldest Python the skill is tested on
     _TOO_OLD = "cosl: refused: Python %d.%d or later is required; %s is %s" % (
         *MIN_PYTHON, sys.executable, sys.version.split()[0])
     if __name__ == "__main__":

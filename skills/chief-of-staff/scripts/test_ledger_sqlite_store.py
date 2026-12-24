@@ -13,6 +13,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -405,6 +406,94 @@ class WorkBoundaryConfigTest(unittest.TestCase):
         (home / ".local/state/chief-of-staff").mkdir(parents=True, mode=0o700)
         with mock.patch.dict(os.environ, {"HOME": str(home)}):
             self.assertEqual(ledger_store.ledger_root_of(config), (home / ".local/state/chief-of-staff").resolve())
+
+
+# What the cos-ledger-client cookbook renders on a work host whose node sets work_backend "sqlite": every byte of it.
+COOKBOOK_SQLITE_CONFIG = """{
+  "backend": "sqlite",
+  "boundary": "work",
+  "path": "~/.local/state/cos-ledger/ledger.sqlite3",
+  "schema": 1
+}
+"""
+COOKBOOK = SCRIPTS.parents[4] / "cos-ledger-client" / "default.rb"
+
+
+class CookbookWorkHostTest(unittest.TestCase):
+    """tasks.py as a work host runs it after the migration: the cookbook's config where the cookbook puts it, the
+    ledger and the database at their default places under HOME, and no COS_ variable."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.home.chmod(0o700)
+        self.root = self.home / ".local/state/chief-of-staff"
+        self.root.mkdir(parents=True, mode=0o700)
+        build_ledger(self.root)
+        self.db = self.home / ".local/state/cos-ledger/ledger.sqlite3"
+        for directory in (self.home / ".local", self.home / ".local/state", self.db.parent):
+            directory.mkdir(exist_ok=True)
+            directory.chmod(0o700)
+        self.config = self.home / ".config/cos-ledger/config.json"
+        self.config.parent.mkdir(parents=True, mode=0o700)
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("COS_")}
+        self.env["HOME"] = str(self.home)
+        imported = self.script("ledger_import.py", "--from", str(self.root), "--to", "sqlite:" + str(self.db),
+                               "--blobs", str(self.db.parent / "blobs"))
+        self.assertEqual(imported.returncode, 0, imported.stderr)
+        self.file = self.root / T1 / "task.json"
+        self.before = self.file.read_bytes()
+        self.config.write_text(COOKBOOK_SQLITE_CONFIG, encoding="utf-8")
+
+    def script(self, name, *argv):
+        return subprocess.run([sys.executable, str(SCRIPTS / name), *argv], env=self.env, capture_output=True,
+                              text=True, timeout=120)
+
+    def tasks(self, *argv):
+        done = self.script("tasks.py", *argv)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_the_config_is_the_one_the_cookbook_writes(self):
+        found = re.search(r"work_config = (\{.*?\})", COOKBOOK.read_text(encoding="utf-8"), re.DOTALL).group(1)
+        rendered = json.loads(found.replace("work_backend", '"sqlite"').replace("=>", ":"))
+        self.assertEqual(json.dumps(rendered, indent=2) + "\n", COOKBOOK_SQLITE_CONFIG)
+
+    def test_a_task_write_reaches_the_database_and_is_read_back(self):
+        saved = self.tasks("reported", T1, "--owner", OWNER, "--note", "told the owner")["task"]
+        self.assertEqual(saved["last_report"]["note"], "told the owner")
+        self.assertEqual(self.tasks("show", T1)["task"], saved)
+        listed = {task["id"]: task for task in self.tasks("list", "--owner", OWNER, "--all")["tasks"]}
+        self.assertEqual(sorted(listed), [T1, T2])
+        self.assertEqual(listed[T1]["last_report"], saved["last_report"])
+        store = sqlite_store.SqliteStore(self.db, ledger_store.FileStore(self.root))
+        self.addCleanup(store.close)
+        self.assertEqual(store.read_task(T1), saved)
+        self.assertEqual(self.file.read_bytes(), self.before)   # the frozen file ledger is not written any more
+
+    def new(self):
+        receipt = self.root / "owner-request.json"
+        receipt.write_text("{}", encoding="utf-8")
+        done = self.script("tasks.py", "new", "--owner", OWNER, "--topic", "t", "--cwd", str(self.home), "--scope", "s",
+                           "--acceptance", "a", "--linear-waiver", "w", "--owner-request-ref", str(receipt),
+                           "--action-id", "act-2", "--quota-policy", "auto-v1", "--workspace-mode", "no_repository")
+        self.assertEqual(done.returncode, 1, done.stdout)   # an empty receipt: refused by the command itself
+        return json.loads(done.stderr)["error"]
+
+    def test_new_gets_past_the_client_config(self):
+        self.assertNotIn("config.json", self.new())
+        self.config.write_text(COOKBOOK_SQLITE_CONFIG.replace('"sqlite"', '"dynamodb"'), encoding="utf-8")
+        self.assertIn("config.json", self.new())   # the control: a config that no build runs stops it first
+
+    def test_the_client_commands_have_nothing_to_send(self):
+        for argv, expected in ((("doctor",), {"ok": True, "backend": "sqlite", "boundary": "work"}),
+                               (("drain",), {"sent": 0, "left": 0, "stopped": None})):
+            with self.subTest(command=argv[0]):
+                done = self.script("ledger_client.py", *argv)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                answer = json.loads(done.stdout)
+                self.assertEqual({key: answer[key] for key in expected}, expected)
 
 
 class MigratedLedger:
