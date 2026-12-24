@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+
+from deskstack import clock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_DIR = REPO_ROOT / "contracts" / "schemas"
@@ -63,7 +64,7 @@ def is_date_time(value: str) -> bool:
     if not _DATE_TIME.match(value):
         return False
     try:
-        datetime.fromisoformat(value.replace("Z", "+00:00"))
+        clock.read_iso(value)
     except ValueError:
         return False
     return True
