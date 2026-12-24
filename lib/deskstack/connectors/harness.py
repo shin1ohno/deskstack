@@ -751,12 +751,16 @@ def _matches(record: dict, query: Query) -> bool:
 
 
 class HarnessConnector(ReadOnlyConnector):
-    """What an open run read from one store. The run is DESKSTACK_RUN, else the newest open run with the store."""
+    """What an open run read from one store. The run is DESKSTACK_RUN, else the newest open run with the store.
 
-    def __init__(self, store: str, config: dict | None = None):
+    `runs` names other runs to serve, also ended ones (`last_read`).
+    """
+
+    def __init__(self, store: str, config: dict | None = None, runs: list[int] | None = None):
         self.store = store
         now, named = clock.now(), os.environ.get("DESKSTACK_RUN")
-        candidates = [run for run in _runs() if _open(_run_state(run), now) and named in (None, "", str(run))]
+        candidates = runs if runs is not None else [
+            run for run in _runs() if _open(_run_state(run), now) and named in (None, "", str(run))]
         found = next((f for f in (_fold(run, store, _pages(run, store)) for run in candidates) if f), None)
         if found is None:
             raise ConnectorUnavailable(store, "no open run has read it")
@@ -820,3 +824,19 @@ class HarnessConnector(ReadOnlyConnector):
             return False  # the read may have been the owner's list, which never held it
         at = clock.parse(known["at"])
         return any(since <= at < until for since, until in self._periods)
+
+
+def last_read(store: str) -> tuple[HarnessConnector, dict[str, datetime]] | None:
+    """The newest read of a store on the stage that did not fail, and when it read each record. None without one.
+
+    It is not the state of now, and it has no texts once its run ended. A caller says when it was read.
+    A run with a page that cannot be used is passed over: an older read is better than none.
+    """
+    for run in _runs():
+        try:
+            pages = [page for page in _pages(run, store) if not page["failed"]]
+            times = {record["id"]: clock.parse(page["read_at"]) for page in pages for record in page["records"]}
+            return HarnessConnector(store, runs=[run]), times
+        except (ConnectorUnavailable, ValueError, KeyError, TypeError, AttributeError, OSError):
+            continue
+    return None
