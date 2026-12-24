@@ -29,11 +29,12 @@ one of two places:
    (`<root>/items/events.jsonl`) or the SQLite store. New items open there.
    `ledger.jsonl` is still read, and an item that only `ledger.jsonl` holds
    keeps its events there. When both hold an item, the unified ledger's
-   record wins. When `ledger.jsonl` holds a change to that item that the
-   unified ledger lacks, every command that reads items fails and names the
-   item. deskstack never creates the root, and it opens no task record under
-   the root: only the root's `config.json`, the ledger lock and the item
-   records.
+   record wins. Every command that reads items fails and names the item in two
+   cases: `ledger.jsonl` holds a change to that item that the unified ledger
+   lacks, or the two places hold different items under one item ID, that is,
+   their open events differ. deskstack never creates the root, and it opens
+   no task record under the root: only the root's `config.json`, the ledger
+   lock and the item records.
 
 #### Switch to the unified ledger
 
@@ -75,27 +76,30 @@ these events:
 - `migrate` moves the items.
 - An item command finds an item of `ledger.jsonl` in the unified ledger, with
   the same open event. This covers a switch made without `migrate`.
-- deskstack writes an item to the unified ledger while `ledger.jsonl` holds no
-  items.
+- deskstack writes an item to the unified ledger. When `ledger.jsonl` holds
+  items at that time and the root holds none of them, the file also has
+  `"before_import": true`, because the root may be the wrong one.
 
-While the file exists, every item command fails when `config.json` names no
-`ledger.root`, or when the ledger at that root does not hold the item, for
-example because the root is not mounted. To recover, mount the root, or set
-`ledger.root` to the ledger that the error names. To start a new ledger on
-purpose, move the file away.
+While the file exists, every item command fails and names the item when
+`config.json` names no `ledger.root`, or when the ledger at that root does not
+hold the item, for example because the root is not mounted. There is one
+exception: a file with `before_import` gives way to a root that holds an item
+of `ledger.jsonl` with the same open event, and deskstack then writes the file
+again for that root. To recover, mount the root, or set `ledger.root` to the
+ledger that the error names. To start a new ledger on purpose, move the file
+away.
 
 deskstack cannot detect these cases:
 
 - The root was lost before any item command ran after a switch made without
   `migrate`. No file names the root yet, so the items of `ledger.jsonl` read as
   they were at the import.
-- `ledger.jsonl` holds items, and the root holds none of them. That is the
-  normal state when nothing was imported, and also the state of a wrong root.
-  Commands open new items at the root and do not write `ledger-root.json`. If
-  the root is then unset, or its directory is empty because it is not mounted,
-  the items opened at the root disappear from reads with exit 0. New items go
-  to `ledger.jsonl` or to the empty directory. This lasts until `migrate` runs
-  with the right root, which records it.
+- Items were opened at a wrong root before the import, and `ledger.root` then
+  names the root that holds the items of `ledger.jsonl`. The items at the wrong
+  root disappear from reads with exit 0.
+- `ledger.jsonl` holds items, the root holds others, and no command has written
+  to the root since deskstack began to write `before_import`. Reads do not write
+  the file in this state. Only the next write to the root does.
 - The root holds items, and `ledger.jsonl` is absent or empty. Reads do not
   write `ledger-root.json`. Only the next write to the root does. If the root
   is unset before that write, `deskstack ledger list` prints an empty list with
