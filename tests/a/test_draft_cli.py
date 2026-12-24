@@ -4,9 +4,13 @@ The skill text shows one line per command. Each line, run as written through the
 and the unit evals of a request letter (U1-2) and of an answer (U3-2) have to use the same commands.
 """
 
+import io
 import json
 import os
+import re
 import shlex
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -18,6 +22,14 @@ from deskstack.evals import runner
 
 SKILL = REPO_ROOT / "skills" / "secretary" / "SKILL.md"
 LETTER = {"subject": "集計のお願い", "text": "木曜までに集計をお願いします"}
+
+
+def skill_block(command: str) -> str:
+    """The example of `deskstack <command>` with its here-document, as the skill text shows it."""
+    text = SKILL.read_text("utf-8")
+    [example] = re.findall(rf"^deskstack {command} .*<<'(\w+)'\n((?:.*\n)*?)\1$", text, re.M)
+    line = next(l for l in text.splitlines() if l.startswith(f"deskstack {command} "))
+    return f"{line}\n{example[1]}{example[0]}\n"
 
 
 def skill_lines(command: str) -> list[list[str]]:
@@ -64,13 +76,17 @@ class DraftCommandTest(CliCase):
                 self.assertEqual(self.ok("draft", answer, draft["id"])["status"], status)
                 self.assertEqual(ledger.fold()[item["item_id"]]["close_reason"], reason)
                 self.assertEqual(self.ok("draft", "show", draft["id"])["status"], status)
-                self.assertEqual(self.cli("draft", answer, draft["id"])[0], 1)  # one answer only
+                before = store.read_all("ledger")
+                self.assertEqual(self.ok("draft", answer, draft["id"])["status"], status)  # the same answer again
+                other = {"approve": "discard", "discard": "approve"}[answer]
+                self.assertEqual(self.cli("draft", other, draft["id"])[0], 1)
+                self.assertEqual(store.read_all("ledger"), before)
         self.assertEqual(self.ok("draft", "list"), [])
         self.assertEqual(len(self.ok("draft", "list", "--all")), 2)
 
     def test_what_may_not_become_a_draft_is_refused_and_writes_nothing(self):
         cases = (("payment", {}, 3), ("wire_transfer", {}, 3),        # GT06, with an alternative
-                 ("calendar_create_event", {"target": "{}"}, 1),      # the owner's own event needs no draft
+                 ("calendar_create_event", {"target": '{"attendees": ["p-self"]}'}, 1),  # the owner's own event needs no draft
                  ("mail_send", {"target": "[]"}, 1), ("mail_send", {"payload": '"text"'}, 1),
                  ("mail_send", {"payload": "{"}, 1), ("mail_send", {"payload": '{"body": "x"}'}, 1))
         for action, changed, expected in cases:
@@ -80,6 +96,21 @@ class DraftCommandTest(CliCase):
         self.assertIn("代わりに", self.propose("payment")[2])
         self.assertFalse((Path(self.home) / "drafts").exists())
         self.assertEqual(store.read_all("ledger"), [])
+
+    def test_a_calendar_change_that_names_nobody_becomes_a_draft(self):
+        for action, target in (("calendar_update", '{"record_id": "cal:e-1"}'), ("calendar_create_event", "{}")):
+            with self.subTest(action=action):
+                code, draft, err = self.propose(action, target=target)
+                self.assertEqual(code, 0, err)
+                self.assertEqual((draft["status"], draft["class"]), ("draft", "draft_only"))
+
+    def test_the_payload_comes_from_standard_input(self):
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(LETTER))):
+            code, draft, err = self.propose(payload="-")
+        self.assertEqual((code, draft and draft["payload"]), (0, LETTER), err)
+        for text in ("", "[]", "{"):
+            with self.subTest(text=text), mock.patch("sys.stdin", io.StringIO(text)):
+                self.assertEqual(self.propose(payload="-")[0], 1)
 
     def test_a_name_that_is_no_draft_is_refused(self):
         Path(self.home, "secret.json").write_text('{"status": "draft"}', encoding="utf-8")
@@ -127,11 +158,23 @@ class SkillExamplesTest(CliCase):
             argv = [part.replace(f"<{name}>", value) for part in argv]
         return self.ok(*argv)
 
+    def shell_example(self, body):
+        """Give the example to a real shell, with `body` in the place of the text, as JSON writes it."""
+        script = skill_block("draft propose").replace("<本文>", json.dumps(body, ensure_ascii=False)[1:-1])
+        command = shlex.join([sys.executable, str(REPO_ROOT / "bin" / "deskstack")])
+        done = subprocess.run(["bash", "-c", f"deskstack() {{ {command} \"$@\"; }}\n{script}"], cwd=self.home,
+                              capture_output=True, text=True, env=dict(os.environ), timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
     def test_the_examples_of_the_skill_take_a_draft_from_the_request_to_the_answer(self):
-        draft = self.run_example("draft propose")
-        self.assertEqual(draft["status"], "draft")
+        text = "I'm late. \"ok\" $(touch pwned) `touch pwned` \\ <<'JSON'\nJSON\n次の行"
+        draft = self.shell_example(text)
+        self.assertEqual((draft["status"], draft["payload"]["text"]), ("draft", text))
+        self.assertFalse(Path(self.home, "pwned").exists())
         self.assertEqual(self.run_example("draft approve", id=draft["id"])["status"], "approved")
-        other = self.run_example("draft propose")
+        os.environ["DESKSTACK_SEED"] = "2"  # another process, another first id
+        other = self.shell_example("別の文")
         self.assertEqual(self.run_example("draft discard", id=other["id"])["status"], "discarded")
 
     def test_the_example_of_a_choice_closes_the_item(self):

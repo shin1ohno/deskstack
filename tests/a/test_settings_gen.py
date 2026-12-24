@@ -57,6 +57,16 @@ class SettingsGenTest(unittest.TestCase):
         for tool in ("mcp__claude_ai_Gmail__send_message", "mcp__claude_ai_Slack__slack_send_message",
                      "mcp__claude_ai_Google_Calendar__respond_to_event", "mcp__claude_ai_Linear__PostComment"):
             self.assertIn(tool, perms["ask"])
+        for server, tools in {
+                "Linear": ("PromptCodingSession", "StopCodingSession", "UpdateAttachment"),
+                "Google_Drive": ("copy_file", "create_file", "request_access", "share_file", "trash_file", "update_file"),
+                "Google_Docs": ("update_doc",),
+                "Google_Sheets": ("append_values", "batch_clear_values", "copy_sheet_to_another_spreadsheet",
+                                  "insert_dimension", "update_formulas", "update_spreadsheet", "update_values"),
+                "Google_Slides": ("update_presentation",)}.items():
+            for tool in tools:
+                with self.subTest(server=server, tool=tool):
+                    self.assertIn(f"mcp__claude_ai_{server}__{tool}", perms["ask"])
         for server, tools in settings_gen.guardrails()["connectors"].items():
             for tool in tools["write"]:
                 self.assertIn(f"mcp__{server}__{tool}", perms["ask"] + perms["deny"])

@@ -18,6 +18,9 @@ WRITES = (
     "mcp__claude_ai_Linear__CreateIssue", "mcp__claude_ai_Linear__UpdateIssue",
     "mcp__claude_ai_Linear__PostComment", "mcp__claude_ai_Linear__MergePullRequest",
     "mcp__claude_ai_Linear__PrepareFileUpload", "mcp__claude_ai_Linear__RunAutomation",
+    "mcp__claude_ai_Linear__PromptCodingSession", "mcp__claude_ai_Linear__UpdateAttachment",
+    "mcp__claude_ai_Google_Drive__share_file", "mcp__claude_ai_Google_Docs__update_doc",
+    "mcp__claude_ai_Google_Sheets__update_values", "mcp__claude_ai_Google_Slides__update_presentation",
 )
 READS = (
     "mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread",
