@@ -10,6 +10,7 @@ seam and checks that ledger_export --to files and a re-import keep every task (t
 """
 
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,7 +33,7 @@ import ledger_store  # noqa: E402
 import sqlite_store  # noqa: E402
 import test_ledger_store_contract as contract  # noqa: E402
 from item_store import SqliteItemStore  # noqa: E402
-from test_ledger_import import OWNER, T1, T2, build_ledger, skills_record  # noqa: E402
+from test_ledger_import import ORIGIN, OWNER, T1, T2, build_ledger, skills_record  # noqa: E402
 
 T3 = "3333333333333333"
 ARN = "arn:aws:iam::123456789012:role/cos-ledger-controller"
@@ -485,6 +486,58 @@ class CookbookWorkHostTest(unittest.TestCase):
         self.assertNotIn("config.json", self.new())
         self.config.write_text(COOKBOOK_SQLITE_CONFIG.replace('"sqlite"', '"dynamodb"'), encoding="utf-8")
         self.assertIn("config.json", self.new())   # the control: a config that no build runs stops it first
+
+    def new_task(self, action):
+        """`tasks.py new` with a real owner request for one action of the request "req-new"."""
+        source, receipt = self.root / "request.txt", self.root / ("owner-request-%s.json" % action)
+        source.write_text("A frozen controller brief.", encoding="utf-8")
+        receipt.write_text(json.dumps({
+            "schema": "owner-request-v1", "controller_owner": OWNER, "request_key": "req-new", "action_id": action,
+            "source_kind": "controller-brief", "source_path": str(source), "source_locator": "whole-file",
+            "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}), encoding="utf-8")
+        return self.tasks("new", "--owner", OWNER, "--topic", "t", "--cwd", str(self.home), "--scope", "s",
+                          "--acceptance", "a", "--linear-waiver", "w", "--owner-request-ref", str(receipt),
+                          "--action-id", action, "--quota-policy", "auto-v1", "--workspace-mode", "no_repository")
+
+    def test_new_creates_tasks_whose_files_stay_under_the_ledger_root(self):
+        """The record goes to the database. The task's directory and the lineage chain are files of this host."""
+        made = [self.new_task("act-new") for _ in range(2)]
+        first, second = (item["task"] for item in made)
+        for item in made:
+            directory = Path(item["directory"])
+            self.assertEqual(directory, self.root.resolve() / item["task"]["id"])
+            self.assertEqual([path.name for path in directory.iterdir()], ["owner-request.json"])
+            self.assertEqual(self.tasks("show", item["task"]["id"])["task"], item["task"])
+        # The second task read the first one's chain and went on from it.
+        self.assertEqual(second["lineage"]["members"], [first["id"]])
+        lines = [json.loads(line) for path in (self.root / ".quota-lineage").glob("*.jsonl")
+                 for line in path.read_text(encoding="utf-8").splitlines()]
+        chain = [line for line in lines if line["event"]["request_key"] == "req-new"]
+        self.assertEqual([(line["event"]["kind"], line["event"]["task_id"]) for line in chain],
+                         [("member", first["id"]), ("member", second["id"])])
+        self.assertEqual([line["sha256"] for line in chain],
+                         [first["lineage"]["index_head"], second["lineage"]["index_head"]])
+
+    def python(self, code, *argv):
+        done = subprocess.run([sys.executable, "-c", "import json, sys, tasks\nfrom pathlib import Path\n" + code, *argv],
+                              env=self.env, cwd=str(SCRIPTS), capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_the_chain_of_an_imported_request_is_read(self):
+        chain = self.root / ".quota-lineage" / (model.lineage_origin_key(ORIGIN) + ".jsonl")
+        heads = [json.loads(line)["sha256"] for line in chain.read_text(encoding="utf-8").splitlines()]
+        code = "print(json.dumps(tasks.read_lineage_index(Path(sys.argv[1]), json.loads(sys.argv[2]))['heads']))"
+        self.assertEqual(self.python(code, str(self.root), json.dumps(ORIGIN)), heads)
+
+    def test_a_worker_record_comes_from_the_database_not_from_a_frozen_file(self):
+        """retirable must not judge a worker by the task.json that the import left behind."""
+        saved = self.tasks("reported", T1, "--owner", OWNER, "--note", "told the owner")["task"]
+        self.assertNotEqual(json.loads(self.file.read_text(encoding="utf-8"))["last_report"], saved["last_report"])
+        code = ("print(json.dumps([tasks.worker_ledger_record({'argv': ['env', 'COS_WORKER_TASK_ID=' + task,\n"
+                "    'COS_STATE_DIR=' + sys.argv[1], 'claude']}) for task in sys.argv[2:]], default=str))")
+        found, missing = self.python(code, str(self.root), T1, "f" * 16)
+        self.assertEqual((found["task"], missing), (saved, None))
 
     def test_the_client_commands_have_nothing_to_send(self):
         for argv, expected in ((("doctor",), {"ok": True, "backend": "sqlite", "boundary": "work"}),

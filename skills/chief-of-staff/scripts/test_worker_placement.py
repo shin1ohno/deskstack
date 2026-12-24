@@ -6578,6 +6578,22 @@ for line in sys.stdin:
             tasks.run(tasks.parser().parse_args(recover), self.root)
         self.assertEqual((receipt.read_bytes(), (self.root / task / 'task.json').read_bytes()), (raw, before))
 
+    def test_an_attempt_is_reserved_and_its_launch_prepared_on_the_sqlite_ledger(self):
+        """new, quota, attempt and launch-command find the task's files and its lineage chain on that ledger."""
+        from item_store import SqliteItemStore
+        client, database = Path(self.tmp.name) / 'sqlite-client.json', Path(self.tmp.name) / 'sqlite/ledger.sqlite3'
+        SqliteItemStore(database).close()
+        client.write_text(json.dumps({'schema': 1, 'boundary': 'work', 'backend': 'sqlite', 'path': str(database),
+                                      'ledger_root': str(self.root)}))
+        with patch.dict(os.environ, {'COS_LEDGER_CONFIG': str(client)}):
+            _world, task, _argv, _state = self.hc_claude_launch()
+            saved = tasks.read_task(self.root, task)
+            chain = tasks.read_lineage_index(self.root, saved['origin'])
+        self.assertFalse((self.root / task / 'task.json').exists())   # the record is in the database only
+        self.assertEqual([entry['kind'] for entry in chain['entries']], ['member', 'reserve'])
+        self.assertEqual(saved['lineage']['index_head'], chain['heads'][-1])
+        self.assertTrue(Path(saved['quota_selection']['source']['path']).is_relative_to(self.root / task))
+
     def test_worker_open_killed_after_the_process_proof_is_recovered(self):
         class Killed(BaseException):
             pass
@@ -6595,8 +6611,11 @@ for line in sys.stdin:
         recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
         self.assertEqual((recovery['outcome'], len(state['processes'])), ('started', 1))
 
-    def killed_start(self, route):
+    def killed_start(self, route, save=None):
         """A worker start whose command dies right after its native create: (world, task, argv to start it, worker PID).
+
+        With `save`, it dies just before the ledger save of that number after the native create. worker-open saves
+        the task and then the registry, first with the creation receipt and then with the process proof.
 
         The command runs in a child process that ends with `os._exit`, which skips every except and finally
         block as a SIGKILL does. Only what outlives a killed command is left: the ledger files, the native
@@ -6611,17 +6630,30 @@ for line in sys.stdin:
         def worker():
             return state['process'] if route == 'herdr1' else next(iter(state['processes']), None)
         carried, original = Path(self.tmp.name) / ('native-state-' + task), placement.native
-        def create_then_die(command, **kwargs):
-            result = original(command, **kwargs)
-            if worker() is None:
-                return result
+        def die():
             carried.write_bytes(pickle.dumps((worker().pid, {name: value for name, value in vars(world).items()
                                                              if isinstance(value, (list, dict, tuple, int, str))})))
             os._exit(0)
+        def create_then_die(command, **kwargs):
+            result = original(command, **kwargs)
+            if worker() is not None and save is None:
+                die()
+            return result
+        saves = []
+        def counted(write):
+            def saved(*args, **kwargs):
+                if worker() is not None:
+                    saves.append(write)
+                    if len(saves) == save:
+                        die()
+                return write(*args, **kwargs)
+            return saved
         child = os.fork()
         if child == 0:
             try:
-                with patch.object(placement, 'native', create_then_die):
+                with patch.object(placement, 'native', create_then_die), \
+                        patch.object(tasks, 'save_task', counted(tasks.save_task)), \
+                        patch.object(placement, 'save_registry', counted(placement.save_registry)):
                     tasks.run(tasks.parser().parse_args(argv), self.root)
             finally:
                 os._exit(1)
@@ -6635,8 +6667,9 @@ for line in sys.stdin:
         else:
             state['process'] = SimpleNamespace(pid=pid)
         attempt = tasks.read_task(self.root, task)['attempts'][-1]
+        created = 'ready' if route == 'herdr1' else 'started' if (save or 0) > 1 else 'creating'
         self.assertEqual((attempt['native_start']['state'], attempt['placement']['state'], attempt.get('start_unknown')),
-                         ('intent', 'creating' if route == 'hc' else 'ready', None))
+                         ('intent', created, None))
         return world, task, argv, pid
 
     def interrupted_start(self, route):
@@ -6752,6 +6785,80 @@ for line in sys.stdin:
             self.must_run('reconcile-start', task, '--owner', self.owner)
         recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
         self.assertEqual((recovery['outcome'], recovery['process']['pid']), ('started', pid))
+
+    def registered_member(self, task):
+        """(the attempt's own allocation, the registry's entry of it, the group)."""
+        import placement
+        member = tasks.read_task(self.root, task)['attempts'][-1]['placement']
+        group = placement.read_registry(self.root)['groups'][member['group_key']]
+        entry, = [item for item in group['members'] if item['allocation_id'] == member['allocation_id']]
+        return member, entry, group
+
+    def test_start_killed_after_its_creation_receipt_was_written_adopts_that_receipt(self):
+        import placement
+        # What the kill left in the task and in the registry: the state, and whether the process proof is there.
+        for save, left in ((1, [('creating', False), ('creating', False)]), (2, [('started', False), ('creating', False)]),
+                           (4, [('started', True), ('started', False)])):
+            with self.subTest(killed_before_save=save), self.after_the_start(61):
+                world, task, argv, pid = self.killed_start('hc', save)
+                creates = self.worker_creates(world)
+                member, entry, _group = self.registered_member(task)
+                self.assertEqual([(item['state'], 'hc_process_proof' in item) for item in (member, entry)], left)
+                receipt = placement.creation_path(self.root, member)
+                raw = receipt.read_bytes()
+                self.assertNotIn('source', json.loads(raw))   # the answer of `hc run`, not one that recovery attested
+                if entry['state'] == 'creating':
+                    result = self.must_run('reconcile-start', task, '--owner', self.owner)
+                    self.assertEqual(result['reconciliation']['reason'], 'matched_process_but_missing_hc_run_receipt')
+                self.assert_no_second_worker(world, argv, creates)
+                recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
+                self.assertEqual((recovery['outcome'], recovery['creation'], recovery['process']['pid']),
+                                 ('started', 'receipted', pid))
+                member, entry, group = self.registered_member(task)
+                self.assertEqual((member, member['state'], group['state']), (entry, 'ready', 'ready'))
+                self.assertEqual((member['creation_receipt'], receipt.read_bytes()), (str(receipt), raw))
+                self.assertIs(tasks.read_task(self.root, task)['attempts'][-1]['native_started'], True)
+                self.assertEqual(self.worker_creates(world), creates)
+
+    def test_a_creation_receipt_of_another_start_or_terminal_is_not_adopted(self):
+        import placement
+        with self.after_the_start(61):
+            _world, task, _argv, pid = self.killed_start('hc', 1)
+            self.must_run('reconcile-start', task, '--owner', self.owner)
+            receipt = placement.creation_path(self.root, self.registered_member(task)[0])
+            native = receipt.with_suffix('.native.json')
+            raw, readback = receipt.read_bytes(), native.read_bytes()
+            saved, item = json.loads(raw), json.loads(readback)
+            for path, pattern, document in (
+                    (receipt, 'left a different receipt', dict(saved, intent_sha256='f' * 64)),
+                    (receipt, 'left a different receipt', dict(saved, schema='another')),
+                    (receipt, 'left a different receipt', dict(saved, extra=True)),
+                    (receipt, 'left a different receipt',
+                     dict(saved, native_response=dict(saved['native_response'], address='t99'))),
+                    (receipt, 'left a different receipt', dict(saved, native_response=[])),
+                    (receipt, 'left a different receipt', [saved]),
+                    (native, 'another terminal', dict(item, created_ms=item['created_ms'] + 1))):
+                path.write_text(json.dumps(document))
+                with self.subTest(changed=path.name, document=document):
+                    self.assert_start_refused(task, pattern)
+                receipt.write_bytes(raw)
+                native.write_bytes(readback)
+            recovery = self.must_run('recover-start', task, '--owner', self.owner)['recovery']
+            self.assertEqual((recovery['outcome'], recovery['process']['pid']), ('started', pid))
+
+    def test_a_registry_that_differs_by_more_than_the_answer_is_not_reconciled(self):
+        import placement
+        world, task, argv, _pid = self.killed_start('hc', 2)
+        registry = placement.read_registry(self.root)
+        member = self.registered_member(task)[0]
+        for change in ({'label': 'another'}, {'state': 'started'}):
+            changed = copy.deepcopy(registry)
+            for item in changed['groups'][member['group_key']]['members']:
+                if item['allocation_id'] == member['allocation_id']:
+                    item.update(change)
+            placement.save_registry(self.root, changed)
+            with self.subTest(change=change), self.after_the_start(3600):
+                self.assert_start_not_promoted(world, task, argv, 'lost creation response')
 
     def test_released_start_intent_is_never_promoted(self):
         world, task, argv, evidence = self.interrupted_release('save_task')

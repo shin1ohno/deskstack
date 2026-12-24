@@ -448,6 +448,17 @@ gate('S07-promote-holder','promote_abandoned_start',"hc_worker_is_live(holder)",
 gate('S07-promote-host','promote_abandoned_start',"holder['host'] != socket.gethostname()",HELD)
 gate('S07-promote-journal','promote_abandoned_start',"kinds not in (['start_intent'], ['start_intent', 'ambiguous_start'])",'test_released_start_intent_is_never_promoted')
 gate('S07-promote-once','promote_abandoned_start',"kinds == ['start_intent']",'test_start_promotion_stopped_before_its_save_is_finished_by_the_next_run','True')
+# A creation receipt that worker-open wrote before it was killed is adopted only for its own start and terminal.
+RECEIPTED='test_start_killed_after_its_creation_receipt_was_written_adopts_that_receipt'
+OTHER_RECEIPT='test_a_creation_receipt_of_another_start_or_terminal_is_not_adopted'
+gate('S08-receipt-adopted','lost_hc_creation',"path.exists()",RECEIPTED)
+gate('S08-receipt-scope','lost_hc_creation',"saved == {**answered, 'native_response': answer}",OTHER_RECEIPT,'True')
+gate('S08-receipt-terminal','lost_hc_creation',"all(answer.get(key) == value for key, value in response.items())",OTHER_RECEIPT,'True')
+gate('S08-readback-terminal','adopt_lost_hc_creation',"member['created_ms'] != item['created_ms']",OTHER_RECEIPT)
+gate('S09-task-ahead','promote_abandoned_start',"before is not None",RECEIPTED)
+gate('S09-only-the-answer','allocation_before_answer',"all(member.get(key) == value for key, value in entry.items() if key != 'state')",
+     'test_a_registry_that_differs_by_more_than_the_answer_is_not_reconciled','True')
+gate('S09-proof-ahead','recover_hc_start',"member.get('hc_process_proof')",RECEIPTED)
 
 # Acceptance checks the recorded start for its controller, not the worker's place.
 ACCEPT='test_accept_needs_the_recorded_start_but_not_a_located_worker'

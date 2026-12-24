@@ -118,14 +118,10 @@ pane only when the document's tree holds them. A terminal that has
   command. group-reconcile republishes such a group like a ready one and
   returns it to `ready` only after every worker-open group check passes again.
   After a failed worker-open of a legacy-policy task, run worker-open again:
-  it returns `already_open`. An `auto-v1` task is different: the failure
-  records an unknown start (`start_unknown`, `ambiguous_start`), and
-  worker-open (`registered selection source is missing or foreign`),
-  `recover-start` (`recovery allocation differs from its registry receipt`)
-  and `reconcile-start` (`... lost creation response`) all refuse it. Run
-  group-reconcile so Yebisu shows the worker, arm the watcher on the recorded
-  address, and set the task `needs-user` for an owner decision
-  (`tasks.py update <task> --owner <owner> --state needs-user --note <why>`).
+  it returns `already_open`. For an `auto-v1` task it refuses the
+  unknown start: see "Recover an interrupted start" below. If recover-start
+  refuses, run group-reconcile so Yebisu shows the worker, arm the watcher
+  on the recorded address, and set the task `needs-user` for an owner decision.
   Any other displaced group still goes through the displaced-group
   reconciliation under Cleanup. Yebisu removes the pane of a terminal that has ended, then a tab or space left empty
   ("Ended terminals leave the document" in the Yebisu document), so a space
@@ -139,8 +135,7 @@ For `auto-v1`, register the current quota selection first. The allocator writes
 an allocation-linked start intent before `hc run`, then binds its creation
 receipt and two live foreground/process readbacks to the same intent and frozen
 recipe before `bind` or `observe`. A lost response is `start_unknown`: do not
-retry or write a receipt by hand. `tasks.py reconcile-start <task> --owner <owner>`
-only inspects it and sets `needs-user`; see `recover-start` below.
+retry or write a receipt by hand.
 
 The 60-second selection lease must hold when the start intent is journaled.
 If it ends while `hc run` is still creating that worker, worker-open finishes
@@ -154,25 +149,38 @@ time, executable) as `placement-<n>/<allocation>.process.json`. The start receip
 and any recovery must match that process: the terminal can later show another one
 with the same binary and arguments.
 
-When worker-open stopped after `hc run` returned its creation receipt but before
-the start receipt (an older ledger, a crash, or a refused or timed-out
-publication), or when the `hc run` answer was lost, the attempt is an intent or
-`start_unknown`. Register the same selection request again if it is gone, then run
-`tasks.py recover-start <task> --owner <owner>` from the controller, with the
-PATH that opened it. It runs, kills and moves nothing.
+### Recover an interrupted start
+
+When worker-open stopped between its start intent and its start receipt (a lost
+`hc run` answer, a refused or timed-out publication, a crash, a kill), it refuses
+to run again. From the controller, with the PATH that opened the worker:
+
+1. Only after a kill: `tasks.py reconcile-start <task> --owner <owner>` records the
+   start as unknown (refusals: herdr1-route.md). On `lost creation
+   response`, go on.
+2. Register the same selection request again if it is gone.
+3. `tasks.py recover-start <task> --owner <owner>`. It runs, kills and moves nothing.
+
 It refuses unless the start intent, its lineage order, the creation receipt, the
 registry entry, the frozen recipe and the exact hc terminal identity all match,
 and any group displacement is exactly this unpublished terminal. A live worker
 whose hc status is `idle`, `done` or `working` must also pass the native process
 readback against the intent's executable and boot ticks, and be the saved process.
 
-Without a creation receipt it first requires a `ready` group with this member, the
-journaled intent and lost start, and exactly one terminal, live or finished, with
-the allocation's labels; that terminal must match the request and not predate the
-intent. Its foreground must pass the same readback and have the terminal's own
-`pid`, the process `hc run` started. It then saves the creation receipt and process
-proof (`creation: attested`) and goes on; if it stops there, run it again. A refusal
-before that saves nothing; a finished terminal is refused. The `outcome` field says:
+If the ledger names no creation receipt, it first requires a `ready` group with this
+member, the journaled intent and lost start, and exactly one terminal, live or
+finished, with the allocation's labels, which matches the request and does not
+predate the intent. Its foreground must pass the same readback and have the
+terminal's own `pid`. It then saves the creation receipt and process proof
+(`creation: attested`) and goes on; if it stops there, run it again. A refusal
+before that saves nothing; a finished terminal is refused.
+
+A kill can leave a receipt file `placement-<n>/<allocation>.json` that the ledger does
+not name. After the same proof it is adopted unchanged (`creation: receipted`) if it
+cites this intent and names that terminal. Any other file is refused: leave it; the
+owner decides.
+
+The `outcome` field says:
 
 - `started`: the worker has its start receipt and `start` journal entry, and gets
   the reservation back when the registered request is unchanged. An unpublished

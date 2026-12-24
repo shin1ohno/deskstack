@@ -191,14 +191,19 @@ not launch again: the first worker may still be running.
 For an `auto-v1` task `tasks.py worker-start` does this step. When its
 `agent start` fails or times out, the attempt becomes `start_unknown`, and
 `worker-start`, `receive`, `check` and `accepted` refuse it even if the worker
-runs. Do not start it again. If `agent get <pane>` shows the worker without its
+runs. When worker-start itself is killed, the attempt stays an intent, which the
+same commands refuse, until reconcile-start records it as `start_unknown`. Do not
+start it again. If `agent get <pane>` shows the worker without its
 name, restore the name first with `agent rename` as above. Then, from the
 controller that started it:
 
 ```text
-python3 <skill>/scripts/tasks.py reconcile-start <task> --owner <owner>   # optional: report only, sets needs-user
+python3 <skill>/scripts/tasks.py reconcile-start <task> --owner <owner>   # after a kill; else optional: a report, sets needs-user
 python3 <skill>/scripts/tasks.py recover-start <task> --owner <owner>
 ```
+
+After a kill, reconcile-start refuses for 60 seconds after the intent, while the
+process that ran worker-start lives, and on another host.
 
 recover-start works for Claude, Codex and agy. It starts, stops and types nothing.
 It writes the start receipt only when all of these hold, and otherwise changes
