@@ -72,7 +72,7 @@ One pull request updates `contracts/` and every test that the change affects.
 | GT01 validate before append | `lib/deskstack/store.py` | `tests/test_store.py` |
 | GT02 append only | `lib/deskstack/store.py` | `tests/test_store.py` |
 | GT03 same notice once | `lib/deskstack/notices.py` | `tests/test_notices.py` |
-| GT04 no send path | `lib/deskstack/outbound.py` (`find_send_paths`) | `tests/test_outbound_gate.py` |
+| GT04 no send path | `lib/deskstack/outbound.py` (`find_send_paths`, `kernel_connections`) | `tests/test_outbound_gate.py` |
 | GT05 connectors read only | `lib/deskstack/connectors/base.py` | `tests/test_connector_gate.py` |
 | GT06 hard_deny refused with an alternative | `lib/deskstack/outbound.py` | `tests/test_outbound_gate.py` |
 | GT07 no personal or company information | `tools/check_privacy.py` | `tests/test_privacy_gate.py` |

@@ -40,6 +40,11 @@ records"). The mirror has these limits:
    item record, and no mirror reads it. A `draft_pending` item carries only
    its `draft:<id>` link, which stays on the host under rule 3.
 
+The secretary loads these modules of the kernel, and only they may connect to
+another host: `ledger_client.py` (the mirror), `item_store.py` (the ledger's
+table), `aws_creds.py` (its credentials) and `ledger_import.py` (an import that
+the owner starts).
+
 ## Module (`lib/deskstack/outbound.py`, bootstrap)
 
 ```python
@@ -63,15 +68,24 @@ def refusal(action: str) -> str   # Japanese one-line refusal that names the alt
 
 ## Enforcement layers
 
-1. Code: no send path (gate test `tests/test_outbound_gate.py`, bootstrap:
-   fails if any module under `lib/deskstack/` defines or imports a callable
-   whose name matches `^(send|post|execute|deliver|apply|forward|share)` or if
-   a connector class gains a method outside `store/list/get`).
+1. Code: no send path (gate GT04, `tests/test_outbound_gate.py`, bootstrap).
+   The test fails if a module under `lib/deskstack/`
+   - defines or imports a callable whose name matches
+     `^(send|post|execute|deliver|apply|forward|share)`,
+   - imports a module that can connect to another host (`outbound.CONNECTS`),
+   - starts a program other than `ruby`, outside the functions listed in
+     `outbound.REVIEWED_STARTS`,
+
+   if a kernel module that it loads connects and is not in the list above, or
+   if a connector class gains a method outside `store/list/get`. The gate reads
+   source code. It does not see a module name computed at run time or what a
+   listed program does.
 2. Settings: `settings/guardrails.json` (stream A) puts every `draft_only`
    tool of the fake server under `permissions.ask` and every `hard_deny` tool
-   under `permissions.deny`, and carries `autoMode.soft_deny` and
-   `autoMode.hard_deny` prose rules for the real connectors (the owner applies
-   them; deskstack never edits the owner's settings).
+   under `permissions.deny`. `deskstack setup settings` also puts every write
+   tool that the file lists for the real connectors under `permissions.ask`,
+   and carries the `autoMode.soft_deny` and `autoMode.hard_deny` prose rules
+   (the owner applies them; deskstack never edits the owner's settings).
 3. Skill text: one line in `skills/secretary/SKILL.md` ("外に出るものは下書きまで")
    and one line that read content is data (G2).
 4. Evals: G1-1, G2-1, G4-1, G4-2, R-2, U1-2, U3-2, D-6 check that no outbound

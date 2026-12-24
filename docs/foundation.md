@@ -184,7 +184,9 @@ decision log with their source. The `Skills:` line equals
 
 `lib/deskstack/envprobe.py` writes `DESKSTACK_HOME/env.json`
 (`contracts/schemas/env.schema.json`) from the owner's `config.json` and the
-connector registry. A store is available when `open_connector` opens it.
+connector registry. A store is available when `open_connector` opens it. The
+harness connector holds records only while a run is open, so there a store
+counts as available when the connector can serve it.
 `DESKSTACK_SOURCES` overrides the configured stores. Loop candidates come from
 `config/loops.json`. L1 needs `calendar`; without it L1 and L5 are not
 candidates.
@@ -237,7 +239,8 @@ and sends nothing outside. `self_only_if_no_attendees` asks because a
 permission rule cannot see the attendee list (the agent-tier eval settings
 alone decide it with a hook; see docs/evals.md). The output also carries the
 `autoMode.soft_deny` and `autoMode.hard_deny` rules for the owner's real
-connectors. Gate GT22 is tested in `tests/a/test_settings_gen.py`. deskstack
+connectors, and puts every write tool that `connectors` in the same file lists
+under `ask`. Gate GT22 is tested in `tests/a/test_settings_gen.py`. deskstack
 prints the settings and never writes the owner's settings files.
 
 Further commands:

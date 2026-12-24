@@ -4,7 +4,8 @@ Gate GT22: every draft_only and gated tool is under `permissions.ask`, every
 hard_deny tool is under `permissions.deny`, and only read, self_only and
 handoff tools are under `permissions.allow`. A tool whose class is unknown is
 denied (fail closed). deskstack prints the settings; it never writes the
-owner's settings files (G4).
+owner's settings files (G4). `owner_settings` is what it prints: it also puts
+every write tool of the real connectors under `permissions.ask`.
 
 `headless_args` builds the permission arguments of an unattended `claude -p`
 from the `connectors` and `unattended` parts of the same file. Nobody can
@@ -84,6 +85,18 @@ def generate(tool_classes: dict | None = None, server: str | None = None) -> dic
         "permissions": permissions,
         "autoMode": {"soft_deny": list(auto["soft_deny"]), "hard_deny": list(auto["hard_deny"])},
     }
+
+
+def owner_settings(tool_classes: dict | None = None, server: str | None = None) -> dict:
+    """`generate` for the owner's own sessions: every listed write of the real connectors is under ask as well.
+
+    The autoMode rules alone are prose that a model weighs. An ask rule stops the call until the owner answers.
+    A tool that guardrails.json does not list yet gets no rule here.
+    """
+    settings = generate(tool_classes, server)
+    _, writes = _connector_tools(guardrails()["connectors"])
+    settings["permissions"]["ask"] += sorted(writes)
+    return settings
 
 
 def _connector_tools(connectors: dict) -> tuple[set[str], set[str]]:

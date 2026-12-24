@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "note": "Input of `deskstack setup settings`. Tool classes decide permissions: read, self_only and handoff are allowed; draft_only, self_only_if_no_attendees and gated ask; hard_deny is denied. The autoMode rules cover the owner's real connectors. deskstack prints the settings; the owner applies them (G4). connectors lists the tools of the real connectors for unattended `claude -p` runs: read is allowed, write is denied, and a tool in neither list is denied. unattended lists the only built-in tools of such a run and the only deskstack commands it may start, each with its exact arguments. Neither changes the printed settings.",
+  "note": "Input of `deskstack setup settings`. Tool classes decide permissions: read, self_only and handoff are allowed; draft_only, self_only_if_no_attendees and gated ask; hard_deny is denied. The autoMode rules cover the owner's real connectors. deskstack prints the settings; the owner applies them (G4). connectors lists the tools of the real connectors for unattended `claude -p` runs: read is allowed, write is denied, and a tool in neither list is denied. The printed settings ask before each write. unattended lists the only built-in tools of such a run and the only deskstack commands it may start, each with its exact arguments; it does not change the printed settings.",
   "permission_by_class": {
     "read": "allow",
     "self_only": "allow",

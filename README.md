@@ -8,7 +8,9 @@ new meetings (loop L1).
 
 Status: in development. Every outbound action (sending mail, posting, sharing,
 changing what another person sees) stops at a draft: deskstack has no code path
-that sends anything.
+that performs one. If you turn on the item mirror, the ledger client copies item
+records to your own ledger, which nobody else sees; `contracts/outbound.md` says
+what it copies.
 
 ## Install
 
