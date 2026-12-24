@@ -1,0 +1,49 @@
+{
+  "description": "deskstack: keep what a loop reads, stop outbound tools during a loop, show queued notices once",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 15}
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 15}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 10}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "if": "Bash(*deskstack* loops begin *)", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 10}
+        ]
+      },
+      {
+        "matcher": "mcp__claude_ai_(Google_Calendar__list_events|Gmail__search_threads|Gmail__get_thread|Linear__ListIssues)",
+        "hooks": [
+          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 30}
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "mcp__claude_ai_(Google_Calendar__list_events|Gmail__search_threads|Gmail__get_thread|Linear__ListIssues)",
+        "hooks": [
+          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 30}
+        ]
+      }
+    ]
+  }
+}

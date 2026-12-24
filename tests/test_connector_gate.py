@@ -9,6 +9,7 @@ import io
 import json
 import multiprocessing
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -18,11 +19,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from tests import REPO_ROOT
+from tests import REPO_ROOT, begin_event, run_hook
 from deskstack import clock, connectors, contracts, digest, notices
 from deskstack.commands import ingest
 from deskstack.loops import lease
 from deskstack.commands import l1 as l1_cmd
+from deskstack.connectors import harness
 from deskstack.connectors.base import PUBLIC_METHODS, ReadOnlyConnector
 
 
@@ -1098,6 +1100,102 @@ class HarnessL1Test(IngestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([r["title"] for r in out["triage"]], ["Kite 公開判断"])
         self.assertEqual(out["missing_sources"], ["chat", "docs", "linear"])
+
+
+class HookTest(IngestCase):
+    """The plugin's PostToolUse hook: only the session that holds the turn of a loop keeps what it reads."""
+
+    def setUp(self):
+        super().setUp()
+        self.home.mkdir(mode=0o700)
+        (self.home / "config.json").write_text(json.dumps(self.CONFIG))
+        self.begun = self.start()
+
+    def start(self):
+        run = lease.acquire("L1", 60)
+        self.begin(run["run"], 60)
+        return {"loop": "L1", "run": run["run"], "expires_at": run["expires_at"], "reads": []}
+
+    def read(self, session="owner", run=None, **changes):
+        event = {"hook_event_name": "PostToolUse", "session_id": session, "tool_name": CALENDAR, "tool_input": {},
+                 "tool_response": json.dumps(calendar_answer()), **changes}
+        return run_hook(event, DESKSTACK_RUN=run and str(run))
+
+    def kept(self):
+        return self.batch("calendar", self.begun["run"])
+
+    def test_a_session_without_the_turn_keeps_nothing(self):
+        self.assertEqual(self.read(), ([0], [], ""))
+        self.assertIsNone(self.kept())
+        self.assertEqual(self.read(run=self.begun["run"])[0], [0])
+        self.assertEqual(self.kept()["status"], "complete")
+
+    def test_the_session_that_began_the_run_itself_keeps_its_reads(self):
+        run_hook(begin_event("owner", self.begun))
+        self.read("other")
+        self.assertIsNone(self.kept())
+        self.assertEqual(self.read("owner"), ([0], [], ""))
+        self.assertEqual(self.kept()["status"], "complete")
+
+    def test_another_session_that_shows_the_same_run_does_not_get_the_turn(self):
+        run_hook(begin_event("owner", self.begun))
+        run_hook(begin_event("other", self.begun))
+        self.read("other")
+        self.assertIsNone(self.kept())
+
+    def test_a_number_that_no_run_has_yet_cannot_be_taken_in_advance(self):
+        run_hook(begin_event("other", {**self.begun, "run": self.begun["run"] + 1}))
+        lease.finish("L1", self.begun["run"], "succeeded")
+        self.begun = self.start()
+        run_hook(begin_event("owner", self.begun))
+        self.read("other")
+        self.assertIsNone(self.kept())
+        self.read("owner")
+        self.assertEqual(self.kept()["status"], "complete")
+
+    def test_only_the_begin_command_gives_the_turn(self):
+        for command in ("deskstack loops list", "cat begun.json", "echo 'loops begin'"):
+            run_hook(begin_event("owner", self.begun, command))
+        for wrong in ({**self.begun, "run": self.begun["run"] + 1}, {**self.begun, "loop": "../L1"}, {"error": "busy"}):
+            run_hook(begin_event("owner", wrong))
+        self.read("owner")
+        self.assertIsNone(self.kept())
+
+    def test_the_begin_command_is_known_in_the_forms_the_procedure_uses(self):
+        for command in ('"/opt/desk/bin/deskstack" loops begin L1', "deskstack loops begin L1 --date 2027-01-13",
+                        "cd /tmp && /opt/desk/bin/deskstack loops begin L1"):
+            with self.subTest(command=command):
+                run_hook(begin_event("owner", self.begun, command))
+                self.assertIsNone(self.kept())
+                self.read("owner")
+                self.assertEqual(self.kept()["status"], "complete")
+                lease.finish("L1", self.begun["run"], "succeeded")
+                self.begun = self.start()
+
+    def test_a_run_that_ended_or_was_replaced_keeps_nothing_more(self):
+        old = self.begun["run"]
+        run_hook(begin_event("owner", self.begun))
+        lease.finish("L1", old, "succeeded")
+        for replaced in (False, True):
+            if replaced:
+                self.start()
+            with self.subTest(replaced=replaced):
+                codes, _, said = self.read(run=old)
+                self.assertEqual((codes, "GT27" in said), ([1], True))
+                self.assertEqual(self.read("owner"), ([0], [], ""))
+                self.assertIsNone(self.kept())
+
+    def test_a_failed_call_is_a_failed_read(self):
+        event = {"hook_event_name": "PostToolUseFailure", "error": "SECRET"}
+        codes, _, said = self.read(run=self.begun["run"], **event)
+        self.assertEqual((codes, self.kept()["reason"]), ([1], "tool_error"))
+        self.assertNotIn("SECRET", said)
+
+    def test_the_hook_is_registered_for_every_tool_that_ingest_knows(self):
+        groups = json.loads((REPO_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        for event in ("PostToolUse", "PostToolUseFailure"):
+            for tool in harness.TOOLS:
+                self.assertTrue(any(re.fullmatch(group["matcher"], tool) for group in groups[event]), (event, tool))
 
 
 if __name__ == "__main__":

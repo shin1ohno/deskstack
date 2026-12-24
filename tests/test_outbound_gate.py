@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests import REPO_ROOT
+from tests import REPO_ROOT, begin_event, run_hook
 from deskstack import contracts, ids, ledger, outbound, store
+from deskstack.loops import lease
 
 import ledger_import  # the unified ledger's kernel (skills/chief-of-staff/scripts), on sys.path via ledger
 import ledger_store
@@ -162,6 +163,49 @@ class HardDenyTest(unittest.TestCase):  # GT06
                 self.assertIn("代わりに", caught.exception.message)
         self.assertEqual(store.read_all("ledger"), [])
         self.assertFalse(Path(self.tmp.name, "drafts").exists())
+
+
+class LoopHookTest(unittest.TestCase):
+    """The PreToolUse hook: a session that holds the turn of a loop cannot reach another person."""
+
+    READS = ("mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Linear__ListIssues",
+             "mcp__claude_ai_Slack__slack_read_thread", "mcp__other__get_page", "mcp__fake-desk__mail_search")
+    WRITES = ("mcp__claude_ai_Gmail__send_message", "mcp__claude_ai_Google_Calendar__respond_to_event",
+              "mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Linear__PostComment",
+              "mcp__claude_ai_Gmail__a_tool_added_later", "mcp__other__post_note", "mcp__fake-desk__mail_send")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"DESKSTACK_HOME": tmp.name, "DESKSTACK_NOW": "2027-01-12T10:00:00+09:00"})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("DESKSTACK_RUN", None)
+        self.run_ = lease.acquire("L1", 60)
+
+    def denied(self, tool, session="owner", **env):
+        event = {"hook_event_name": "PreToolUse", "session_id": session, "tool_name": tool, "tool_input": {}}
+        codes, outputs, said = run_hook(event, **env)
+        self.assertEqual((codes, said), ([0], ""))
+        decisions = [out["hookSpecificOutput"]["permissionDecision"] for out in outputs]
+        self.assertIn(decisions, ([], ["deny"]))  # it never allows a call on its own
+        return bool(decisions)
+
+    def check(self, **where):
+        self.assertEqual({tool for tool in self.READS + self.WRITES if self.denied(tool, **where)}, set(self.WRITES))
+
+    def test_the_session_that_began_the_run_can_only_read_until_the_run_ends(self):
+        self.assertFalse(self.denied(self.WRITES[0]))
+        run_hook(begin_event("owner", self.run_))
+        self.check()
+        self.assertFalse(self.denied(self.WRITES[0], session="other"))
+        lease.finish("L1", self.run_["run"], "succeeded")
+        self.assertFalse(self.denied(self.WRITES[0]))
+
+    def test_an_unattended_run_can_only_read_also_after_its_deadline(self):
+        self.check(DESKSTACK_RUN=str(self.run_["run"]))
+        lease.finish("L1", self.run_["run"], "failed")
+        self.assertTrue(self.denied(self.WRITES[0], DESKSTACK_RUN=str(self.run_["run"])))
 
 
 if __name__ == "__main__":

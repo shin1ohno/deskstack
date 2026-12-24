@@ -1,15 +1,21 @@
 """GT03: the same notice is delivered once."""
 
+import contextlib
+import io
+import json
 import multiprocessing
 import os
 import signal
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
-from tests import REPO_ROOT  # noqa: F401
+from tests import REPO_ROOT, load_script, run_hook
 from deskstack import notices, store
+from deskstack.loops import lease
 
 FORK = multiprocessing.get_context("fork")
 WAIT = 30  # seconds before a stuck process fails the test
@@ -134,6 +140,77 @@ class NoticesTest(unittest.TestCase):
         holder.kill()
         self.assertTrue(results.get(timeout=WAIT))
         claimer.join(WAIT)
+
+
+class SessionCase(unittest.TestCase):
+    NOW = "2027-01-12T10:00:00+09:00"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"DESKSTACK_HOME": tmp.name, "DESKSTACK_NOW": self.NOW,
+                                           "CLAUDE_CODE_SESSION_ATTENDED": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("DESKSTACK_RUN", None)
+
+
+class SessionNoticeTest(SessionCase):
+    """The SessionStart and UserPromptSubmit hooks show what was queued, once."""
+
+    LINE = "見積りの返事が届きました"
+
+    def queue(self):
+        notices.enqueue("L3", "l3:mail:t-9", notices.state_hash({"n": 1}), "on_open", self.LINE, {"kind": "always"})
+
+    def shown(self, name="SessionStart", session="one", **env):
+        codes, outputs, said = run_hook({"hook_event_name": name, "session_id": session}, **env)
+        self.assertEqual((codes, said), ([0], ""))
+        for out in outputs:
+            self.assertEqual(out["hookSpecificOutput"]["hookEventName"], name)
+            self.assertIn(out["systemMessage"], out["hookSpecificOutput"]["additionalContext"])
+        return [out["systemMessage"] for out in outputs]
+
+    def test_a_queued_notice_is_shown_once_with_the_time_of_the_check(self):
+        self.assertEqual(self.shown(), [])
+        self.queue()
+        [text] = self.shown("UserPromptSubmit")
+        self.assertIn(self.LINE, text)
+        self.assertIn(self.NOW, text)
+        self.assertEqual(self.shown("UserPromptSubmit") + self.shown(session="two"), [])
+
+    def test_two_sessions_that_open_together_show_it_once(self):
+        self.queue()
+        with ThreadPoolExecutor(6) as pool:
+            texts = list(pool.map(lambda n: self.shown(session=str(n)), range(6)))
+        self.assertEqual(sum(map(len, texts)), 1)
+
+    def test_a_session_that_nobody_watches_leaves_the_notice(self):
+        self.queue()
+        for env in ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, {"DESKSTACK_RUN": "1"},
+                    {"CLAUDE_CODE_SESSION_ATTENDED": None, "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.shown(**env), [])
+        self.assertEqual(len(self.shown()), 1)
+
+    def test_a_flush_that_cannot_get_its_turn_is_stopped_and_loses_nothing(self):
+        self.queue()
+        hook = load_script("hooks", "session_hook.py")
+        out, err = io.StringIO(), io.StringIO()
+        with lease.writing("L1"), mock.patch.object(hook, "FLUSH_SECONDS", 1), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            started = time.monotonic()
+            code = hook.main(json.dumps({"hook_event_name": "SessionStart", "session_id": "one"}))
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual((code, out.getvalue()), (1, ""))
+        self.assertIn("digest flush", err.getvalue())
+        self.assertEqual(len(self.shown()), 1)
+
+    def test_a_host_without_deskstack_state_gets_none(self):
+        missing = self.home / "none"
+        self.assertEqual(self.shown(DESKSTACK_HOME=str(missing)), [])
+        self.assertFalse(missing.exists())
 
 
 if __name__ == "__main__":
