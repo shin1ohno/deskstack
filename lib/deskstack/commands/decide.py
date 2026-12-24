@@ -1,7 +1,11 @@
-"""deskstack decide record|list: the decision log (principle 13).
+"""deskstack decide record|choose|list: the decision log (principle 13).
 
-With DESKSTACK_RUN set, `record` exits 3 and writes nothing when that run is not a current one (gate GT27,
-deskstack.loops.lease).
+record  add a decision, a correction or a result to the log
+choose  the owner chose an option of a pending decision: add it to the log, close the item and draft the
+        announcement; nothing is sent
+
+With DESKSTACK_RUN set, `record` and `choose` exit 3 and write nothing when that run is not a current one (gate
+GT27, deskstack.loops.lease).
 """
 
 from __future__ import annotations
@@ -10,7 +14,7 @@ import argparse
 import json
 import sys
 
-from deskstack import contracts, decisions
+from deskstack import contracts, decisions, questions
 from deskstack.loops import lease
 
 
@@ -29,6 +33,11 @@ def _parser() -> argparse.ArgumentParser:
     rec.add_argument("--category")
     rec.add_argument("--refers-to")
     rec.add_argument("--result")
+    choose = sub.add_parser("choose")
+    choose.add_argument("item_id")
+    choose.add_argument("key", choices=[*questions.OPTION_KEYS, questions.KEEP])
+    choose.add_argument("--source-ref", required=True, help="where in the conversation the owner chose")
+    choose.add_argument("--reason", help="why, in the owner's words; default: the reason of the option")
     listed = sub.add_parser("list")
     listed.add_argument("--kind", choices=["decision", "correction", "result"])
     listed.add_argument("--review-due", metavar="YYYY-MM-DD", nargs="?", const="")
@@ -48,6 +57,9 @@ def main(argv: list[str]) -> int:
                     {"kind": args.source_kind, "ref": args.source_ref}, kind=args.kind,
                     item_id=args.item_id, review_on=args.review_on, category=args.category,
                     refers_to=args.refers_to, result=args.result)
+        elif args.action == "choose":
+            with lease.writing(None):
+                result = decisions.decide(args.item_id, args.key, args.source_ref, args.reason)
         elif args.review_due is not None:
             result = decisions.due_for_review(args.review_due or None)
         else:
