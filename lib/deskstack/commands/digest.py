@@ -28,14 +28,14 @@ from deskstack.loops import l1, lease
 
 
 def _with_last_read(cfg: dict, connectors: dict) -> tuple[dict, dict]:
-    """(connectors, {store: read time}): the calendar of the newest finished read when no open run holds one.
+    """(connectors, {record id: read time}): the calendar of the newest finished read when no open run holds one.
 
     The harness connector serves open runs only, and a session usually opens when none is.
     """
     if cfg["connector"] == "harness" and "calendar" in cfg["sources"] and "calendar" not in connectors:
         found = harness.last_read("calendar")
         if found:
-            return {**connectors, "calendar": found[0]}, {"calendar": found[1]}
+            return {**connectors, "calendar": found[0]}, found[1]
     return connectors, {}
 
 

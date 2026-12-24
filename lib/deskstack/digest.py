@@ -19,7 +19,6 @@ from deskstack import clock, notices
 from deskstack.connectors.base import ConnectorUnavailable
 
 OPEN_STATES = ("todo", "doing", "waiting", "needs-user")
-SOURCE_KINDS = ("event_upcoming", "record_unchanged")  # checked against a source, not against the ledger
 
 
 def _store_of(record_id: str) -> str:
@@ -78,10 +77,8 @@ def _width(line: str) -> int:
     return len(line.encode("utf-16-le")) // 2 + 1
 
 
-def _read_note(entry: dict, now: datetime, read_at: dict[str, datetime]) -> str:
-    """When the source of a notice was read, for one that was checked against an earlier read."""
-    rule = entry.get("recheck", {})
-    at = read_at.get(_store_of(rule.get("ref", ""))) if rule.get("kind") in SOURCE_KINDS else None
+def _read_note(at: datetime | None, now: datetime) -> str:
+    """When the record of a notice was read, for one that was checked against an earlier read."""
     if at is None:
         return ""
     at = at.astimezone(now.tzinfo)
@@ -100,8 +97,8 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
     meeting is then told at its time of now, unless the owner was last told that state. `moved` in the result
     holds the notices that were told this way. A notice whose store cannot be read now, or whose check fails, is
     shown with a note that it was not checked, never silently dropped. The type of the error goes to stderr. Each
-    notice is claimed before it is shown, so sessions that open together show it once (GT03). `read_at` names
-    the stores whose connector serves an earlier read, with its time. A line checked against one says that time.
+    notice is claimed before it is shown, so sessions that open together show it once (GT03). `read_at` maps
+    the id of each record that comes from an earlier read to the time of that read. Its line says that time.
     """
     pending = sorted(notices.pending(), key=lambda q: clock.parse(q["at"]))  # stable: queue order
     latest = {}
@@ -126,7 +123,7 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
         if verdict == "unknown":
             line = f"{line}（今の状態は未確認）"
         elif verdict == "show":
-            line += _read_note(entry, now, read_at or {})
+            line += _read_note((read_at or {}).get(entry.get("recheck", {}).get("ref")), now)
         reason = verdict if verdict in ("resolved", "superseded") else None
         if reason is None and room is not None and lines and used + _width(line) > room:
             left = len(pending) - at

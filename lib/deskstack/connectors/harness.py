@@ -826,15 +826,17 @@ class HarnessConnector(ReadOnlyConnector):
         return any(since <= at < until for since, until in self._periods)
 
 
-def last_read(store: str) -> tuple[HarnessConnector, datetime] | None:
-    """The newest read of a store that is still on the stage and did not fail, and its time. None without one.
+def last_read(store: str) -> tuple[HarnessConnector, dict[str, datetime]] | None:
+    """The newest read of a store on the stage that did not fail, and when it read each record. None without one.
 
     It is not the state of now, and it has no texts once its run ended. A caller says when it was read.
+    A run with a page that cannot be used is passed over: an older read is better than none.
     """
     for run in _runs():
         try:
-            found = HarnessConnector(store, runs=[run])
-        except ConnectorUnavailable:
+            pages = [page for page in _pages(run, store) if not page["failed"]]
+            times = {record["id"]: clock.parse(page["read_at"]) for page in pages for record in page["records"]}
+            return HarnessConnector(store, runs=[run]), times
+        except (ConnectorUnavailable, ValueError, KeyError, TypeError, AttributeError, OSError):
             continue
-        return found, clock.parse(found._read.batch["read_at"])
     return None
