@@ -13,8 +13,9 @@ do with deskstack. So each one first asks whether this session holds the turn of
 | PostToolUse, PostToolUseFailure of a read | `deskstack ingest save`, which checks the run again under its lock (GT27) | nothing |
 | PreToolUse of a connector tool | deny everything that settings/guardrails.json does not list as a read | nothing |
 | SessionStart, UserPromptSubmit | the same as in any other session | `deskstack digest flush`, shown to the owner |
+| SessionStart | the same as in any other session | one line, once, when the timer of the loops does not work |
 
-Nobody sees what an unattended session or another `claude -p` shows, so the last two events do nothing there.
+Nobody sees what an unattended session or another `claude -p` shows, so the session events do nothing there.
 
 When the PreToolUse check fails or takes too long, it denies what is not a listed read while a run may be in
 progress. The same holds for a binding that cannot be read, until the deadline of its run. The check has its
@@ -145,27 +146,52 @@ def _is_attended() -> bool:
     return not os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
 
 
-def tell(event: dict) -> int:
-    """Show what was queued while no session was open."""
-    if os.environ.get("DESKSTACK_RUN") or not _is_attended() or _home() is None:
-        return 0
+def _timer_line() -> str:
+    """What is wrong with the timer of the loops, unless a session has said it before."""
+    from deskstack import clock, notices, scheduler
+    found = scheduler.problem(clock.now())
+    if found is None:
+        return ""
+    line = f"{found['title']}（{found['next_action']}）"
+    told = notices.claim("setup", "setup:loops-timer", notices.state_hash(found), "on_open", line)
+    return line if told else ""
+
+
+def _queued() -> str | None:
+    """The notices that waited for a session. None when they could not be read; they stay queued then."""
     from deskstack import notices
     if not notices.pending():
-        return 0
+        return ""
     # No time limit here: a flush that is stopped after it claimed a notice loses that notice.
     done = subprocess.run([sys.executable, str(ROOT / "bin" / "deskstack"), "digest", "flush",
                            "--wait", str(WAIT_SECONDS), "--room", str(ROOM), "--quiet"],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     if done.returncode:
-        return 1  # the command said why on stderr; the notices stay queued for the next prompt
+        return None  # the command said why on stderr
     result = json.loads(done.stdout)
     text = "\n".join(result["lines"])
     if result["left"]:
         text += f"\nほか {result['left']} 件は、次に入力したときに出します"
+    return text
+
+
+def tell(event: dict) -> int:
+    """Show what happened while no session was open. One part that fails does not hide the other."""
+    if os.environ.get("DESKSTACK_RUN") or not _is_attended() or _home() is None:
+        return 0
+    parts = []
+    for part in (_timer_line, _queued) if event["hook_event_name"] == "SessionStart" else (_queued,):
+        try:
+            parts.append(part())
+        except Exception as exc:  # noqa: BLE001  the other part may hold a notice that is told only once
+            print(f"deskstack hook: {type(exc).__name__}", file=sys.stderr)
+            parts.append(None)
+    text = "\n".join(filter(None, parts))
     if text:
         print(json.dumps({"systemMessage": text, "hookSpecificOutput": {
             "hookEventName": event["hook_event_name"], "additionalContext": SHOWN + text}}))
-    return 0
+        return 0  # Claude Code reads the output only after exit code 0
+    return 1 if None in parts else 0
 
 
 def main(text: str) -> int:

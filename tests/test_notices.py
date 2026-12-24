@@ -16,7 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 from tests import REPO_ROOT, load_script, run_hook
-from deskstack import ledger, notices, store
+from tests.a import fake_os
+from deskstack import ledger, notices, scheduler, store
 from deskstack.loops import lease
 
 FORK = multiprocessing.get_context("fork")
@@ -158,9 +159,7 @@ class SessionCase(unittest.TestCase):
         os.environ.pop("DESKSTACK_RUN", None)
 
 
-class SessionNoticeTest(SessionCase):
-    """The SessionStart and UserPromptSubmit hooks show what was queued, once."""
-
+class SessionNoticeCase(SessionCase):
     LINE = "見積りの返事が届きました"
 
     def queue(self):
@@ -173,6 +172,10 @@ class SessionNoticeTest(SessionCase):
             self.assertEqual(out["hookSpecificOutput"]["hookEventName"], name)
             self.assertIn(out["systemMessage"], out["hookSpecificOutput"]["additionalContext"])
         return [out["systemMessage"] for out in outputs]
+
+
+class SessionNoticeTest(SessionNoticeCase):
+    """The SessionStart and UserPromptSubmit hooks show what was queued, once."""
 
     def test_a_queued_notice_is_shown_once_with_the_time_of_the_check(self):
         self.assertEqual(self.shown(), [])
@@ -237,6 +240,60 @@ class SessionNoticeTest(SessionCase):
         missing = self.home / "none"
         self.assertEqual(self.shown(DESKSTACK_HOME=str(missing)), [])
         self.assertFalse(missing.exists())
+
+
+class StoppedTimerTest(SessionNoticeCase):
+    """A session that opens says once that the timer of the loops does not work."""
+
+    def setUp(self):
+        super().setUp()
+        fake_os.replace_for(self)
+        self.an_hour_ago("2027-01-12T09:00:00+09:00", scheduler.register)
+
+    @staticmethod
+    def an_hour_ago(moment, action):
+        """Do something as if it happened an hour ago, for a hook that reads the real clock of this PC."""
+        clock_gettime = time.clock_gettime
+        with mock.patch.dict(os.environ, {"DESKSTACK_NOW": moment}), \
+                mock.patch.object(time, "clock_gettime", lambda which: clock_gettime(which) - 3600):
+            action()
+
+    def test_the_first_session_says_it_once_and_a_prompt_does_not(self):
+        self.assertEqual(self.shown("UserPromptSubmit"), [])
+        [text] = self.shown()
+        self.assertIn("定期実行", text)
+        self.assertIn("deskstack setup register", text)
+        self.assertEqual(self.shown(session="two"), [])
+
+    def test_a_timer_that_works_is_not_mentioned_and_one_that_stops_again_is(self):
+        self.assertEqual(len(self.shown()), 1)
+        scheduler.beat()
+        self.assertEqual(self.shown(), [])
+        self.an_hour_ago("2027-01-12T10:30:00+09:00", scheduler.beat)
+        self.assertEqual(len(self.shown(DESKSTACK_NOW="2027-01-12T11:30:00+09:00")), 1)
+
+    def test_it_comes_together_with_the_queued_notices(self):
+        self.queue()
+        [text] = self.shown()
+        self.assertIn(self.LINE, text)
+        self.assertIn("定期実行", text)
+
+    def test_a_session_that_nobody_watches_leaves_it(self):
+        self.assertEqual(self.shown(CLAUDE_CODE_SESSION_ATTENDED="0"), [])
+        self.assertEqual(len(self.shown()), 1)
+
+    def test_one_part_that_fails_does_not_hide_the_other(self):
+        self.queue()
+        with lease.writing("L1"):  # the queue cannot be flushed
+            codes, [out], said = run_hook({"hook_event_name": "SessionStart", "session_id": "one"})
+        self.assertEqual(codes, [0])  # Claude Code reads the output only then
+        self.assertIn("定期実行", out["systemMessage"])
+        self.assertIn("GT27", said)
+        (self.home / "schedule.json").write_text("[]")
+        codes, [out], said = run_hook({"hook_event_name": "SessionStart", "session_id": "one"})
+        self.assertEqual(codes, [0])
+        self.assertIn(self.LINE, out["systemMessage"])
+        self.assertIn("deskstack hook", said)
 
 
 class DueTodayTest(SessionCase):

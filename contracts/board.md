@@ -165,6 +165,10 @@ a note is copied as text, never opened.
 shown. Order: `you` by due ascending (no due last), then updated descending;
 the other columns by updated descending. A row appears in exactly one column.
 
+The `you` column has one more row, `id` `loops-timer`, while the timer of the
+loops needs the owner (`scheduler.problem`). It is no ledger item, so it cannot
+be folded, and it goes away when the timer works again.
+
 Each column item (`schemas/board.schema.json#/$defs/item`) carries only:
 `id`, `source` (`cos|secretary`), `title`, `state`, `next_action`, `due`,
 `since`, `counterpart`, `controller_tag`, `link`, `seen_at`, `stalled`.
