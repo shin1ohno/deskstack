@@ -63,8 +63,8 @@ IMPORTS = frozenset({
 })
 STARTS = re.compile(r"subprocess\.(run|Popen|call|check_call|check_output|getoutput|getstatusoutput)"
                     r"|os\.(system|popen|startfile|posix_spawnp?|(exec|spawn)[lv]p?e?)")
-LOADS = re.compile(r"__import__|exec|eval|importlib\.(import_module|__import__|reload|util\.spec_from_\w+"
-                   r"|util\.LazyLoader|machinery\.\w+)")
+LOADS = re.compile(r"__import__|exec|eval|globals|locals|importlib\.(import_module|__import__|reload|metadata\.\w+"
+                   r"|util\.(spec_from_\w+|find_spec|LazyLoader)|machinery\.\w+)")
 # Modules that can start or load something. Passed on as a value, they could be used under a name that shows nothing.
 GUARDED = frozenset({"os", "subprocess", "importlib", "importlib.util", "importlib.machinery", "urllib", "sys.modules",
                      "__builtins__"})
@@ -99,6 +99,7 @@ KERNEL_REVIEWED = {
     ("ledger_import.py", "socket"): "the errors of that import",
     ("ledger_store.py", "_sibling"): "a module of the kernel, by its file name",
     ("sqlite_store.py", "network_modules"): "nothing: it lists which modules are loaded",
+    ("lambda_handler.py", "<module>"): "nothing: it lists its own functions",
 }
 
 
@@ -272,7 +273,7 @@ class _Scan(ast.NodeVisitor):
         self.function = "<module>"
         self.found: list[tuple[int, str, str]] = []
         self.loaded: set[str] = set()  # names of modules that the file loads, also through a helper of its own
-        self.names = {name: {name} for name in ("__import__", "exec", "eval", "__builtins__")}
+        self.names = {name: {name} for name in ("__import__", "exec", "eval", "globals", "locals", "__builtins__")}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -318,15 +319,20 @@ class _Scan(ast.NodeVisitor):
 
     def generic_visit(self, node) -> None:
         for name, value in ast.iter_fields(node):
-            if name not in ("annotation", "returns"):  # a type annotation starts nothing
-                for child in value if isinstance(value, list) else [value]:
-                    if isinstance(child, ast.AST):
-                        self.visit(child)
+            for child in value if isinstance(value, list) else [value]:
+                if isinstance(child, ast.AST) and name in ("annotation", "returns"):
+                    for call in ast.walk(child):  # a type names a class; only a call in it can do something
+                        if isinstance(call, ast.Call):
+                            self.visit(call)
+                elif isinstance(child, ast.AST):
+                    self.visit(child)
 
     def visit_Call(self, node) -> None:
         names = self.dotted(node.func)
         first = node.args[0] if node.args else None
         starts, loads = any(map(STARTS.fullmatch, names)), any(map(LOADS.fullmatch, names))
+        if isinstance(node.func, ast.Name) and node.func.id == "vars" and not node.args:
+            loads = True  # the same as locals()
         if not starts and not loads:
             self.generic_visit(node)
             return
@@ -358,7 +364,8 @@ class _Scan(ast.NodeVisitor):
             if name.startswith("urllib.") and not _within(name, IMPORTS):
                 self.report(node, "uses", ".".join(name.split(".")[:2]))
         while isinstance(node, ast.Attribute):
-            if node.attr in REACHED or "sys.modules" in self.dotted(node.value):
+            owner = self.dotted(node.value)
+            if node.attr in REACHED or "sys.modules" in owner or (node.attr == "__dict__" and owner & GUARDED):
                 self.report(node, "reaches a module through another one in")
             node = node.value
         if not isinstance(node, ast.Name):

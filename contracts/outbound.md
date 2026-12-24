@@ -52,6 +52,7 @@ load a module by a computed name (`outbound.KERNEL_REVIEWED`):
 - `ledger_import.py` imports records when the owner starts an import.
 - `ledger_store.py` loads other modules of the kernel by name.
 - `sqlite_store.py` lists which modules are loaded, for a check of the store.
+- `lambda_handler.py` lists its own functions by name.
 
 ## Module (`lib/deskstack/outbound.py`, bootstrap)
 
@@ -99,11 +100,14 @@ def refusal(action: str) -> str   # Japanese one-line refusal that names the alt
 
    The gate reads source code and runs nothing. It does not see:
    - what a listed program does with its arguments, for example what `claude`
-     does in a session (layers 2 and 3 and the hook cover that),
-   - what a listed module or a listed function does inside, for example an
-     extension that `sqlite3` loads,
-   - a function that code reaches by a computed attribute name on an object
-     other than the modules above,
+     does in a session (layers 2 and 3 and the hook cover that) or what
+     `ruby -e` runs,
+   - what a caller passes to a listed function, for example the program that
+     `scheduler._call` starts,
+   - what a listed module does inside, for example an extension that `sqlite3`
+     loads,
+   - a module or a function that code reaches by a computed name on another
+     object, for example `getattr(shutil, name)`,
    - code outside `lib/deskstack/`, `hooks/`, `monitors/`, `bin/deskstack` and
      the loaded kernel modules, for example scripts of other skills.
 2. Settings: `settings/guardrails.json` (stream A) puts every `draft_only`
