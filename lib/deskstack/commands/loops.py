@@ -10,7 +10,8 @@
 
 `run` is what a timer calls. It starts no model when nothing is due. For each due loop it takes the
 turn (deskstack.loops.lease), starts one `claude -p` that can only read and stops it at the deadline.
-A run succeeds when its last deskstack command did its work, whatever the session itself reports.
+Then it runs the last step, a deskstack command, itself. The session reads text that anybody can write, so it
+gets no command and no write access. A run succeeds when that last step did its work.
 
 Output is JSON on stdout. Exit codes: 0, 1 when a run failed, 2 for a usage error, 3 when the turn is
 taken or the run number is not the current one.
@@ -42,19 +43,21 @@ from deskstack.loops import l1, lease, schedule
 
 DESKSTACK = str(REPO_ROOT / "bin" / "deskstack")
 RUN_MINUTES = 15               # the turn of an unattended run
-SESSION_SECONDS = 14 * 60      # its session ends before the turn does, so it can never outlive it
+SESSION_SECONDS = 12 * 60      # its session and its last step both end before the turn does,
+TICK_SECONDS = 2 * 60          # so neither can outlive it
 OWNER_MINUTES = 60             # the turn of a session with the owner, who takes time to answer
 ANSWER_TOKENS = 1_000_000      # a connector answer up to this size reaches the hook whole (contracts/connector.md)
 
 
 @dataclass(frozen=True)
 class Procedure:
-    """An unattended run: connector calls, then one deskstack command, which ends the run."""
+    """An unattended run: the session makes connector calls, then `loops run` runs the command that ends the run."""
     reads: Callable[..., list[dict]]  # (now, for_date=None)
-    command: str
+    follow_up: tuple[str, ...]        # reads that the session may add, besides those that `reads` names
+    command: tuple[str, ...]
 
 
-PROCEDURES = {"L1": Procedure(l1.reads, "l1 tick --closed")}
+PROCEDURES = {"L1": Procedure(l1.reads, ("mcp__claude_ai_Gmail__get_thread",), ("l1", "tick", "--closed"))}
 
 PROMPT = """\
 You are one unattended run of a loop. Nobody reads your answer and nobody can reply.
@@ -67,8 +70,7 @@ While an answer names a next page, make the same call again with its page token.
 When a mail search returns a thread without all of its messages, read that thread once with
 mcp__claude_ai_Gmail__get_thread. If a tool is missing or keeps failing, go on without it.
 
-Then run this command once, exactly as written, and stop:
-{command}
+When the calls are done, stop. There is nothing else to do.
 """
 
 
@@ -202,12 +204,13 @@ def _claude() -> str:
 
 
 def _arguments(procedure: Procedure, observed: list[str]) -> list[str]:
-    reads = [f"{n}. {call['tool']} {json.dumps(call['input'])}"
-             for n, call in enumerate(procedure.reads(clock.now()), start=1)]
-    prompt = PROMPT.format(reads="\n".join(reads), command=f"{DESKSTACK} {procedure.command}")
-    args = ["-p", *settings_gen.headless_args(DESKSTACK, observed), "--output-format", "stream-json", "--verbose",
+    calls = procedure.reads(clock.now())
+    prompt = PROMPT.format(reads="\n".join(f"{n}. {call['tool']} {json.dumps(call['input'])}"
+                                           for n, call in enumerate(calls, start=1)))
+    named = {*procedure.follow_up, *(call["tool"] for call in calls)}
+    args = ["-p", *settings_gen.headless_args(named, observed), "--output-format", "stream-json", "--verbose",
             "--plugin-dir", str(REPO_ROOT), "--", prompt]
-    settings_gen.check_headless_args(args, DESKSTACK, expected={"--plugin-dir": str(REPO_ROOT)})
+    settings_gen.check_headless_args(args, expected={"--plugin-dir": str(REPO_ROOT)})
     return args
 
 
@@ -237,11 +240,8 @@ def _events(process: subprocess.Popen, deadline: float) -> Iterator[dict]:
                 yield event
 
 
-def _session(entry: dict, run: int) -> None:
+def _session(entry: dict, procedure: Procedure, run: int) -> None:
     """Start one session and wait for it. Raises Failed when it cannot do its work."""
-    procedure = PROCEDURES.get(entry["loop"])
-    if procedure is None:
-        raise Failed("no_procedure")
     seen_file = store.home() / "runs" / entry["loop"] / "tools.json"
     observed = read_json(seen_file, [])
     process = subprocess.Popen(
@@ -277,6 +277,19 @@ def _session(entry: dict, run: int) -> None:
         process.stdout.close()
 
 
+def _last_step(procedure: Procedure, run: int) -> None:
+    """Run the command that turns what the session read into the result, and marks the run as succeeded."""
+    try:
+        # Its output names meetings, and the output of `loops run` goes to a log.
+        done = subprocess.run([sys.executable, DESKSTACK, *procedure.command], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, timeout=TICK_SECONDS,
+                              env={**os.environ, "DESKSTACK_RUN": str(run)})
+    except subprocess.TimeoutExpired:
+        raise Failed("tick_timed_out") from None
+    if done.returncode:
+        raise Failed("no_result")
+
+
 def _run(entry: dict, wanted: Callable[[], bool], by_hand: bool) -> dict | None:
     """Run one loop in its turn. None when it turned out not to be wanted any more."""
     loop = entry["loop"]
@@ -285,17 +298,21 @@ def _run(entry: dict, wanted: Callable[[], bool], by_hand: bool) -> dict | None:
         return None
     number, reason = run["run"], "no_result"
     try:
-        if config()["connector"] != "harness":  # the last command would read another source and call it a success
+        procedure = PROCEDURES.get(loop)
+        if procedure is None:
+            raise Failed("no_procedure")
+        if config()["connector"] != "harness":  # the last step would read another source and call it a success
             raise Failed("connector_not_harness")
         harness.begin(number, clock.parse(run["expires_at"]), os.getpid())
-        _session(entry, number)
+        _session(entry, procedure, number)
+        _last_step(procedure, number)  # before harness.end, which deletes the texts it uses
     except Failed as exc:
         reason = str(exc)
     except Exception as exc:  # noqa: BLE001  one loop must not stop the others, whatever went wrong in it
         reason = f"error: {type(exc).__name__}"
         print(f"deskstack loops: {loop}: {type(exc).__name__}: {exc}", file=sys.stderr)
     finally:
-        # The last command of the session has marked a run that worked. Any other run ends here.
+        # The last step has marked a run that worked. Any other run ends here.
         state = lease.finish(loop, number, "failed", reason)["state"]
         harness.end(number)
     if state == "succeeded":

@@ -373,14 +373,17 @@ class OutageTest(HalfHourlyCase):
         self.on_the_timetable()
         tries, worked = [], []
 
-        def session(_entry, run):
+        def session(*_):
             if clock.now() < back:
                 tries.append(clock.now().strftime("%H:%M"))
                 raise loops_cmd.Failed("no_result")
+
+        def last_step(_procedure, run):
             worked.append(clock.now().strftime("%d %H:%M"))
             lease.finish("L1", run, "succeeded")
 
-        with mock.patch.object(loops_cmd, "_session", side_effect=session):
+        with mock.patch.object(loops_cmd, "_session", side_effect=session), \
+             mock.patch.object(loops_cmd, "_last_step", side_effect=last_step):
             while not worked and now < clock.parse(f"2027-01-{end}:00+09:00"):
                 self.state.at(clock.stamp(now))
                 self.cli("run")
