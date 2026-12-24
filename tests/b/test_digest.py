@@ -142,6 +142,34 @@ class FlushTest(unittest.TestCase):
             out = digest.flush(clock.parse(OPENED), {}, {})
         self.assertEqual((out["lines"], [d["reason"] for d in out["dropped"]]), ([], ["already_notified"]))
 
+    def test_what_does_not_fit_stays_queued_for_the_next_flush(self):
+        with StateDir(OPENED):
+            queue_five()
+            texts = []
+            for _ in range(3):  # vendor and item 0002 are resolved, so three of the five are told
+                result = digest.flush(clock.now(), connectors(), LEDGER, room=1)  # a line that never fits is still told
+                self.assertEqual(result["left"], len(notices.pending()))
+                texts.append(result["lines"][1:])
+            self.assertEqual([len(t) for t in texts], [1, 1, 1])
+            self.assertEqual(result["left"], 0)
+            told = [line["line"] for line in store.read_all("notices")]
+            self.assertEqual([t for [t] in texts], told)
+
+    def test_the_room_counts_a_line_as_claude_code_does(self):
+        with StateDir(OPENED):
+            for n in range(3):
+                notices.enqueue("L3", f"l3:{n}", notices.state_hash(n), "on_open", "\U0001f4c5" * 10, {"kind": "always"})
+            result = digest.flush(clock.now(), {}, {}, room=42)  # two lines of 20 and their line ends
+            self.assertEqual((len(result["lines"]) - 1, result["left"]), (2, 1))
+
+    def test_an_older_state_is_not_told_when_its_newer_one_has_to_wait(self):
+        with StateDir(OPENED):
+            for n, (key, line) in enumerate((("l3:a", "古い状態"), ("l3:b", "別の件"), ("l3:a", "新しい状態"))):
+                notices.enqueue("L3", key, notices.state_hash(n), "on_open", line, {"kind": "always"})
+            result = digest.flush(clock.now(), {}, {}, room=5)
+            self.assertEqual((result["lines"][1:], result["left"]), (["別の件"], 1))
+            self.assertEqual(digest.flush(clock.now(), {}, {}, room=5)["lines"][1:], ["新しい状態"])
+
 
 if __name__ == "__main__":
     unittest.main()

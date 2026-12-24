@@ -63,6 +63,7 @@ class LoopsCase(unittest.TestCase):
         self.addCleanup(env.stop)
         for name in ("DESKSTACK_RUN", "DESKSTACK_SOURCES"):
             os.environ.pop(name, None)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "owner"
         config = mock.patch.object(envprobe, "loops_config", lambda: {"loops": self.ROWS})
         config.start()
         self.addCleanup(config.stop)
@@ -418,6 +419,28 @@ class SwitchTest(LoopsCase):
 
 class SessionTest(LoopsCase):
     """`/secretary loop L1`: the session of the owner takes the same turn."""
+
+    def test_a_begun_run_belongs_to_the_session_that_ran_the_command(self):
+        run = self.cli("begin", "L1")[1]["run"]
+        self.assertEqual((lease.held_by("owner"), lease.held_by("other")), ((run, False), (None, False)))
+        self.cli("end", "L1", "--run", str(run))
+        self.assertEqual(lease.held_by("owner"), (None, False))
+
+    def test_begin_takes_no_turn_when_it_cannot_tell_the_session(self):
+        for value in (None, ""):
+            with self.subTest(value=value):
+                os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+                if value is not None:
+                    os.environ["CLAUDE_CODE_SESSION_ID"] = value
+                code, out = self.cli("begin", "L1")
+                self.assertEqual((code, "CLAUDE_CODE_SESSION_ID" in out["error"], lease.runs("L1")), (1, True, []))
+
+    def test_an_unattended_run_belongs_to_no_session(self):
+        self.at("17:00")
+        self.behave("silent")
+        self.cli("run", "L1")
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(list(self.home.glob("sessions/*")), [])
 
     def test_a_session_takes_the_turn_and_gives_it_back(self):
         code, begun = self.cli("begin", "L1")

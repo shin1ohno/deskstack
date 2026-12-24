@@ -4,7 +4,8 @@
     deskstack loops due                    what `run` would start
     deskstack loops list                   every loop: approved, off, next time, last run
     deskstack loops off|on LOOP            take a loop off the timetable, or put it back from now on
-    deskstack loops begin LOOP [--date D]  take the turn for the session that runs the loop itself
+    deskstack loops begin LOOP [--date D]  take the turn for the session that runs the loop itself, and bind
+                                           the run to it (CLAUDE_CODE_SESSION_ID, for the plugin's hooks)
     deskstack loops end LOOP [--run N] [--failed]
 
 `run` is what a timer calls. It starts no model when nothing is due. For each due loop it takes the
@@ -69,6 +70,10 @@ mcp__claude_ai_Gmail__get_thread. If a tool is missing or keeps failing, go on w
 Then run this command once, exactly as written, and stop:
 {command}
 """
+
+
+class NoSession(Exception):
+    """`loops begin` ran outside a session, so no hook could guard the run."""
 
 
 class Failed(Exception):
@@ -323,7 +328,11 @@ def begin(loop: str, day: str | None) -> dict:
 
     `reads` is what the session must read first, when the source is the harness.
     """
-    run = lease.acquire(loop, OWNER_MINUTES)
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session:
+        raise NoSession("CLAUDE_CODE_SESSION_ID is not set, so the run could not be bound to a session and no run was "
+                        "started; run this command with the Bash tool of a Claude Code session")
+    run = lease.acquire(loop, OWNER_MINUTES, session=session)
     try:
         harness.begin(run["run"], clock.parse(run["expires_at"]))
     except harness.RunClosed:
@@ -385,5 +394,8 @@ def main(argv: list[str]) -> int:
     except lease.Refused as exc:
         code, result = exc.exit_code, {"error": f"[{exc.gate}] {exc}", "gate": exc.gate}
         print(f"deskstack loops: {result['error']}", file=sys.stderr)
+    except NoSession as exc:
+        code, result = 1, {"error": str(exc)}
+        print(f"deskstack loops: {exc}", file=sys.stderr)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return code

@@ -275,5 +275,92 @@ class TimetableMembershipTest(unittest.TestCase):
                 self.fail("the write went ahead")
 
 
+class SessionTest(unittest.TestCase):
+    """Which session holds a run that `loops begin` started."""
+
+    def setUp(self):
+        self.state = StateDir("2027-01-12T10:00:00+09:00")
+        self.home = Path(self.state.__enter__())
+        self.addCleanup(self.state.__exit__, None, None, None)
+        os.environ.pop("DESKSTACK_RUN", None)
+
+    def held(self, session="owner"):
+        return lease.held_by(session)
+
+    def binding(self, number):
+        return self.home / "sessions" / f"{number}.json"
+
+    def test_a_run_is_held_by_the_session_it_was_started_for(self):
+        self.assertEqual(self.held(), (None, False))
+        number = lease.acquire("L1", 60, session="owner")["run"]
+        self.assertEqual((self.held(), self.held("other")), ((number, False), (None, False)))
+        self.assertEqual(stat.S_IMODE(self.binding(number).stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.binding(number).parent.stat().st_mode), 0o700)
+        lease.finish("L1", number, "succeeded")
+        self.assertEqual(self.held(), (None, False))
+
+    def test_a_run_without_a_session_is_held_by_none(self):
+        lease.acquire("L1", 15)
+        self.assertEqual(self.held(), (None, False))
+
+    def test_it_is_held_past_its_deadline_until_a_new_run_replaces_it(self):
+        old = lease.acquire("L1", 60, session="owner")["run"]
+        self.state.at("2027-01-12T13:00:00+09:00")
+        self.assertEqual(self.held(), (old, False))
+        new = lease.acquire("L1", 60, session="next")["run"]
+        self.assertEqual((self.held(), self.held("next")), ((None, False), (new, False)))
+        self.assertFalse(self.binding(old).exists())
+
+    def test_a_session_can_hold_a_run_beside_that_of_another_loop(self):
+        lease.acquire("L4", 60, session="other")
+        number = lease.acquire("L1", 60, session="owner")["run"]
+        lease.acquire("L3", 15)
+        self.assertEqual(self.held(), (number, False))
+
+    def test_a_kill_before_the_run_is_saved_leaves_no_run_without_its_session(self):
+        class Killed(BaseException):
+            pass
+
+        def killed(*_args):
+            raise Killed
+
+        for step in ("_bind", "_save"):
+            with self.subTest(step=step), mock.patch.object(lease, step, killed), self.assertRaises(Killed):
+                lease.acquire("L1", 60, session="owner")
+            self.assertEqual((lease.runs("L1"), self.held()), ([], (None, False)))
+        number = lease.acquire("L1", 60, session="next")["run"]
+        self.assertEqual((self.held(), self.held("next")), ((None, False), (number, False)))
+
+    def test_a_binding_that_cannot_be_read_is_nobodys_for_sure_until_the_deadline(self):
+        number = lease.acquire("L1", 60, session="owner")["run"]
+        for text in ("", "{", "[]", '{"session": 7}'):
+            self.binding(number).write_text(text)
+            with self.subTest(text=text):
+                self.assertEqual((self.held(), self.held("other")), ((None, True), (None, True)))
+        self.state.at("2027-01-12T13:00:00+09:00")
+        self.assertEqual(self.held(), (None, False))
+        new = lease.acquire("L1", 60, session="next")["run"]
+        self.assertEqual((self.held(), self.held("next")), ((None, False), (new, False)))
+
+    def test_a_run_file_that_cannot_be_read_stays_with_its_session(self):
+        number = lease.acquire("L1", 60, session="owner")["run"]
+        (self.home / "runs" / "L1" / f"{number}.json").write_text("")
+        self.assertEqual((self.held(), self.held("other")), ((number, False), (None, False)))
+
+
+class WaitTest(unittest.TestCase):
+    def test_a_write_waits_for_the_lock_no_longer_than_it_is_told(self):
+        with StateDir("2027-01-12T10:00:00+09:00"):
+            os.environ.pop("DESKSTACK_RUN", None)
+            started = time.monotonic()
+            with lease.writing("L1"), self.assertRaises(lease.Refused):
+                with lease.writing("L1", wait=0.3):
+                    self.fail("the lock was free")
+            self.assertGreaterEqual(time.monotonic() - started, 0.3)
+            self.assertLess(time.monotonic() - started, WAIT)
+            with lease.writing("L1", wait=0.3) as held:
+                self.assertIsNone(held.run)
+
+
 if __name__ == "__main__":
     unittest.main()

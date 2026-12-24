@@ -4,6 +4,7 @@
     runs/<loop>/lock             held for one check and the write it allows, never for a whole run
     runs/<loop>/<number>.json    one run; the highest number is the current one
     runs/<loop>/timetable.json   since when the loop is on the timetable, and whether it is off
+    sessions/<number>.json       the session with the owner that a run was started for (`held_by`)
 
 Gate GT27: a command that writes for a loop does so inside `writing`. It holds the lock of the loop,
 and a command that carries a run number (DESKSTACK_RUN) goes on only while that run is the current one.
@@ -16,6 +17,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -54,13 +56,29 @@ def _folder(*parts: str) -> Path:
 
 
 @contextmanager
-def _locked(folder: Path):
+def _locked(folder: Path, wait: float | None = None):
+    """Hold the lock of a folder. Raises Refused when it is not free within `wait` seconds; None waits for ever."""
     fd = os.open(folder / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        if wait is None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + wait
+            while not _try_lock(fd):
+                if time.monotonic() >= deadline:
+                    raise Refused(f"another write of {folder.name} is not done after {wait:g} seconds; try again")
+                time.sleep(0.05)
         yield
     finally:
         os.close(fd)
+
+
+def _try_lock(fd: int) -> bool:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
 
 
 def _write(path: Path, text: str) -> None:
@@ -145,8 +163,12 @@ def runs(loop: str) -> list[dict]:
     return found
 
 
-def acquire(loop: str, minutes: int, wanted: Callable[[], bool] = lambda: True) -> dict | None:
-    """Start a run. Refused while another one is live. None when `wanted`, asked under the lock, says no."""
+def acquire(loop: str, minutes: int, wanted: Callable[[], bool] = lambda: True,
+            session: str | None = None) -> dict | None:
+    """Start a run. Refused while another one is live. None when `wanted`, asked under the lock, says no.
+
+    `session` is the id of the session with the owner that takes the turn. An unattended run has none.
+    """
     folder = _folder(loop)
     with _locked(folder):
         now, current = clock.now(), _current(folder)
@@ -156,7 +178,12 @@ def acquire(loop: str, minutes: int, wanted: Callable[[], bool] = lambda: True) 
             return None
         if current and current["state"] == "running":
             _save(folder, {**current, "state": "expired"})
-        run = _save(folder, {"v": 1, "loop": loop, "run": _next_number(), "started_at": clock.stamp(now),
+        number = _next_number()
+        if session is not None:
+            # Before the run: a kill in between leaves a binding of a number that nobody uses again, and
+            # never a run whose session is not known.
+            _bind(number, session)
+        run = _save(folder, {"v": 1, "loop": loop, "run": number, "started_at": clock.stamp(now),
                              "expires_at": clock.stamp(now + timedelta(minutes=minutes)), "state": "running"})
         _clear(folder)
     return run
@@ -164,6 +191,8 @@ def acquire(loop: str, minutes: int, wanted: Callable[[], bool] = lambda: True) 
 
 def _clear(folder: Path) -> None:
     numbers = _numbers(folder)
+    for number in numbers[1:]:
+        _binding(number).unlink(missing_ok=True)
     success = next((n for n in numbers if _read(folder, n)["state"] == "succeeded"), None)
     for number in numbers[KEEP:]:
         if number != success:
@@ -188,6 +217,61 @@ def finish(loop: str, number: int, state: str) -> dict:
         except FileNotFoundError:
             raise Refused(f"there is no run {number} of {loop}") from None
         return _end(folder, run, state)
+
+
+# --------------------------------------------------------------------------
+# The session of a run
+
+
+def _binding(number: int) -> Path:
+    return store.home() / "sessions" / f"{number}.json"
+
+
+def _bind(number: int, session: str) -> None:
+    path = _binding(number)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    _write(path, json.dumps({"session": session}) + "\n")
+
+
+def _session_of(number: int) -> str | None:
+    """The session of a run, None for a run without one. ValueError when the binding cannot be read."""
+    try:
+        doc = json.loads(_binding(number).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ValueError(type(exc).__name__) from None
+    session = doc.get("session") if isinstance(doc, dict) else None
+    if not isinstance(session, str):
+        raise ValueError("no session")
+    return session
+
+
+def held_by(session: str) -> tuple[int | None, bool]:
+    """(the run that this session holds, whether it may hold one that cannot be told).
+
+    A session holds its run until the run is ended or a newer one replaces it, also past the deadline: the
+    model goes on with the procedure then, and does not know that its writes are refused. A binding that
+    cannot be read leaves every session in doubt, but only until the deadline of its run.
+    """
+    unsure = False
+    for folder in (store.home() / "runs").glob("*/"):
+        number = next(iter(_numbers(folder)), None)
+        if number is None:
+            continue
+        try:
+            run = _read(folder, number)
+        except FileNotFoundError:
+            continue  # cleared by a newer run, which this session did not start: it is here
+        try:
+            holder = _session_of(number)
+        except ValueError:
+            unsure = unsure or live(run, clock.now())
+            continue
+        # The newest run is `expired` only when its file cannot be read, or after a crash before the next run.
+        if holder == session and run["state"] in ("running", "expired"):
+            return number, False
+    return None, unsure
 
 
 class Held:
@@ -218,12 +302,13 @@ def _own(folder: Path, named: str) -> dict:
 
 
 @contextmanager
-def writing(loop: str | None, step: bool = True):
+def writing(loop: str | None, step: bool = True, wait: float | None = None):
     """Hold the turn of `loop` for one write. Raises Refused before the write when the run lost its turn.
 
     Without DESKSTACK_RUN the write is somebody's direct command. A step of the loop then waits until no
     run is live. `step=False` is for what the owner decides, which a run in progress must not block.
-    `loop` is None for a command that belongs to no single loop.
+    `loop` is None for a command that belongs to no single loop. `wait` bounds the wait for the lock in
+    seconds, and only that: a write that has begun is never cut off.
     """
     named = os.environ.get("DESKSTACK_RUN")
     if not named:
@@ -231,7 +316,7 @@ def writing(loop: str | None, step: bool = True):
             yield Held(None, None)
             return
         folder = _folder(loop)
-        with _locked(folder):
+        with _locked(folder, wait):
             current = _current(folder)
             if step and live(current, clock.now()):
                 raise Refused(f"run {current['run']} of {loop} is in progress until {current['expires_at']}; "
@@ -243,7 +328,7 @@ def writing(loop: str | None, step: bool = True):
     if owner is None:
         raise Refused(f"run {named!r} is not a current run; start a new one with: deskstack loops begin <loop>")
     folder = _folder(owner)
-    with _locked(folder):
+    with _locked(folder, wait):
         yield Held(folder, _own(folder, named))
 
 

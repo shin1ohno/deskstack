@@ -410,6 +410,15 @@ class MovedBackTest(HomeCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("15:00 ローンチ判断: 資料が変わりました", lines[0])
 
+    def test_a_flush_that_may_not_wait_tells_nothing_while_l1_writes(self):
+        os.environ.pop("DESKSTACK_RUN", None)
+        notices.enqueue("L3", "l3:mail:t-9", notices.state_hash(1), "on_open", "返事が届きました", {"kind": "always"})
+        with lease.writing("L1"):
+            code, out = run(digest_cmd, "flush", "--wait", "0.2")
+        self.assertEqual((code, out["gate"], len(notices.pending())), (3, "GT27", 1))
+        code, out = run(digest_cmd, "flush", "--wait", "0.2", "--room", "9000")
+        self.assertEqual((code, len(out["lines"]), out["left"]), (0, 2, 0))
+
     def test_a_calendar_that_fails_during_the_flush_loses_no_notice(self):
         self.tick_closed(10)
         self.place(15)
