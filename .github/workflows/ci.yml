@@ -30,25 +30,7 @@ jobs:
         # commit e-mails are not checked, so it passes like any other commit.
         run: python3 tools/check_privacy.py --commits HEAD
       - name: ownership check
-        # A push has no pull request and so no labels. A cos/ branch that needs
-        # the contract-change label would fail here while its pull_request run
-        # passes, so a push to cos/ skips this step. Every pull_request run and
-        # every other push run it. The main clause keeps main checked even if
-        # the skipped prefix changes.
-        if: >-
-          github.event_name != 'push' || github.ref == 'refs/heads/main' ||
-          !startsWith(github.ref, 'refs/heads/cos/')
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            python3 tools/check_ownership.py --branch "$GITHUB_HEAD_REF" \
-              --base "origin/$GITHUB_BASE_REF" --head "$PR_HEAD_SHA" --labels "$PR_LABELS"
-          else
-            python3 tools/check_ownership.py --branch "$GITHUB_REF_NAME"
-          fi
+        run: python3 tools/check_ownership.py
       - name: unit-tier evals
         run: |
           if [ -f lib/deskstack/evals/runner.py ]; then

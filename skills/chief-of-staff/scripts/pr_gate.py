@@ -11,7 +11,8 @@ this script, which merges it at green or closes it, keeping the branch.
 branch, the branch is pushed and its remote head equals --sha, the branch
 merges cleanly with origin/<base>, no open Chief of Staff pull request (a ledger
 `pr` entry with neither a merge nor a close) shares a file with it, no pull
-request is already open for the branch, and controller mode names an existing
+request is already open for the branch, at least one check is required (by the
+base branch's ruleset or --also-require), and controller mode names an existing
 authorization file. It then runs `gh pr create` (never a draft), records the
 pull request with its deadline (createdAt + 10 minutes) through `tasks.py pr`,
 and starts a detached guard whose pid and log sit in the task directory. Its
@@ -556,8 +557,9 @@ def guard(env, task_id, url, out=None):
                 return 0
             if act(env, task, entry, pr, action, why, cwd, store):
                 return 0
-        except ValueError as error:
-            # A sweep may have recorded the same pull request first; the next pass reads its record.
+        except (ValueError, ledger_store.LockBusy) as error:
+            # A sweep may have recorded the same pull request first, or the ledger lock stayed busy; the next pass
+            # reads the record, or what GitHub says now, and records that.
             print(json.dumps({"guard": "ledger refused", "why": str(error), "url": url}), file=out, flush=True)
         env.sleep(POLL)
 
@@ -624,8 +626,9 @@ def sweep(env, owner=None):
                 done = record_external(env, task, entry, pr, store, False)
             else:
                 continue
-        except ValueError as error:
-            # A guard may have recorded it in the meantime; one entry never stops the pass.
+        except (ValueError, ledger_store.LockBusy) as error:
+            # A guard may have recorded it in the meantime, or the ledger lock stayed busy; one entry never stops
+            # the pass, and the next pass sees an entry without a record again.
             done = {"action": "ledger refused", "url": entry["url"], "task": task["id"], "reason": str(error)}
         actions.append(done or {"action": "close failed", "url": entry["url"], "task": task["id"]})
     return {"actions": actions}
@@ -654,6 +657,15 @@ def preflight(env, store, args):
     base = args.base or default
     if base != default:
         raise Refused("base %s is not the default branch %s: stacked pull requests are not opened" % (base, default))
+    names = required_checks(env, repo, base, repo_dir)
+    if names is None:
+        raise Refused("cannot read the required checks of %s in %s, and the gate never merges without them"
+                      % (base, repo))
+    names |= set(args.also_require or [])
+    if not any(check.strip() for check in names):
+        raise Refused("no check is required, so the gate would close the pull request unmerged at the end of its "
+                      "window: name the check that must pass with --also-require <check>, or add a required status "
+                      "check to the ruleset of %s in %s" % (base, repo))
     code, out, _err = env.run(["git", "-C", repo_dir, "ls-remote", "origin", "refs/heads/" + args.branch])
     pushed = out.split()[0] if not code and out.split() else None
     if pushed is None:

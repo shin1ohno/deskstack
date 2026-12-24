@@ -4,8 +4,9 @@
 Pieces, each usable on its own:
 
 - read_config(): ~/.config/cos-ledger/config.json (COS_LEDGER_CONFIG in tests), rendered by the
-  cos-ledger-client cookbook. "backend" is "files" (default; also when the file is absent) or "dual"; "remote",
-  a service that is authoritative for the task record (remote_store.py), opens only over the inproc test transport.
+  cos-ledger-client cookbook. "backend" is "files" (default; also when the file is absent), "dual" or, on a work
+  host, "sqlite", which like "files" sends nothing to a service (ledger_store.LOCAL_BACKENDS); "remote", a service
+  that is authoritative for the task record (remote_store.py), opens only over the inproc test transport.
   remote_config() fails closed (Unavailable "unconfigured") unless the boundary is personal, the host is
   not a work host and the URLs, roles and region have the deployed shapes.
 - RemoteLedger: the function URLs, SigV4-signed as the cos-ledger-controller role (aws_creds.RoleSession).
@@ -75,6 +76,7 @@ import urllib.parse
 import weakref
 
 import ledger_model as model
+import ledger_store
 
 # urllib.request (with http.client, ssl and email) and uuid are loaded by what uses them: they took 30 ms of every
 # command, also of a list that sends nothing. A command that mirrors its write has them before it takes the ledger
@@ -84,7 +86,7 @@ CONFIG_ENV = "COS_LEDGER_CONFIG"
 DEFAULT_CONFIG = "~/.config/cos-ledger/config.json"
 STATE_ENV = "COS_LEDGER_STATE"
 DEFAULT_STATE = "~/.local/state/cos-ledger"
-BACKENDS = ("files", "dual", "remote")   # remote: ledger_store.check_boundary refuses it outside the tests
+BACKENDS = ledger_store.CLIENT_BACKENDS
 PROTOCOL = 1
 TIMEOUT = 2.0                 # design 12: 2 s connect timeout; here it bounds the whole call
 BREAKER_SECONDS = 60          # design 12: 60 s circuit breaker
@@ -158,7 +160,6 @@ def check_boundary(config, path, host=None):
     boundary, boundary "work" with a non-local backend or any personal AWS field), then the host's own
     boundary: a host the work-host overlay lists may only use boundary "work", whatever the file says (review
     M4w N3)."""
-    import ledger_store
     try:
         ledger_store.check_boundary(config, path)
     except ledger_store.ConfigError as error:
@@ -612,7 +613,6 @@ class ServicePresigner:
         return self.remote.call(self.write_function, "blob_prepare", sha256=sha256, size=size)
 
     def locate(self, sha256):
-        import ledger_store
         try:
             return self.remote.call(self.read_function, "blob_get", sha256=sha256)
         except model.Rejected as error:
@@ -631,13 +631,11 @@ class RemoteBlobStore:
     def __init__(self, remote, presigner, *, transfer=None, write_function="control",
                  limit=None, timeout=BLOB_TIMEOUT):
         import urllib.request
-        import ledger_store
         self.remote, self.presigner, self.transfer = remote, presigner, transfer or urllib.request.urlopen
         self.write_function, self.timeout = write_function, timeout
         self.limit = ledger_store.BLOB_LIMIT if limit is None else limit
 
     def _send(self, request):
-        import ledger_store
         try:
             with self.transfer(request, timeout=self.timeout) as response:
                 return _read_limited(response, self.limit + 1)
@@ -652,7 +650,6 @@ class RemoteBlobStore:
             raise model.Unavailable("network", f"blob {request.get_method()} {type(error).__name__}") from None
 
     def put(self, data):
-        import ledger_store
         data = bytes(data)
         ledger_store.blob_within_limit(len(data), self.limit)
         sha256 = hashlib.sha256(data).hexdigest()
@@ -679,11 +676,9 @@ class RemoteBlobStore:
         return sha256
 
     def put_file(self, path):
-        import ledger_store
         return self.put(ledger_store.read_regular(path, self.limit))
 
     def get(self, sha256):
-        import ledger_store
         sha256 = ledger_store.blob_key(sha256)
         ticket = self.presigner.locate(sha256)
         url = ticket.get("url") if isinstance(ticket, dict) else None
@@ -697,7 +692,6 @@ class RemoteBlobStore:
         return ledger_store.blob_verified(data, sha256)
 
     def exists(self, sha256):
-        import ledger_store
         try:
             self.get(sha256)
         except ledger_store.BlobMissing:
@@ -735,7 +729,6 @@ class InprocS3:
         return {"url": self._url(sha256), "headers": {"x-amz-checksum-sha256": blob_checksum(sha256)}}
 
     def locate(self, sha256):
-        import ledger_store
         meta = self.store.get(*model.blob_key(sha256))
         if meta is None:
             raise ledger_store.BlobMissing("no blob " + sha256)
@@ -782,7 +775,6 @@ def open_blob_store(config, *, remote=None, write_function="control", read_funct
     """The blob store the client config's "blobs" option selects, or None when it is unset. The s3 store needs a
     RemoteLedger (open_remote(config) when none is given: the controller's session); a worker passes its
     work-function RemoteLedger and write_function "work"."""
-    import ledger_store
     settings = ledger_store.blob_settings(config)
     if settings is None:
         return None
@@ -1065,7 +1057,6 @@ def item_mirror_refusal(config, host=None):
     plan sections 3.2 and 4.6). The config must set "items": "metadata" with backend "dual" and boundary
     "personal", and the work-host overlay must count this host as personal: a work host, or any host whose overlay
     is missing, unreadable or broken, never sends an item, whatever the config says."""
-    import ledger_store
     if config.get("items") not in ledger_store.ITEM_MIRROR_MODES:
         return "the client config does not enable the item mirror"
     if config.get("backend") != "dual" or config.get("boundary") != "personal":
@@ -1091,7 +1082,6 @@ SKILLS_RECORD_OP = "skills_record"   # the control function's operation (lambda_
 def skills_record_refusal(config, host=None):
     """None when this host may send skills records under config, else why not. The rule is item_mirror_refusal's, with
     "skills_records": "on" as the switch and backend "remote" beside "dual"."""
-    import ledger_store
     if config.get("skills_records") not in ledger_store.SKILLS_RECORDS_MODES:
         return "the client config does not enable skills records"
     if config.get("backend") not in ledger_store.SKILLS_RECORDS_BACKENDS or config.get("boundary") != "personal":
@@ -1363,13 +1353,11 @@ def service_identity(config):
 
 def ledger_root(config):
     """The ledger root config names (ledger_store.ledger_root_of: its "ledger_root", else the default place)."""
-    import ledger_store
     return ledger_store.ledger_root_of(config)
 
 
 def task_ids(root):
     """The ids of the tasks the files hold, in the order FileStore.iter_tasks reads them."""
-    import ledger_store
     return sorted(ledger_store.task_dir_names(root))
 
 
@@ -1987,7 +1975,6 @@ class RemoteReads:
 
     def _catch_up(self, deadline):
         """Apply the feed, then ask for each task whose cached record is gone or not its file's, as _tasks does."""
-        import ledger_store
         self._load()
         self._feed(deadline)
         self.stats = ledger_store.task_dir_stats(self.root)
@@ -2224,7 +2211,7 @@ def doctor(config_file=None, *, opener=None, host=None, remote_factory=None, now
     outbox, breaker = Outbox(state_dir() / "outbox"), Breaker(state_dir() / "breaker.json", now=now)
     report.update({"outbox": len(outbox.names()), "parked": len(outbox.parked()),
                    "breaker_open_until": breaker.open_until() or None})
-    if report["backend"] == "files":
+    if report["backend"] in ledger_store.LOCAL_BACKENDS:
         return {**report, "ok": True}
     try:
         remote_config(config, host)
@@ -2307,7 +2294,7 @@ def main(argv=None):
                               "refresh": refresh_record().state(),
                               "status": statuses}, ensure_ascii=False, sort_keys=True))
             return 0
-        if config.get("backend", "files") == "files" and not outbox.names():
+        if config.get("backend", "files") in ledger_store.LOCAL_BACKENDS and not outbox.names():
             print(json.dumps({"sent": 0, "left": 0, "stopped": None}))
             return 0
         remote = open_remote(config)

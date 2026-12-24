@@ -36,6 +36,9 @@ LIMIT = 2 * 1024 * 1024
 DOC_LIMIT = 1024 * 1024
 # How long an unanswered group creation must stay quiet before group-settle.
 SETTLE_QUIET_SECONDS = 30
+# How long after its intent a native start counts as in progress. The selection lease it used and the time limits
+# of the native create calls (hc run 10 s, herdr agent start 35 s) all end sooner.
+START_LEASE_SECONDS = 60
 CONTROLLER_ENV = {'COS_CONTROLLER_PANE', 'COS_CONTROLLER_SESSION'}
 SETTLEMENT_EVIDENCE_CLASS = 'group/session empty and attribution scan clean; detached unattributable descendants not observable (cooperative policy residual)'
 # Controller amendment answer-2-legacy-settlement.md: a legacy (no native start) settle keeps
@@ -3337,6 +3340,11 @@ def hc_worker_foreground(backend, member, *, wait=HC_FOREGROUND_WAIT_SECONDS, po
         time.sleep(poll)
 
 
+def start_holder():
+    """The process that runs a native start, so that a later command can tell whether it still does."""
+    return {'host': socket.gethostname(), 'pid': os.getpid(), 'start_identity': procid.start_identity(os.getpid())}
+
+
 def hc_intent_record(root, task, attempt, member, token, ticks, at):
     """Persist the allocation-linked intent before hc starts any process."""
     import tasks
@@ -3372,7 +3380,7 @@ def hc_intent_record(root, task, attempt, member, token, ticks, at):
     attempt['native_start'] = {'state': 'intent', 'intent_token_sha256': document['intent_token_sha256'],
                                'intent_boot_ticks': ticks, 'intent_at': at,
                                'selection_source_sha256': document['selection_source_sha256'],
-                               'intent_receipt_sha256': receipt_sha}
+                               'intent_receipt_sha256': receipt_sha, 'holder': start_holder()}
     return document
 
 
@@ -3543,6 +3551,56 @@ def read_hc_process_proof(root, task, attempt):
     if not isinstance(process, dict) or document != hc_process_proof_document(task, attempt, member, process):
         raise ValueError('hc process proof scope changed')
     return process
+
+
+def promote_abandoned_start(root, task):
+    """Record a native start as unknown when its command was killed before it could save an answer.
+
+    worker-open and worker-start mark a lost answer themselves, but only in an except block, which a kill
+    skips. The attempt then keeps its saved intent, and every recovery command refuses it. This writes what
+    that except block would have written. It needs the live journaled intent of this allocation, an expired
+    start lease, and a start process that is gone. A record from before the holder was saved has only the
+    lease; the ledger lock, which a start command holds until it ends, rules out a live one. A start of any
+    other shape is left to the caller's own checks. It never starts, stops or releases anything, so the
+    attempt still takes no second worker.
+    """
+    import quota
+    import tasks
+    attempt = task['attempts'][-1]
+    member, start = attempt.get('placement') or {}, attempt.get('native_start') or {}
+    # The state that the saved allocation has while its native create runs.
+    creating = {'hc': 'creating', 'herdr1': 'ready'}.get((member.get('target') or {}).get('route'))
+    if start.get('state') != 'intent' or creating is None or member.get('state') != creating:
+        return
+    index = tasks.read_lineage_index(root, task['origin'])
+    journal = [entry for entry in quota.live_lineage_entries(index['entries'])
+               if entry.get('kind') in {'start_intent', 'ambiguous_start', 'start'} and entry.get('task_id') == task['id']
+               and entry.get('attempt') == attempt['number'] and entry.get('allocation_id') == member['allocation_id']]
+    kinds = [entry['kind'] for entry in journal]
+    # A promotion that stopped before its task save has already journaled the unknown start.
+    if (kinds not in (['start_intent'], ['start_intent', 'ambiguous_start'])
+            or journal[0].get('intent_token_sha256') != start.get('intent_token_sha256')):
+        return
+    left = START_LEASE_SECONDS - (time.time() - datetime.fromisoformat(start['intent_at']).timestamp())
+    if left > 0:
+        raise ValueError('the native start is still inside its lease; reconcile it again in %d seconds' % (int(left) + 1))
+    holder = start.get('holder')
+    if holder is not None:
+        if holder['host'] != socket.gethostname():
+            raise ValueError('the native start was run on host ' + holder['host'] + '; reconcile it there')
+        if hc_worker_is_live(holder):
+            raise ValueError('process %d still runs the native start' % holder['pid'])
+    head = index['heads'][-1]
+    if kinds == ['start_intent']:
+        head = tasks.append_lineage_index(root, task['origin'],
+            {'kind': 'ambiguous_start', 'task_id': task['id'], 'attempt': attempt['number'],
+             'nonce': attempt['nonce'], 'allocation_id': member['allocation_id']},
+            expected_head=task['lineage']['index_head'])
+    task['lineage']['index_head'] = head
+    attempt['start_unknown'] = True
+    start['state'] = 'unknown'
+    task.pop('quota_selection', None)
+    tasks.save_task(root, task)
 
 
 def unknown_hc_start_intent(root, task, attempt):
@@ -5831,6 +5889,7 @@ def start_worker(root, task, args, save_task):
     selection_hash = (task.get('quota_selection') or {}).get('source', {}).get('sha256')
     shell_hash = hashlib.sha256(compact(shell).encode()).hexdigest()
     identity = task['quota_selection']['context']['plans'][attempt['kind']]
+    holder = start_holder()
     intent = {'kind': 'start_intent', 'task_id': task['id'], 'attempt': attempt['number'],
               'nonce': attempt['nonce'], 'allocation_id': member['allocation_id'],
               'intent_token_sha256': token_hash, 'intent_boot_ticks': ticks,
@@ -5842,7 +5901,7 @@ def start_worker(root, task, args, save_task):
                                                                expected_head=task['lineage']['index_head'])
     attempt['native_start'] = {'state': 'intent', 'intent_token_sha256': token_hash, 'intent_boot_ticks': ticks,
                                'intent_at': intent_at,
-                               'selection_source_sha256': selection_hash}
+                               'selection_source_sha256': selection_hash, 'holder': holder}
     tasks.advance_selection(root, task, pending_start=token)
     save_task(root, task)
     args._pending_start = token

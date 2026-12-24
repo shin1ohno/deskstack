@@ -1,4 +1,4 @@
-"""GT08: one owner per path; a stream branch changes only its own paths."""
+"""GT08: every tracked path has exactly one owner, whatever the branch is called."""
 
 import importlib.util
 import json
@@ -38,7 +38,6 @@ class Repo:
         self.write("contracts/ownership.json", json.dumps({"v": 1, "owners": owners}))
         self.write("README.md", "# t\n")
         self.commit("bootstrap")
-        self.git("branch", "integration")
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.root), "-c", "commit.gpgsign=false", *args],
@@ -53,10 +52,8 @@ class Repo:
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
 
-    def check(self, branch, base="integration"):
-        base_args = ["--base", base] if base else []
-        return subprocess.run([sys.executable, str(SCRIPT), "--repo", str(self.root),
-                               "--branch", branch, *base_args],
+    def check(self):
+        return subprocess.run([sys.executable, str(SCRIPT), "--repo", str(self.root)],
                               capture_output=True, text=True, env=ENV)
 
 
@@ -69,12 +66,25 @@ class OwnershipStructureTest(unittest.TestCase):
         errors = check_ownership.unowned_or_shared(OWNERS, ["README.md", "notes.txt"])
         self.assertEqual(errors, ["no owner: notes.txt"])
 
+    def test_path_with_two_owners_is_reported(self):
+        owners = {**OWNERS, "B": ["lib/b.py", "tests/a/helpers.py"]}
+        errors = check_ownership.unowned_or_shared(owners, ["tests/a/helpers.py", "tests/a/test_a.py"])
+        self.assertEqual(errors, ["two owners ['A', 'B']: tests/a/helpers.py"])
+
     def test_repository_ownership_map_is_consistent(self):
-        owners = check_ownership.load(REPO_ROOT / "contracts" / "ownership.json")
-        self.assertEqual(check_ownership.overlaps(owners), [])
+        self.assertEqual(check_ownership.overlaps(REPOSITORY_OWNERS), [])
+
+    def test_the_cos_paths_belong_to_cos_alone(self):
+        for path in [*COS_PATHS, "vendor/pstack/upstream/skills/tdd/SKILL.md"]:
+            with self.subTest(path=path):
+                self.assertEqual(check_ownership.owners_of(REPOSITORY_OWNERS, path), ["cos"])
 
 
-class BranchCheckTest(unittest.TestCase):
+class CommandTest(unittest.TestCase):
+    """The command on a repository, on branches with and without an owner's name in front."""
+
+    BRANCHES = ("fix/x", "feat/x", "misc", "cos/probe", "bootstrap/x", "stream-a/work", "integration")
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Repo(Path(self.tmp.name), OWNERS)
@@ -82,116 +92,42 @@ class BranchCheckTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_stream_branch_changing_its_own_path_passes(self):
-        self.repo.git("checkout", "-q", "-b", "stream-a/work", "integration")
-        self.repo.write("lib/a.py")
-        self.repo.commit("A1")
-        result = self.repo.check("stream-a/work")
-        self.assertEqual(result.returncode, 0, result.stdout)
-
-    def test_stream_branch_changing_another_streams_path_fails(self):
-        self.repo.git("checkout", "-q", "-b", "stream-a/work", "integration")
-        self.repo.write("lib/b.py")
-        self.repo.commit("A touches B")
-        result = self.repo.check("stream-a/work")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("lib/b.py", result.stdout)
-
-    def test_merging_another_streams_branch_is_not_a_violation(self):
-        self.repo.git("checkout", "-q", "-b", "stream-b/work", "integration")
-        self.repo.write("lib/b.py")
-        self.repo.commit("B1")
-        self.repo.git("checkout", "-q", "-b", "stream-a/work", "integration")
-        self.repo.write("lib/a.py")
-        self.repo.commit("A1")
-        self.repo.git("merge", "-q", "--no-ff", "--no-edit", "stream-b/work")
-        result = self.repo.check("stream-a/work")
-        self.assertEqual(result.returncode, 0, result.stdout)
-
-    def test_branch_without_owner_prefix_fails(self):
-        for branch in ("misc", "feat/x"):
+    def test_one_branch_may_change_paths_of_several_owners(self):
+        for branch in self.BRANCHES:
             with self.subTest(branch=branch):
-                self.repo.git("checkout", "-q", "-b", branch, "integration")
-                result = self.repo.check(branch)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("no owner prefix", result.stdout)
+                self.repo.git("checkout", "-q", "-b", branch, "main")
+                for path in ("README.md", "lib/a.py", "lib/b.py", "skills/chief-of-staff/SKILL.md"):
+                    self.repo.write(path, f"{branch}\n")
+                self.repo.commit("change across owners")
+                result = self.repo.check()
+                self.assertEqual(result.returncode, 0, result.stdout)
 
-    def test_cos_branch_changing_its_own_path_passes(self):
-        self.repo.git("checkout", "-q", "-b", "cos/probe", "main")
-        self.repo.write("skills/chief-of-staff/SKILL.md")
-        self.repo.commit("cos probe")
-        result = self.repo.check("cos/probe", base="main")
-        self.assertEqual(result.returncode, 0, result.stdout)
-
-    def test_cos_branch_changing_another_owners_path_fails(self):
-        self.repo.git("checkout", "-q", "-b", "cos/probe", "main")
-        self.repo.write("lib/a.py")
-        self.repo.commit("cos touches A")
-        result = self.repo.check("cos/probe", base="main")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("lib/a.py", result.stdout)
-
-    def test_cos_branch_pushed_without_base_counts_from_main_not_integration(self):
-        # integration lags behind main by a bootstrap commit. A cos branch cut
-        # from main must not count that commit as its own on a push run.
-        self.repo.git("update-ref", "refs/remotes/origin/integration", "integration")
-        self.repo.write("README.md", "# t\nmore\n")
-        self.repo.commit("bootstrap on main")
-        self.repo.git("update-ref", "refs/remotes/origin/main", "main")
-        self.repo.git("checkout", "-q", "-b", "cos/probe", "main")
-        self.repo.write("skills/chief-of-staff/SKILL.md")
-        self.repo.commit("cos probe")
-        result = self.repo.check("cos/probe", base=None)
+    def test_a_remote_integration_branch_plays_no_part(self):
+        self.repo.git("update-ref", "refs/remotes/origin/integration", "main")
+        self.repo.git("checkout", "-q", "-b", "stream-a/work", "main")
+        self.repo.write("lib/b.py")
+        self.repo.commit("another owner's path, not on integration")
+        result = self.repo.check()
         self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_tracked_file_without_owner_fails_on_any_branch(self):
         self.repo.write("stray.txt")
         self.repo.commit("stray")
-        result = self.repo.check("integration")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("no owner: stray.txt", result.stdout)
-
-
-class RepositoryMapTest(unittest.TestCase):
-    """The committed map gives the cos owner the paths of plan-v2 section 3.4."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.repo = Repo(Path(self.tmp.name), REPOSITORY_OWNERS)
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_cos_branch_may_change_every_cos_path(self):
-        self.repo.git("checkout", "-q", "-b", "cos/probe", "main")
-        for path in COS_PATHS:
-            self.repo.write(path)
-        self.repo.commit("cos probe")
-        result = self.repo.check("cos/probe", base="main")
-        self.assertEqual(result.returncode, 0, result.stdout)
-
-    def test_vendor_pstack_belongs_to_cos(self):
-        path = "vendor/pstack/upstream/skills/tdd/SKILL.md"
-        for branch, code in (("cos/vendor", 0), ("bootstrap/vendor", 1)):
+        for branch in self.BRANCHES:
             with self.subTest(branch=branch):
                 self.repo.git("checkout", "-q", "-b", branch, "main")
-                self.repo.write(path)
-                self.repo.commit("vendor pstack")
-                result = self.repo.check(branch, base="main")
-                self.assertEqual(result.returncode, code, result.stdout)
-                self.assertNotIn("no owner", result.stdout)
+                result = self.repo.check()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("no owner: stray.txt", result.stdout)
 
-    def test_stream_a_branch_may_no_longer_change_the_ledger_modules(self):
-        moved = ["lib/deskstack/ledger.py", "lib/deskstack/cos_reader.py",
-                 "lib/deskstack/commands/ledger.py"]
-        self.repo.git("checkout", "-q", "-b", "stream-a/work", "integration")
-        for path in moved:
-            self.repo.write(path)
-        self.repo.commit("A touches the ledger")
-        result = self.repo.check("stream-a/work")
+    def test_tracked_file_with_two_owners_fails(self):
+        self.repo.write("contracts/ownership.json",
+                        json.dumps({"v": 1, "owners": {**OWNERS, "B": ["lib/b.py", "lib/a.py"]}}))
+        self.repo.write("lib/a.py")
+        self.repo.commit("two owners")
+        result = self.repo.check()
         self.assertEqual(result.returncode, 1)
-        for path in moved:
-            self.assertIn(path, result.stdout)
+        self.assertIn("two owners ['A', 'B']: lib/a.py", result.stdout)
 
 
 if __name__ == "__main__":

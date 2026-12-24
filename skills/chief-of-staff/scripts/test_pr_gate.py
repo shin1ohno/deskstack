@@ -4,6 +4,7 @@ Every gh and git call goes to an injected runner and every time to an injected c
 contacted. The ledger is real: tasks.run under a temporary COS_STATE_DIR.
 """
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -16,6 +17,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import ledger_store
 import pr_gate
 import tasks
 
@@ -481,6 +483,23 @@ class GateCase(unittest.TestCase):
         self.assertEqual(self.events()[-1]["reason"], "external")
 
 
+    def scenario_no_required_check(self, gate):
+        """No rule and no --also-require names a check: the gate could never merge, so nothing is created."""
+        for rules in ([], [{"type": "deletion"}],
+                      [{"type": "required_status_checks", "parameters": {"required_status_checks": []}}]):
+            for extra in ((), ("--also-require", ""), ("--merge-mode", "owner")):
+                env = FakeEnv()
+                env.rules = rules
+                refusal = None
+                try:
+                    gate.open_pr(env, self.open_args(*extra))
+                except gate.Refused as error:
+                    refusal = str(error)
+                self.assertEqual(env.calls_of("gh", "pr", "create"), [], "a pull request was created")
+                self.assertIn("--also-require", refusal)
+                self.assertNotIn("pr", tasks.read_task(self.root, self.task))
+
+
 class OpenTest(GateCase):
     def assert_refused(self, env, args, message):
         with self.assertRaisesRegex(pr_gate.Refused, message):
@@ -519,6 +538,21 @@ class OpenTest(GateCase):
         env.add_pr(5, branch="fix/other", files=["cookbooks/x.rb"], state="CLOSED")
         pr_gate.ledger(["pr", other, "--owner", OWNER, "--url", "https://github.com/%s/pull/5" % REPO])
         self.assertEqual(pr_gate.open_pr(env, self.open_args())["number"], 7)
+
+    def test_open_refuses_when_no_check_is_required(self):
+        self.scenario_no_required_check(pr_gate)
+
+    def test_open_refuses_when_the_required_checks_cannot_be_read(self):
+        env = FakeEnv()
+        env.rules = None
+        self.assert_refused(env, self.open_args("--also-require", "role-equivalence"),
+                            "cannot read the required checks of main")
+
+    def test_open_accepts_a_check_that_only_the_task_requires(self):
+        env = FakeEnv()
+        env.rules = []
+        self.assertEqual(pr_gate.open_pr(env, self.open_args("--also-require", "role-equivalence"))["number"], 7)
+        self.assertEqual(self.entry(7)["also_require"], ["role-equivalence"])
 
     def test_open_refuses_other_preflight_failures(self):
         self.assert_refused(FakeEnv(), self.open_args("--base", "dev"), "is not the default branch main")
@@ -903,6 +937,60 @@ class RobustnessTest(GateCase):
         self.assertEqual(calls, [7, 8])
         self.assertEqual(self.entry(8)["closed"]["reason"], "deadline")
 
+    def hold_ledger_lock(self):
+        """Hold the ledger lock as another process does, past the bound of a waiter; returns what lets it go."""
+        patcher = mock.patch.object(ledger_store, "LOCK_SECONDS", 0.2)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        holder = (self.root / ".lock").open("a")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return holder.close
+
+    def test_a_busy_ledger_lock_does_not_end_the_guard(self):
+        """The guard merged or closed on GitHub and could not record it: the next poll does."""
+        for number, checks, state in ((7, checks_green_at(GREEN_AT), "MERGED"), (8, no_checks, "CLOSED")):
+            with self.subTest(state=state):
+                env = FakeEnv()
+                env.add_pr(number, checks=checks, branch="fix/%d" % number)
+                self.arm(env, number, branch="fix/%d" % number)
+                release, sleep = self.hold_ledger_lock(), env.sleep
+
+                def sleep_and_release(seconds):
+                    if env.prs[number]["state"] == state:
+                        release()
+                    sleep(seconds)
+                env.sleep = sleep_and_release
+                code, lines = self.run_guard(env, number=number)
+                self.assertEqual(code, 0)
+                self.assertEqual([line["guard"] for line in lines].count("ledger refused"), 1)
+                self.assertEqual(len(env.calls_of("gh", "pr", "merge")) + len(env.calls_of("gh", "pr", "close")), 1)
+                entry = self.entry(number)
+                self.assertEqual(entry["merge"]["sha"] if state == "MERGED" else entry["closed"]["head"],
+                                 MERGE_SHA if state == "MERGED" else SHA)
+
+    def test_a_busy_ledger_lock_stops_one_entry_of_the_sweep_only(self):
+        env = FakeEnv(START + 1200)
+        env.add_pr(7, created=START)
+        env.add_pr(8, created=START, branch="fix/y")
+        self.arm(env, 7)
+        self.arm(env, 8, branch="fix/y")
+        release, run = self.hold_ledger_lock(), env.run
+
+        def run_and_release(argv, **options):
+            if argv[:4] == ["gh", "pr", "view", "8"]:
+                release()
+            return run(argv, **options)
+        env.run = run_and_release
+        first = pr_gate.sweep(env, OWNER)["actions"]
+        self.assertEqual([(a["action"], a["url"].rsplit("/", 1)[1]) for a in first],
+                         [("ledger refused", "7"), ("closed", "8")])
+        self.assertNotIn("closed", self.entry(7))
+        again = pr_gate.sweep(env, OWNER)["actions"]
+        self.assertEqual([(a["action"], a["url"].rsplit("/", 1)[1]) for a in again], [("closed", "7")])
+        self.assertEqual(self.entry(7)["closed"]["head"], SHA)
+        self.assertEqual(pr_gate.sweep(env, OWNER), {"actions": []})
+
     def test_report_exits_2_when_the_required_ci_p90_exceeds_eight_and_a_half_minutes(self):
         args = pr_gate.parser().parse_args(["report", "--repo", REPO])
         env = FakeEnv()
@@ -1018,6 +1106,8 @@ MUTATIONS = (
      'if False:\n        return ("wait", "owner merges")', "scenario_owner_mode_with_authorization"),
     ("a pull request closed outside the gate stays armed", 'elif pr["state"] == "CLOSED":\n                done = ',
      'elif False:\n                done = ', "scenario_external_close"),
+    ("open creates a pull request that no check can merge", "    if not any(check.strip() for check in names):",
+     "    if False:", "scenario_no_required_check"),
 )
 
 

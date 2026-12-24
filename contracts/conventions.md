@@ -36,9 +36,12 @@
   product state: `ledger.jsonl`, `decisions.jsonl`, `journal.jsonl`,
   `notices.jsonl`, `queue.jsonl`, `drafts/`, `briefs/`, `runs/`, `sessions/`,
   `stage/`, `env.json`, `config.json`, `schedule.json`, `heartbeat.json`,
-  `timer.log`. `sessions/<run>.json` names the session
-  that took a run with `deskstack loops begin`. The command writes it before the
-  run, and the plugin's hooks read it. Tests always set `DESKSTACK_HOME` to a
+  `timer.log`, `ledger-root.json`, `ledger.jsonl.migrated`.
+  `sessions/<run>.json` names the session that took a
+  run with `deskstack loops begin`. The command writes it before the run, and
+  the plugin's hooks read it. `ledger-root.json` and `ledger.jsonl.migrated`
+  come with the switch to the unified ledger (`board.md`, "Lost root" and
+  "Switch to the unified ledger"). Tests always set `DESKSTACK_HOME` to a
   temporary directory.
 - `schedule.json` names the PC that holds the timer of the loops and the program
   it starts. `heartbeat.json` holds the time of the last successful tick. Both
@@ -75,8 +78,8 @@ validates the object additionally against the mapped definition.
 
 - `bin/deskstack <command> [args]` imports `deskstack.commands.<command>` (a
   `-` in the command name becomes `_`) and calls its `main(argv) -> int`; an
-  unknown command exits 2 and lists the modules present. A command module is owned by exactly one
-  stream (plan.md). Output for machines is JSON on stdout; messages for people
+  unknown command exits 2 and lists the modules present. A command module has exactly one
+  owner (`ownership.json`). Output for machines is JSON on stdout; messages for people
   go to stderr. Exit codes: 0 ok, 1 check failed, 2 usage error, 3 refused by a
   gate (the refusal names the gate and what to do instead).
 - Command names in v1: bootstrap `contracts`; A `route`, `ledger`, `decide`,
