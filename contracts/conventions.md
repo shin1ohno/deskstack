@@ -69,8 +69,8 @@ validates the object additionally against the mapped definition.
 
 - `bin/deskstack <command> [args]` imports `deskstack.commands.<command>` (a
   `-` in the command name becomes `_`) and calls its `main(argv) -> int`; an
-  unknown command exits 2 and lists the modules present. A command module is owned by exactly one
-  stream (plan.md). Output for machines is JSON on stdout; messages for people
+  unknown command exits 2 and lists the modules present. A command module has exactly one
+  owner (`ownership.json`). Output for machines is JSON on stdout; messages for people
   go to stderr. Exit codes: 0 ok, 1 check failed, 2 usage error, 3 refused by a
   gate (the refusal names the gate and what to do instead).
 - Command names in v1: bootstrap `contracts`; A `route`, `ledger`, `decide`,
