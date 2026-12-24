@@ -63,7 +63,7 @@ class UnconfiguredTest(HomeTestCase):
                 self.assert_says_what_to_write(err)
                 code, asked, _ = self.cli(setup_cmd, "ask")
                 self.assertEqual((code, asked["loops"]), (0, []))
-                self.assert_says_what_to_write(asked["configure"])
+                self.assert_says_what_to_write(asked.get("configure", ""))
                 self.assertEqual(self.opened, [])
 
     def test_tick_stops_and_writes_nothing(self):
@@ -72,7 +72,7 @@ class UnconfiguredTest(HomeTestCase):
                 self.configure(config)
                 code, result, err = self.cli(l1_cmd, "tick")
                 self.assertEqual((code, self.opened), (1, []))
-                self.assert_says_what_to_write(result["configure"])
+                self.assert_says_what_to_write(result.get("configure", ""))
                 self.assertIn("connector", err)
                 # The secretary reads missing_sources as a calendar that was read only in part.
                 self.assertNotIn("missing_sources", result)
