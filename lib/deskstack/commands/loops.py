@@ -2,7 +2,7 @@
 
     deskstack loops run [LOOP ...]         start what is due, or the named loops now
     deskstack loops due                    what `run` would start
-    deskstack loops list                   every loop: approved, off, next time, last run
+    deskstack loops list                   every loop: approved, off, next time, pause after failures, last run
     deskstack loops off|on LOOP            take a loop off the timetable, or put it back from now on
     deskstack loops begin LOOP [--date D]  take the turn for the session that runs the loop itself, and bind
                                            the run to it (CLAUDE_CODE_SESSION_ID, for the plugin's hooks)
@@ -108,14 +108,18 @@ def _problem(exc: Exception) -> str:
     return f"unsupported_schedule: {exc}" if isinstance(exc, schedule.Unsupported) else f"error: {type(exc).__name__}"
 
 
+def _history(loop: str, now: datetime) -> tuple[datetime | None, list[datetime], list[datetime]]:
+    """(the start of the last success, the starts of the runs that failed, those of them that the owner started)."""
+    runs, hand = lease.runs(loop), lease.by_hand(loop)
+    failed = {run["run"]: clock.parse(run["started_at"]) for run in runs
+              if run["state"] != "succeeded" and not lease.live(run, now)}
+    return _started(runs, "succeeded"), list(failed.values()), [failed[n] for n in failed if n in hand]
+
+
 def _due(entry: dict, now: datetime) -> datetime | None:
     """The time that a loop on the timetable still has to run for."""
     member = lease.member(entry["loop"])
-    if member.off:
-        return None
-    runs = lease.runs(entry["loop"])
-    failed = [clock.parse(run["started_at"]) for run in runs if run["state"] != "succeeded"]
-    return schedule.due(_timetable(entry), now, member.since, _started(runs, "succeeded"), failed)
+    return None if member.off else schedule.due(_timetable(entry), now, member.since, *_history(entry["loop"], now))
 
 
 def _is_live(loop: str, now: datetime) -> bool:
@@ -144,13 +148,17 @@ def listing() -> dict:
         runs = lease.runs(loop)
         success = _started(runs, "succeeded")
         row = {"loop": loop, "implemented": entry["implemented"], "approved": loop in approved, "off": None,
-               "next": None, "last_run": runs[0] if runs else None,
+               "next": None, "paused_until": None, "last_run": runs[0] if runs else None,
                "last_success": clock.stamp(success) if success else None}
         try:
-            row["off"] = lease.member(loop).off
-            following = schedule.following(_timetable(entry), now)
+            member = lease.member(loop)
+            row["off"] = member.off
+            table = _timetable(entry)
+            paused = schedule.paused_until(table, now, member.since, *_history(loop, now))
+            following = paused or schedule.following(table, now)
             if entry["implemented"] and loop in approved and not row["off"] and following:
                 row["next"] = clock.stamp(following)
+                row["paused_until"] = clock.stamp(paused) if paused else None
         except (schedule.Unsupported, ValueError) as exc:
             row["error"] = _problem(exc)
         rows.append(row)
@@ -269,10 +277,10 @@ def _session(entry: dict, run: int) -> None:
         process.stdout.close()
 
 
-def _run(entry: dict, wanted: Callable[[], bool]) -> dict | None:
+def _run(entry: dict, wanted: Callable[[], bool], by_hand: bool) -> dict | None:
     """Run one loop in its turn. None when it turned out not to be wanted any more."""
     loop = entry["loop"]
-    run = lease.acquire(loop, RUN_MINUTES, wanted)
+    run = lease.acquire(loop, RUN_MINUTES, wanted, hand=by_hand)
     if run is None:
         return None
     number, reason = run["run"], "no_result"
@@ -307,7 +315,7 @@ def run(named: list[str]) -> tuple[int, dict]:
         try:
             if not named:
                 lease.join(entry["loop"])
-            row = _run(entry, lambda: bool(named or _due(entry, clock.now())))
+            row = _run(entry, lambda: bool(named or _due(entry, clock.now())), by_hand=bool(named))
         except lease.Refused as exc:
             print(f"deskstack loops: [{exc.gate}] {exc}", file=sys.stderr)
             row = {"loop": entry["loop"], "state": "refused", "reason": "busy"} if named else None

@@ -3,6 +3,7 @@
     runs/lock, runs/counter      the number of the newest run of any loop
     runs/<loop>/lock             held for one check and the write it allows, never for a whole run
     runs/<loop>/<number>.json    one run; the highest number is the current one
+    runs/<loop>/<number>.hand    an empty mark: the owner started that run, not the timer
     runs/<loop>/timetable.json   since when the loop is on the timetable, and whether it is off
     sessions/<number>.json       the session with the owner that a run was started for (`held_by`)
 
@@ -164,11 +165,17 @@ def runs(loop: str) -> list[dict]:
     return found
 
 
+def by_hand(loop: str) -> set[int]:
+    """The numbers of the runs on file that the owner started."""
+    return {int(p.stem) for p in _folder(loop).glob("*.hand")}
+
+
 def acquire(loop: str, minutes: int, wanted: Callable[[], bool] = lambda: True,
-            session: str | None = None) -> dict | None:
+            session: str | None = None, hand: bool = False) -> dict | None:
     """Start a run. Refused while another one is live. None when `wanted`, asked under the lock, says no.
 
     `session` is the id of the session with the owner that takes the turn. An unattended run has none.
+    `hand` says that the owner started an unattended run. A run with a session is always by hand.
     """
     folder = _folder(loop)
     with _locked(folder):
@@ -184,6 +191,8 @@ def acquire(loop: str, minutes: int, wanted: Callable[[], bool] = lambda: True,
             # Before the run: a kill in between leaves a binding of a number that nobody uses again, and
             # never a run whose session is not known.
             _bind(number, session)
+        if hand or session is not None:
+            _write(folder / f"{number}.hand", "")  # before the run too, so a kill never makes it a run of the timer
         run = _save(folder, {"v": 1, "loop": loop, "run": number, "started_at": clock.stamp(now),
                              "expires_at": clock.stamp(now + timedelta(minutes=minutes)), "state": "running"})
         _clear(folder)
@@ -198,6 +207,9 @@ def _clear(folder: Path) -> None:
     for number in numbers[KEEP:]:
         if number != success:
             (folder / f"{number}.json").unlink()
+    for mark in folder.glob("*.hand"):  # also one whose run was never saved
+        if not mark.with_suffix(".json").exists():
+            mark.unlink()
 
 
 def _end(folder: Path, run: dict, state: str, reason: str | None = None) -> dict:
