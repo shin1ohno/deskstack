@@ -187,13 +187,32 @@ candidates.
 | Step | Call | Result |
 | --- | --- | --- |
 | ask | `setup_flow.ask(env)` | One question in the question shape, `approval.asked_at` set |
-| approve | `setup_flow.approve(env, loops, source_ref)` | `approval.approved_at`, `approval.loops`, a decision-log line, `watch_until` 14 days later |
-| register | `setup_flow.register(env, loops=None)` | One `schedule_register` draft per approved loop |
+| approve | `setup_flow.approve(env, source_ref)` | `approval.approved_at`, `approval.loops`, a decision-log line of category `loops:all`, `watch_until` 14 days later |
+| decline | `setup_flow.decline(env, source_ref)` | The approval is taken back, a decision-log line of category `loops:none`; the command also takes the timer off |
+| register | `setup_flow.register(env, loops=None, take_over=False)` | One timer on this PC |
 
-Only loops that are candidates and implemented can be approved. Gate GT16:
-`register` before approval, or for a loop that was not approved, raises
-`NotApproved` (exit 3) and writes nothing. `register` writes drafts only. The
-owner registers the schedule.
+The approval covers every loop that is a candidate and implemented, also one
+that becomes so later: each tick of the timer brings `approval.loops` up to
+date (`setup_flow.settle`). Gate GT16: `register` is refused (exit 3) and
+writes nothing before approval, after `decline`, for a loop that is not
+approved, and when the timer belongs to another `DESKSTACK_HOME` or was
+registered by another PC that uses the same one.
+
+`lib/deskstack/scheduler.py` registers the timer: a systemd user timer on
+Linux, a launchd agent on a Mac. Every ten minutes it calls
+`deskstack setup tick`, which calls `deskstack loops run`. Registering again
+renews the same timer. Each PC has a `DESKSTACK_HOME` of its own, so deskstack
+cannot see a timer on another PC. The question and the output of `register`
+say so, and the owner confirms that this PC is the only one.
+
+`scheduler.problem(now)` names what the owner should know. The status board
+shows it as one row, and the SessionStart hook says it once:
+
+- The timer had no successful tick for more than 30 minutes. Only working hours
+  count, and only the time that the PC was awake. A tick is not successful
+  while the newest run of an approved loop failed or was cut off.
+- The timer starts another installation of deskstack, as after an update of the
+  plugin. `deskstack setup register` switches it over.
 
 ## Guardrail settings
 
@@ -219,7 +238,8 @@ Further commands:
 ```
 deskstack route --work-type <type> --facts '<json>' [--tag meeting_prep] [--light-failures N] [--producer-model M]
 deskstack env probe|show
-deskstack setup ask|approve --loops L1 --source-ref <ref>|register [--loops L1]|settings
+deskstack setup ask|approve --source-ref <ref>|decline --source-ref <ref>|settings
+deskstack setup register [--loops L1] [--take-over]|unregister|tick
 deskstack brief --request '<json>'
 ```
 
@@ -290,6 +310,8 @@ events. In short:
   until `loops end` or a newer run, also past the deadline of the run.
 - Any other session with the owner shows the queued notices when it opens and
   at each prompt, as many at a time as Claude Code can show.
+- When such a session opens and the timer of the loops does not work, it also
+  says so in one line. The same problem is told once.
 
 `monitors/due_today.py` starts with the secretary skill and tells an open
 session which ledger items are due today.
