@@ -72,6 +72,17 @@ def checks_red_at(red_at):
     return rollup
 
 
+def verdict_after(shards_end):
+    """syntax-check is the verdict of fleet-pin: it does not exist until fleet-pin ends (None: never)."""
+    def rollup(pr, now):
+        rows = [check_run("supply-chain", "COMPLETED", "SUCCESS", pr["created"] + 5)]
+        if shards_end is None or now - pr["created"] < shards_end:
+            return rows + [check_run("fleet-pin", "IN_PROGRESS", "", pr["created"] + 30)]
+        return rows + [check_run("fleet-pin", "COMPLETED", "SUCCESS", pr["created"] + 30),
+                       check_run("syntax-check", "COMPLETED", "SUCCESS", pr["created"] + shards_end)]
+    return rollup
+
+
 class FakeEnv:
     """gh/git runner, clock and spawner; GitHub state is a dict per pull request number."""
 
@@ -314,6 +325,17 @@ class GateCase(unittest.TestCase):
         self.assertEqual((merge["sha"], merge["by"]), (MERGE_SHA, "controller"))
         self.assertEqual(self.events()[-1]["action"], "merged")
 
+    def scenario_late_verdict(self, gate):
+        """A required check that does not exist while the jobs it waits for run keeps the pull request open."""
+        env = FakeEnv()
+        env.add_pr(7, checks=verdict_after(SLOW_GREEN_AT))
+        self.arm(env, 7)
+        code, _lines = self.run_guard(env, gate)
+        self.assertEqual(code, 0)
+        self.assertEqual(env.calls_of("gh", "pr", "close"), [])
+        (at, _argv), = env.calls_of("gh", "pr", "merge")
+        self.assertEqual(at - START, SLOW_GREEN_AT)
+
     def scenario_cap(self, gate):
         """Checks that never finish: open past T+9:30, closed at the 25-minute cap (T+24:30), branch kept."""
         env = FakeEnv()
@@ -459,6 +481,23 @@ class GateCase(unittest.TestCase):
         self.assertEqual(self.events()[-1]["reason"], "external")
 
 
+    def scenario_no_required_check(self, gate):
+        """No rule and no --also-require names a check: the gate could never merge, so nothing is created."""
+        for rules in ([], [{"type": "deletion"}],
+                      [{"type": "required_status_checks", "parameters": {"required_status_checks": []}}]):
+            for extra in ((), ("--also-require", ""), ("--merge-mode", "owner")):
+                env = FakeEnv()
+                env.rules = rules
+                refusal = None
+                try:
+                    gate.open_pr(env, self.open_args(*extra))
+                except gate.Refused as error:
+                    refusal = str(error)
+                self.assertEqual(env.calls_of("gh", "pr", "create"), [], "a pull request was created")
+                self.assertIn("--also-require", refusal)
+                self.assertNotIn("pr", tasks.read_task(self.root, self.task))
+
+
 class OpenTest(GateCase):
     def assert_refused(self, env, args, message):
         with self.assertRaisesRegex(pr_gate.Refused, message):
@@ -497,6 +536,21 @@ class OpenTest(GateCase):
         env.add_pr(5, branch="fix/other", files=["cookbooks/x.rb"], state="CLOSED")
         pr_gate.ledger(["pr", other, "--owner", OWNER, "--url", "https://github.com/%s/pull/5" % REPO])
         self.assertEqual(pr_gate.open_pr(env, self.open_args())["number"], 7)
+
+    def test_open_refuses_when_no_check_is_required(self):
+        self.scenario_no_required_check(pr_gate)
+
+    def test_open_refuses_when_the_required_checks_cannot_be_read(self):
+        env = FakeEnv()
+        env.rules = None
+        self.assert_refused(env, self.open_args("--also-require", "role-equivalence"),
+                            "cannot read the required checks of main")
+
+    def test_open_accepts_a_check_that_only_the_task_requires(self):
+        env = FakeEnv()
+        env.rules = []
+        self.assertEqual(pr_gate.open_pr(env, self.open_args("--also-require", "role-equivalence"))["number"], 7)
+        self.assertEqual(self.entry(7)["also_require"], ["role-equivalence"])
 
     def test_open_refuses_other_preflight_failures(self):
         self.assert_refused(FakeEnv(), self.open_args("--base", "dev"), "is not the default branch main")
@@ -583,6 +637,15 @@ class GuardTest(GateCase):
 
     def test_pending_checks_past_ten_minutes_keep_the_pull_request_open_until_green(self):
         self.scenario_extended_merge(pr_gate)
+
+    def test_a_verdict_that_waits_for_its_jobs_keeps_the_pull_request_open(self):
+        self.scenario_late_verdict(pr_gate)
+        env = FakeEnv()
+        env.add_pr(8, checks=verdict_after(None), branch="fix/y")
+        self.arm(env, 8, branch="fix/y")
+        self.run_guard(env, number=8)
+        (at, _argv), = env.calls_of("gh", "pr", "close")
+        self.assertTrue(1470 <= at - START < 1485, at - START)
 
     def test_a_required_check_failing_in_the_extended_window_closes_at_once(self):
         env = FakeEnv()
@@ -957,8 +1020,10 @@ MUTATIONS = (
      "scenario_deadline"),
     ("guard cap check removed", "if now >= opened + CAP - MARGIN:", "if False:", "scenario_cap"),
     ("cap raised to 30 minutes", "CAP = 1500\n", "CAP = 1800\n", "scenario_cap"),
-    ("running checks do not extend the window", 'return FAILED not in states and ("running" in states or',
-     'return FAILED not in states and (False or', "scenario_extended_merge"),
+    ("running checks do not extend the window", "return FAILED not in states and (running or",
+     "return FAILED not in states and (False or", "scenario_extended_merge"),
+    ("only a running required check extends the window", "check_states(rollup, reported - {None})",
+     "check_states(rollup, names)", "scenario_late_verdict"),
     ("sweep closes past the deadline whatever the checks say",
      'action, why = decide(pr, entry, required, now, authorized(entry))\n                if action != "close":',
      'action, why = "close", "deadline"\n                if action != "close":', "scenario_sweep_extended"),
@@ -985,6 +1050,8 @@ MUTATIONS = (
      'if False:\n        return ("wait", "owner merges")', "scenario_owner_mode_with_authorization"),
     ("a pull request closed outside the gate stays armed", 'elif pr["state"] == "CLOSED":\n                done = ',
      'elif False:\n                done = ', "scenario_external_close"),
+    ("open creates a pull request that no check can merge", "    if not any(check.strip() for check in names):",
+     "    if False:", "scenario_no_required_check"),
 )
 
 

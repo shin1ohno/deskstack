@@ -1211,8 +1211,8 @@ def text(value):
 
 def log_time(record):
     try:
-        moment = datetime.fromisoformat(record["timestamp"])
-    except (KeyError, TypeError, ValueError):
+        moment = datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00"))   # Python 3.9 rejects "Z"
+    except (AttributeError, KeyError, TypeError, ValueError):
         raise ValueError("a counted log entry lacks a valid timestamp") from None
     if moment.tzinfo is None:
         raise ValueError("a counted log entry has a timestamp without a time zone")

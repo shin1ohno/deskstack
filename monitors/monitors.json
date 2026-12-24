@@ -1,0 +1,8 @@
+[
+  {
+    "name": "due-today",
+    "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/monitors/due_today.py\"",
+    "description": "deskstack: what is due today",
+    "when": "on-skill-invoke:deskstack:secretary"
+  }
+]

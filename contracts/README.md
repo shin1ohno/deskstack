@@ -1,12 +1,8 @@
 # deskstack contracts (draft v1)
 
-These files are the shared contracts that streams A, B and C build against in
-parallel. The bootstrap step copies this directory into the repository as
-`contracts/` unchanged (apart from fixing typos found by its own validator
-tests) and commits it before any stream starts. After that commit a contract
-changes only through a pull request labelled `contract-change` that updates
-every affected stream's tests in the same pull request (plan.md, "Contract
-change rule").
+These files are the shared contracts of deskstack. A contract changes only
+through a pull request that updates every affected test in the same pull
+request.
 
 All files are English, as specification documents. No file here may contain a
 real person, company, host name, e-mail address or path from anyone's machine.

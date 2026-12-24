@@ -2,9 +2,16 @@
 
 ## Runtime and language
 
-- Python 3.12, standard library only. No third-party package at runtime or in
-  tests. Tests run with `python3 -m unittest discover -s tests -t .` from the
-  repository root (bootstrap adds this to CI).
+- Python 3.9 or later, standard library only. No third-party package at runtime
+  or in tests, with one exception: `skills/chief-of-staff/scripts/tomli/` is an
+  unmodified copy of tomli 2.0.1, used only where Python has no `tomllib`
+  (before 3.11). Tests run with
+  `python3 -m unittest discover -s tests -t .` from the repository root.
+- CI runs every test suite on Python 3.9, because the loop host has 3.9.6, and
+  on 3.12. A file that writes a type as `X | None` starts with
+  `from __future__ import annotations`. Use `deskstack.clock` to read a
+  timestamp: before Python 3.11, `datetime.fromisoformat` rejects a trailing `Z`
+  and a fraction that does not have 3 or 6 digits.
 - Package `deskstack` lives in `lib/deskstack/`. Every entry point puts `lib/`
   on `sys.path` itself; nothing is installed.
 - Code, comments, commit messages and specification documents are English.
@@ -27,8 +34,11 @@
 
 - `DESKSTACK_HOME` (default `~/.local/state/deskstack`, created 0700) holds all
   product state: `ledger.jsonl`, `decisions.jsonl`, `journal.jsonl`,
-  `notices.jsonl`, `queue.jsonl`, `drafts/`, `briefs/`, `env.json`,
-  `config.json`, `ledger-root.json`, `ledger.jsonl.migrated`. The last two
+  `notices.jsonl`, `queue.jsonl`, `drafts/`, `briefs/`, `runs/`, `sessions/`,
+  `stage/`, `env.json`, `config.json`, `ledger-root.json`,
+  `ledger.jsonl.migrated`. `sessions/<run>.json` names the session that took a
+  run with `deskstack loops begin`. The command writes it before the run, and
+  the plugin's hooks read it. `ledger-root.json` and `ledger.jsonl.migrated`
   come with the switch to the unified ledger (`board.md`, "Lost root" and
   "Switch to the unified ledger"). Tests always set `DESKSTACK_HOME` to a
   temporary directory.
@@ -62,8 +72,8 @@ validates the object additionally against the mapped definition.
 
 - `bin/deskstack <command> [args]` imports `deskstack.commands.<command>` (a
   `-` in the command name becomes `_`) and calls its `main(argv) -> int`; an
-  unknown command exits 2 and lists the modules present. A command module is owned by exactly one
-  stream (plan.md). Output for machines is JSON on stdout; messages for people
+  unknown command exits 2 and lists the modules present. A command module has exactly one
+  owner (`ownership.json`). Output for machines is JSON on stdout; messages for people
   go to stderr. Exit codes: 0 ok, 1 check failed, 2 usage error, 3 refused by a
   gate (the refusal names the gate and what to do instead).
 - Command names in v1: bootstrap `contracts`; A `route`, `ledger`, `decide`,

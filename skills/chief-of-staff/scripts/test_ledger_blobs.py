@@ -15,7 +15,6 @@
 Set COS_LEDGER_EVIDENCE=<dir> to keep the C5 results and the guard table there.
 """
 
-import contextlib
 import hashlib
 import json
 import os
@@ -297,8 +296,9 @@ class LocalStoreTest(StoreContract, unittest.TestCase):
             self.blobs.entries()
         self.assertEqual(len(os.listdir(fds)), before)
         # An absent store lists nothing, also when the working directory holds a store layout of its own.
-        with contextlib.chdir(foreign):
-            self.assertEqual(store.LocalBlobStore(self.base / "absent", self.LIMIT).entries(), [])
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(foreign)
+        self.assertEqual(store.LocalBlobStore(self.base / "absent", self.LIMIT).entries(), [])
 
     def test_n9_a_new_blob_is_durable_once_its_shard_directory_is_synced(self):
         # M10 review N9: put() synced the object but not the directory that holds the renamed name.

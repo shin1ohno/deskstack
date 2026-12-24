@@ -1296,24 +1296,34 @@ MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
 SKILLS_RECORD_SK = re.compile(r"[a-f0-9]{16}#[0-9]{4}")
 
 
+def stamp_time(stamp):
+    """The datetime of a text that matches STAMP; ValueError when a field is out of range.
+
+    Before Python 3.11 datetime.fromisoformat reads no "Z" and only 3 or 6 fraction digits. Later versions pad the
+    fraction or cut it to 6 digits, which is what this does for every version."""
+    from datetime import datetime
+    fraction = re.sub(r"\.([0-9]+)", lambda match: "." + match.group(1)[:6].ljust(6, "0"), stamp)
+    return datetime.fromisoformat(fraction.replace("Z", "+00:00"))
+
+
 def _epoch_ms(stamp):
     """A STAMP as epoch milliseconds, or None when the text is no such time."""
     from datetime import datetime, timedelta, timezone
     if not isinstance(stamp, str) or not STAMP.fullmatch(stamp):
         return None
     try:
-        return (datetime.fromisoformat(stamp) - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
+        return (stamp_time(stamp) - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
     except ValueError:
         return None
 
 
 def _utc_month(stamp):
     """The YYYY-MM of a STAMP in UTC, so that one instant has one month in every offset; None when it has none."""
-    from datetime import datetime, timezone
+    from datetime import timezone
     if _epoch_ms(stamp) is None:
         return None
     try:
-        utc = datetime.fromisoformat(stamp).astimezone(timezone.utc)
+        utc = stamp_time(stamp).astimezone(timezone.utc)
     except OverflowError:   # the UTC time is outside the years 1 to 9999
         return None
     return f"{utc.year:04d}-{utc.month:02d}"

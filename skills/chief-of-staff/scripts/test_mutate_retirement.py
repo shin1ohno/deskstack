@@ -25,7 +25,7 @@ import shutil
 import subprocess
 import sys
 
-from test_mutate_worker_placement import _link_or_copy, mutate
+from test_mutate_worker_placement import _link_or_copy, mutate, setup_root
 
 RETIRABLE = 'test_retirable.RetirableClassTest.'
 RETIRE = 'test_retire_worker.RetireWorkerTest.'
@@ -174,10 +174,10 @@ def main():
     cli.add_argument('--gate', action='append', help='Run only gates whose id starts with this prefix.')
     cli.add_argument('--jobs', type=int, default=2)
     args = cli.parse_args()
+    repo = setup_root(__file__)
     if args.jobs < 1:
         raise ValueError('--jobs must be positive')
     args.output.mkdir(parents=True, exist_ok=False, mode=0o700)
-    repo = Path(__file__).resolve().parents[6]
     rows = [row for row in GATES if not args.gate or any(row['id'].startswith(g) for g in args.gate)]
     if not rows:
         raise ValueError('no selected gates')

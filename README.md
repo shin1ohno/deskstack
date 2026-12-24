@@ -6,10 +6,9 @@ subagent and heavy work to a Chief of Staff controller, keeps a ledger of what
 it holds for you, shows a four-column status board, and prepares briefs for
 new meetings (loop L1).
 
-Status: in development. The first version is being built in three parallel
-streams (see `docs/streams.md`). Every outbound action (sending mail, posting,
-sharing, changing what another person sees) stops at a draft: deskstack has no
-code path that sends anything.
+Status: in development. Every outbound action (sending mail, posting, sharing,
+changing what another person sees) stops at a draft: deskstack has no code path
+that sends anything.
 
 ## Install
 
@@ -39,17 +38,21 @@ Nothing machine-specific is committed to this repository.
 
 ## Development
 
-Python 3.12, standard library only.
+Python 3.9 or later, standard library only, apart from the vendored `tomli`
+that Python 3.9 and 3.10 need (see "Third-party content"). CI runs the tests on
+Python 3.9 and 3.12. To run them on 3.9 without installing it, put
+`uvx --python 3.9 python` in place of `python3`.
 
 ```
 python3 -m unittest discover -s tests -t .
 bin/deskstack contracts check
 python3 tools/check_privacy.py --commits HEAD
-python3 tools/check_ownership.py --branch "$(git branch --show-current)"
+python3 tools/check_ownership.py
 claude plugin validate .
 ```
 
-`contracts/` holds the shared contracts the streams build against.
+`contracts/` holds the shared contracts. Every tracked path has one owner in
+`contracts/ownership.json`. `docs/streams.md` describes the owners.
 
 ## Test data
 
@@ -62,5 +65,12 @@ reserved domain `sample.example`.
 `vendor/pstack/` is reserved for an unmodified copy of part of pstack, from the
 `pstack/` directory of https://github.com/cursor/plugins. pstack is Copyright
 (c) 2026 Lauren Tan and is under the MIT License. Its license text belongs at
-`vendor/pstack/upstream/LICENSE`. The rest of this repository is under the
-license in `LICENSE`.
+`vendor/pstack/upstream/LICENSE`.
+
+`skills/chief-of-staff/scripts/tomli/` is an unmodified copy of the package in
+the PyPI release 2.0.1 of tomli (https://github.com/hukkin/tomli). The skill
+reads Codex configs with it where Python has no `tomllib` (before 3.11). tomli
+is Copyright (c) 2021 Taneli Hukkinen and is under the MIT License. Its license
+text is at `skills/chief-of-staff/scripts/tomli/LICENSE`.
+
+The rest of this repository is under the license in `LICENSE`.

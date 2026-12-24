@@ -24,16 +24,19 @@ env:
   SKILL_IN_SETUP: cookbooks/claude-code/files/skills/chief-of-staff
   PSTACK_IN_SETUP: cookbooks/pstack/files
 
-# cos-ledger-tests and cos-placement-mutations are required checks. Each is a verdict over the shards that do its
-# work, and tests/cos/test_ci_shards.py holds that the shards cover everything.
+# cos-ledger-tests, cos-ledger-conformance and cos-placement-mutations are required checks. Each is a verdict over the
+# matrix job that does its work, and tests/cos/test_ci_shards.py holds that the shards cover everything on both Python
+# versions. The loop host has only Python 3.9. setup-python has builds of 3.9 for ubuntu-22.04 and ubuntu-24.04 only,
+# so those jobs name their image.
 jobs:
   ledger-tests:
-    name: ledger tests ${{ matrix.shard }}/2
-    runs-on: ubuntu-latest
+    name: ledger tests ${{ matrix.shard }}/2, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.python == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        python: ["3.12", "3.9"]
         shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,7 +51,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       # The /retro skill and the session-retrospective agent it launches came from setup unchanged. `claude plugin
       # validate` only warns when either file has no front matter, and an agent without its `tools` line gets every
       # tool instead of its read-only list. This step fails on a missing front matter, name, description or tools
@@ -178,16 +181,21 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Every ledger test shard succeeded
+      - name: Every ledger test shard succeeded on every Python version
         env:
           RESULT: ${{ needs.ledger-tests.result }}
         run: echo "ledger-tests ended '$RESULT'"; [ "$RESULT" = success ]
 
   # One conformance suite against SqliteItemStore and DynamoItemStore on DynamoDB Local, plus the invariant negative
   # controls on both. Offline: no AWS account or credentials are involved; DynamoDB Local accepts any signature.
-  cos-ledger-conformance:
-    runs-on: ubuntu-latest
+  ledger-conformance:
+    name: ledger conformance, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.python == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.9"]
     services:
       dynamodb:
         image: amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
@@ -209,7 +217,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Put this skill tree and pstack in place of setup's copies
         run: |
           rm -rf "setup/$SKILL_IN_SETUP" "setup/$PSTACK_IN_SETUP"
@@ -259,14 +267,27 @@ jobs:
           python3 "$SKILL_IN_SETUP/scripts/test_mutate_ledger_invariants.py" \
             --output "$out" || { tail -n 60 "$out/00-baseline.log"; exit 1; }
 
-  mutations:
-    name: mutations ${{ matrix.gate }} ${{ matrix.shard }}/${{ matrix.of }}
+  cos-ledger-conformance:
+    needs: ledger-conformance
+    if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The conformance suite succeeded on every Python version
+        env:
+          RESULT: ${{ needs.ledger-conformance.result }}
+        run: echo "ledger-conformance ended '$RESULT'"; [ "$RESULT" = success ]
+
+  mutations:
+    name: mutations ${{ matrix.part.gate }} ${{ matrix.part.shard }}/${{ matrix.part.of }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.python == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
+        python: ["3.12", "3.9"]
+        part:
           - {gate: placement, shard: 1, of: 3}
           - {gate: placement, shard: 2, of: 3}
           - {gate: placement, shard: 3, of: 3}
@@ -285,7 +306,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Set up Ruby
         uses: ruby/setup-ruby@78c62f2208e480ce3d5ae4dfd9b9e181acf48b63 # v1.344.0
         with:
@@ -302,22 +323,22 @@ jobs:
           mkdir -p "$HOME/tmp"
           ./bin/setup
       - name: Chief of Staff placement mutation gate
-        if: matrix.gate == 'placement'
+        if: matrix.part.gate == 'placement'
         working-directory: setup
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-          SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+          SHARD: ${{ matrix.part.shard }}/${{ matrix.part.of }}
         run: |
           evidence=$(mktemp -d)
           export COS_STATE_DIR="$evidence/state"
           python3 "$SKILL_IN_SETUP/scripts/test_mutate_worker_placement.py" --output "$evidence/mutations" --jobs 4 \
             --shard "$SHARD"
       - name: Chief of Staff quota/agy mutation gate
-        if: matrix.gate == 'quota-agy'
+        if: matrix.part.gate == 'quota-agy'
         working-directory: setup
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-          SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+          SHARD: ${{ matrix.part.shard }}/${{ matrix.part.of }}
           # The quota/agy gate runs every mutant except the 17 whose test is setup's bin/test-worker-profiles. That
           # script imports the fixture site from this tree but builds its codex fixture repositories under another home
           # directory name, so its baseline fails here. A setup test is the only one that kills those mutants, and
@@ -364,7 +385,7 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Every mutation shard succeeded
+      - name: Every mutation shard succeeded on every Python version
         env:
           RESULT: ${{ needs.mutations.result }}
         run: echo "mutations ended '$RESULT'"; [ "$RESULT" = success ]

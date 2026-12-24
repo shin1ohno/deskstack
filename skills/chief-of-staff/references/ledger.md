@@ -357,15 +357,16 @@ python3 <skill-dir>/scripts/pr_gate.py open <task-id> --owner <verified-owner> \
   --body-file <file> --authorization <file> [--also-require <advisory check>]
 ```
 
-`open` refuses a non-default base (no stacked PRs), a pushed head other than
+`open` refuses a non-default base (no stacked PRs), no required check (name one
+with `--also-require`), a pushed head other than
 `--sha`, a branch that does not merge cleanly with origin/main (merge it forward,
 re-test), a file overlap with an open CoS PR (wait until it closes) and a second
 PR for the branch; it never opens a draft. Its guard merges with `--squash
 --subject "<title> (#<n>)" --match-head-commit <sha> --delete-branch` once every
 required check is COMPLETED and SUCCESS, and closes it, branch kept, on a red
 required check, a head change, DIRTY, a draft or at T+9:30 (T+24:30 while
-required checks run or pass); it records `merged` or `pr-closed` and wakes the
-watcher. `watch.py run` sweeps overdue PRs each wake. After `red`,
+checks run or the required ones pass); it records `merged` or `pr-closed` and
+wakes the watcher. `watch.py run` sweeps overdue PRs each wake. After `red`,
 `head-changed` or `dirty`, repair on the branch; after `deadline`, open one new
 PR for the same SHA, then report `needs-user`. Never reopen a closed PR.
 

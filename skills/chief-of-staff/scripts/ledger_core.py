@@ -28,6 +28,8 @@ repath (plan_repath) moves a task record from the ledger's old place to its new 
 in the whole record, history included, which no other command may do.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 import hashlib
 import json
