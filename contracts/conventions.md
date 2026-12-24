@@ -35,10 +35,16 @@
 - `DESKSTACK_HOME` (default `~/.local/state/deskstack`, created 0700) holds all
   product state: `ledger.jsonl`, `decisions.jsonl`, `journal.jsonl`,
   `notices.jsonl`, `queue.jsonl`, `drafts/`, `briefs/`, `runs/`, `sessions/`,
-  `stage/`, `env.json`, `config.json`. `sessions/<run>.json` names the session
+  `stage/`, `env.json`, `config.json`, `schedule.json`, `heartbeat.json`,
+  `timer.log`. `sessions/<run>.json` names the session
   that took a run with `deskstack loops begin`. The command writes it before the
   run, and the plugin's hooks read it. Tests always set `DESKSTACK_HOME` to a
   temporary directory.
+- `schedule.json` names the PC that holds the timer of the loops and the program
+  it starts. `heartbeat.json` holds the time of the last successful tick. Both
+  also hold a reading of a clock that stops during sleep, so they mean something
+  only on the PC that wrote them. `deskstack setup register|unregister|tick`
+  write them. `timer.log` is the output of the timer on a Mac.
 - Append-only files are only ever appended to through `deskstack.store`
   (validate against the schema, then one `write` of one line with `O_APPEND`).
   Nothing rewrites or deletes a line. Current state is a fold over the events.
