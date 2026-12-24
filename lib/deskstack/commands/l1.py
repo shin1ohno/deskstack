@@ -57,9 +57,12 @@ def settings(cfg: dict) -> dict:
     return {**l1.DEFAULT_CONFIG, **own, "batch_at": l1.batch_time(l1.timetable(entry, own))}
 
 
-def open_all(cfg: dict) -> dict:
-    """Every configured store that opens; an absent store is simply not in the dict."""
-    if cfg["connector"] is None:
+def open_all(cfg: dict, quiet: bool = False) -> dict:
+    """Every configured store that opens; an absent store is simply not in the dict.
+
+    When no connector is named, stderr says what to write in config.json, unless `quiet`.
+    """
+    if cfg["connector"] is None and not quiet:
         print(f"deskstack: {CONFIGURE}", file=sys.stderr)
     opened = {}
     for name in STORES:

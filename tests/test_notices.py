@@ -196,6 +196,16 @@ class SessionNoticeTest(SessionCase):
                 self.assertEqual(self.shown(**env), [])
         self.assertEqual(len(self.shown()), 1)
 
+    def test_without_a_connector_the_notice_comes_unchecked_and_nothing_else_is_said(self):
+        # The hook runs at every prompt. What to write in config.json is for whoever runs the commands.
+        self.assertFalse((self.home / "config.json").exists())
+        notices.enqueue("L1", "l1:calendar:ev-1", notices.state_hash({"n": 1}), "on_open", self.LINE,
+                        {"kind": "event_upcoming", "ref": "calendar:ev-1"})
+        [text] = self.shown()
+        self.assertIn(f"{self.LINE}（今の状態は未確認）", text)
+        self.assertNotIn("config.json", text)
+        self.assertEqual(self.shown("UserPromptSubmit"), [])
+
     def test_a_flush_that_cannot_get_its_turn_gives_up_and_loses_nothing(self):
         self.queue()
         started = time.monotonic()

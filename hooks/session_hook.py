@@ -154,7 +154,7 @@ def tell(event: dict) -> int:
         return 0
     # No time limit here: a flush that is stopped after it claimed a notice loses that notice.
     done = subprocess.run([sys.executable, str(ROOT / "bin" / "deskstack"), "digest", "flush",
-                           "--wait", str(WAIT_SECONDS), "--room", str(ROOM)],
+                           "--wait", str(WAIT_SECONDS), "--room", str(ROOM), "--quiet"],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     if done.returncode:
         return 1  # the command said why on stderr; the notices stay queued for the next prompt
