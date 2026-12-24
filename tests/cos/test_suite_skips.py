@@ -1,4 +1,4 @@
-"""m9_suites.py --allowed-skips fails a run in which a test was skipped that nobody allowed.
+"""m9_suites.py --allowed-skips fails a run in which a test was skipped that nobody allowed, and --timeout one that hangs.
 
 unittest ends with OK when it skips a test, so a runner image without ruby, node or unshare would drop those tests
 unseen. Each case runs the suite runner on a small directory of its own.
@@ -49,13 +49,12 @@ class AllowedSkipsTest(unittest.TestCase):
     def write(self, name, text):
         (self.suites / name).write_text(text, encoding="utf-8")
 
-    def run_suites(self, allowed=None):
+    def run_suites(self, allowed=None, *options):
         """(exit status, the failed entries, stderr)."""
-        options = []
         if allowed is not None:
             path = self.base / "allowed.json"
             path.write_text(json.dumps(allowed), encoding="utf-8")
-            options = ["--allowed-skips", str(path)]
+            options += ("--allowed-skips", str(path))
         done = subprocess.run([sys.executable, str(RUNNER), "--backend", "files", "--out", str(self.base / "out"),
                                "--suites", str(self.suites), *options], capture_output=True, text=True, timeout=120)
         return done.returncode, json.loads(done.stdout)["failed"] if done.stdout else None, done.stderr
@@ -98,6 +97,13 @@ class AllowedSkipsTest(unittest.TestCase):
         code, _, errors = self.run_suites([RUBY])
         self.assertEqual(code, 1)
         self.assertIn("'left' != 'right'", errors)
+
+    def test_a_module_that_hangs_fails_and_its_output_names_the_test(self):
+        self.write("test_hang.py", "import time\nimport unittest\n\n\nclass HangTest(unittest.TestCase):\n"
+                                   "    def test_never_ends(self):\n        time.sleep(600)\n")
+        code, failed, errors = self.run_suites(None, "--timeout", "5")
+        self.assertEqual((code, failed), (1, ["test_hang (ended with timeout after 5.0 s)"]))
+        self.assertIn("test_never_ends", errors)
 
     def test_without_the_option_a_skip_passes(self):
         self.assertEqual(self.run_suites()[:2], (0, []))

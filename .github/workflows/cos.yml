@@ -86,6 +86,8 @@ jobs:
           cp -a deskstack/skills/chief-of-staff "setup/$SKILL_IN_SETUP"
           cp -a deskstack/vendor/pstack "setup/$PSTACK_IN_SETUP"
       # The largest files are dealt first, one to each shard in turn, so the shards take about the same time.
+      # A module that hangs is ended after 300 s. The step then fails and prints its output, before the job limit ends
+      # the job without a word.
       - name: Chief of Staff task ledger regression suite
         working-directory: setup
         env:
@@ -99,7 +101,7 @@ jobs:
           test -s "$files"
           mkdir -m 700 "$EVIDENCE"
           sed 's|.*/||; s|\.py$||' "$files" | xargs python3 "$SKILL_IN_SETUP/scripts/m9_suites.py" --backend files \
-            --out "$EVIDENCE/ledger-tests" --allowed-skips "$GITHUB_WORKSPACE/deskstack/tests/cos/ledger-suite-skips.json"
+            --timeout 300 --out "$EVIDENCE/ledger-tests" --allowed-skips "$GITHUB_WORKSPACE/deskstack/tests/cos/ledger-suite-skips.json"
       # Python 3.13 and 3.14 are the first to report a connection or an HTTPError that is left open.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: matrix.python == '3.12' && matrix.shard == 1
@@ -111,7 +113,7 @@ jobs:
         run: |
           echo '[]' > "$EVIDENCE/no-skips.json"
           python3.14 "$SKILL_IN_SETUP/scripts/m9_suites.py" --backend files --out "$EVIDENCE/later-python" \
-            --allowed-skips "$EVIDENCE/no-skips.json" test_http_error_closed
+            --timeout 60 --allowed-skips "$EVIDENCE/no-skips.json" test_http_error_closed
       - name: Keep the output of each module
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

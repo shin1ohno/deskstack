@@ -152,8 +152,11 @@ class LedgerShards(unittest.TestCase):
         # The names of the listed files go to one suite runner, whose exit status is the step's.
         command = text[text.index("          sed "):]
         self.assertRegex(command, r"""\A          sed '[^']+' "\$files" \| xargs python3 "\$SKILL_IN_SETUP/scripts/m9_suites\.py" """
-                                  r'--backend files \\\n            --out \S+ --allowed-skips \S+/ledger-suite-skips\.json"\n\Z')
+                                  r'--backend files \\\n            --timeout \d+ --out \S+ --allowed-skips \S+/ledger-suite-skips\.json"\n\Z')
         self.assertIn("set -o pipefail", text)
+        # A module that hangs is ended well before the job is, so that the step can print its output.
+        limit = 60 * int(re.search(r"^    timeout-minutes: (\d+)$", job("ledger-tests"), re.M).group(1))
+        self.assertLessEqual(int(re.search(r"--timeout (\d+)", command).group(1)), limit / 2)
         script = re.search(r"^ +find .*?(?= > \"\$files\")", text, re.M | re.S).group(0)
         listed = []
         for shard in ("1", "2"):
