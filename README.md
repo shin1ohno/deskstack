@@ -6,10 +6,9 @@ subagent and heavy work to a Chief of Staff controller, keeps a ledger of what
 it holds for you, shows a four-column status board, and prepares briefs for
 new meetings (loop L1).
 
-Status: in development. The first version is being built in three parallel
-streams (see `docs/streams.md`). Every outbound action (sending mail, posting,
-sharing, changing what another person sees) stops at a draft: deskstack has no
-code path that sends anything.
+Status: in development. Every outbound action (sending mail, posting, sharing,
+changing what another person sees) stops at a draft: deskstack has no code path
+that sends anything.
 
 ## Install
 
@@ -45,11 +44,12 @@ Python 3.12, standard library only.
 python3 -m unittest discover -s tests -t .
 bin/deskstack contracts check
 python3 tools/check_privacy.py --commits HEAD
-python3 tools/check_ownership.py --branch "$(git branch --show-current)"
+python3 tools/check_ownership.py
 claude plugin validate .
 ```
 
-`contracts/` holds the shared contracts the streams build against.
+`contracts/` holds the shared contracts. Every tracked path has one owner in
+`contracts/ownership.json`. `docs/streams.md` describes the owners.
 
 ## Test data
 
