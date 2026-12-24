@@ -1,0 +1,16 @@
+# Errors only, no style: syntax errors and the pyflakes rules. The loop host has only Python 3.9.
+target-version = "py39"
+extend-exclude = ["vendor", "skills/chief-of-staff/scripts/tomli"]
+
+[lint]
+select = ["E9", "F"]
+# The tree has 35 findings of these three rules. They are names nobody uses, not faults.
+ignore = [
+  "F401", # unused import
+  "F402", # import shadowed by a loop variable
+  "F841", # unused variable
+]
+
+[lint.per-file-ignores]
+# ruff reads a nested function in an except clause as if it ran after the clause, where the name is gone.
+"skills/chief-of-staff/scripts/ledger_core.py" = ["F821"]

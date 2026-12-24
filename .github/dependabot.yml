@@ -1,0 +1,26 @@
+# The actions are pinned by commit and the linters by hash, so only a pull request can update them. Dependabot does not
+# read the digest of the DynamoDB Local image in cos.yml, the actionlint release or the claude-code version in ci.yml.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /.github
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    cooldown:
+      default-days: 7
+    groups:
+      linters:
+        patterns: ["*"]

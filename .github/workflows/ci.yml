@@ -1,12 +1,18 @@
 name: ci
 
+# A pull request's branch runs once, for the pull request, as in cos.yml.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
+
+# As in cos.yml: only a pull request's earlier run is ended.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   check:
@@ -59,3 +65,43 @@ jobs:
         run: bin/deskstack contracts check
       - name: unit-tier evals
         run: bin/deskstack eval run --tier unit
+
+  # Static checks, none of which runs the code. The tools are for development only; deskstack itself needs nothing but
+  # the standard library. .github/lint-requirements.txt pins ruff and zizmor with their hashes.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Install the linters
+        run: |
+          python3 -m pip install --quiet --require-hashes --only-binary :all: -r .github/lint-requirements.txt
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT}/actionlint_${ACTIONLINT}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+        env:
+          ACTIONLINT: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+      - name: Python files compile
+        run: python3 -m compileall -q bin lib tools hooks monitors tests skills
+      - name: ruff
+        run: ruff check --config .github/ruff.toml .
+      - name: actionlint
+        run: '"$RUNNER_TEMP/actionlint" -color'
+      - name: zizmor
+        run: zizmor --offline .github
+      # It needs no login. It fails on a broken manifest and only warns about a front matter that is missing, which
+      # tests/cos/test_plugin_format.py checks.
+      - name: claude plugin validate
+        run: npx --yes "@anthropic-ai/claude-code@2.1.358" plugin validate .
