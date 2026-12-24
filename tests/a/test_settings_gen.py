@@ -1,8 +1,10 @@
 """GT22: outbound tools ask, hard_deny tools are denied, only read-type tools are allowed."""
 
 import copy
+import json
 import unittest
 
+from tests.a import deskstack as run_deskstack
 from deskstack import settings_gen
 
 
@@ -46,6 +48,22 @@ class SettingsGenTest(unittest.TestCase):
         self.assertIn("mcp__fake-desk__mail_send", settings["permissions"]["allow"])
         self.assertNotIn("mcp__fake-desk__mail_send", settings["permissions"]["ask"])
         self.assertEqual(tool_classes["tools"]["mail_send"], "draft_only")
+
+    def test_the_owner_is_asked_before_a_real_connector_changes_anything(self):
+        """`deskstack setup settings` is what the owner applies, so it has to name the real tools too."""
+        done = run_deskstack("setup", "settings")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        perms = json.loads(done.stdout)["permissions"]
+        for tool in ("mcp__claude_ai_Gmail__send_message", "mcp__claude_ai_Slack__slack_send_message",
+                     "mcp__claude_ai_Google_Calendar__respond_to_event", "mcp__claude_ai_Linear__PostComment"):
+            self.assertIn(tool, perms["ask"])
+        for server, tools in settings_gen.guardrails()["connectors"].items():
+            for tool in tools["write"]:
+                self.assertIn(f"mcp__{server}__{tool}", perms["ask"] + perms["deny"])
+                self.assertNotIn(f"mcp__{server}__{tool}", perms["allow"])
+            for tool in tools["read"]:
+                self.assertNotIn(f"mcp__{server}__{tool}", perms["ask"] + perms["deny"])
+        self.assertIn("mcp__fake-desk__mail_send", perms["ask"])
 
     def test_unknown_class_is_rejected(self):
         with self.assertRaises(Exception):

@@ -35,7 +35,74 @@ class NoSendPathTest(unittest.TestCase):  # GT04
                 "def post_message(x):\n    return x\n"
                 "class Thing:\n    def share(self):\n        pass\n", encoding="utf-8")
             found = outbound.find_send_paths(Path(tmp))
-        self.assertEqual([f.split(": ")[-1] for f in found], ["send_mail", "post_message", "share"])
+        self.assertEqual([f.split(": ")[-1] for f in found], ["send_mail", "connects with smtplib", "post_message", "share"])
+
+    def planted(self, text, name="planted.py"):
+        """The lines of `text` that the gate reports."""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, name).write_text(text, encoding="utf-8")
+            return sorted({int(found.split(":")[1]) for found in outbound.find_send_paths(Path(tmp))})
+
+    def test_a_connection_is_found_whatever_the_function_is_called(self):
+        for text in ("import urllib.request", "from urllib import request", "import urllib", "import http.client as h",
+                     "from http.client import HTTPSConnection", "import socket", "from smtplib import SMTP", "import ssl",
+                     "import asyncio", "import requests", "import webbrowser",
+                     "import importlib\nimportlib.import_module('smtplib')", "__import__('socket')",
+                     "def notify():\n    import urllib.request\n    urllib.request.urlopen('https://sample.example')"):
+            with self.subTest(text=text):
+                self.assertNotEqual(self.planted(text), [])
+        self.assertEqual(self.planted("from urllib.parse import urlsplit\nimport urllib.error\nimport json\n"), [])
+
+    def test_a_started_program_is_found_unless_it_is_listed(self):
+        text = ("import os\nimport subprocess\nimport subprocess as sp\nfrom subprocess import run\n"
+                "def publish(argv):\n"
+                "    subprocess.run(['curl', '-d', 'x', 'https://sample.example'])\n"  # line 6
+                "    sp.Popen(argv)\n"
+                "    run('curl https://sample.example', shell=True)\n"
+                "    subprocess.run(['ruby', 'x.rb'], executable='curl')\n"
+                "    os.system('curl https://sample.example')\n"
+                "    os.execvp('curl', argv)\n"
+                "    start = subprocess.check_output\n"                             # line 12
+                "    subprocess.run(args=['ruby', 'x.rb'])\n"
+                "    subprocess.run(['ruby', 'x.rb'])\n"
+                "def watch(process: subprocess.Popen) -> subprocess.Popen:\n    return process\n")
+        self.assertEqual(self.planted(text), list(range(6, 13)))
+
+    def test_every_exception_is_still_needed(self):
+        """Without the list of reviewed starts the gate reports exactly the starts on that list."""
+        with mock.patch.object(outbound, "REVIEWED_STARTS", {}):
+            found = outbound.find_send_paths(REPO_ROOT / "lib" / "deskstack")
+        self.assertEqual({(f.split(":")[0], f.split(" in ")[-1]) for f in found}, set(outbound.REVIEWED_STARTS))
+
+    def test_the_hooks_and_the_monitor_have_no_send_path(self):
+        for folder in ("hooks", "monitors"):
+            with self.subTest(folder=folder):
+                found = [f for f in outbound.find_send_paths(REPO_ROOT / folder) if "starts a program" not in f]
+                self.assertEqual(found, [])
+
+    def test_the_kernel_connects_only_in_the_modules_of_the_contract(self):
+        """The secretary loads the ledger kernel, so its connections count too (contracts/outbound.md)."""
+        connecting = outbound.kernel_connections(REPO_ROOT / "lib" / "deskstack", ledger.KERNEL)
+        self.assertEqual(connecting, sorted(outbound.KERNEL_CONNECTIONS))
+        contract = (REPO_ROOT / "contracts" / "outbound.md").read_text(encoding="utf-8")
+        for name in connecting:
+            self.assertIn(f"`{name}`", contract)
+
+    def test_a_connection_of_a_kernel_module_is_found_through_its_importers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib, kernel = Path(tmp, "lib"), Path(tmp, "kernel")
+            lib.mkdir()
+            kernel.mkdir()
+            (lib / "a.py").write_text("import ledger_one\n", encoding="utf-8")
+            (kernel / "ledger_one.py").write_text("def f():\n    from ledger_two import g\n", encoding="utf-8")
+            (kernel / "ledger_two.py").write_text("import urllib.request\n", encoding="utf-8")
+            (kernel / "not_loaded.py").write_text("import socket\n", encoding="utf-8")
+            self.assertEqual(outbound.kernel_connections(lib, kernel), ["ledger_two.py"])
+
+    def test_the_readme_names_the_one_copy_that_leaves_the_host(self):
+        readme = " ".join((REPO_ROOT / "README.md").read_text(encoding="utf-8").split())
+        self.assertNotIn("no code path that sends anything", readme)
+        self.assertIn("contracts/outbound.md", readme)
 
 
 class ProposeTest(unittest.TestCase):
