@@ -288,7 +288,7 @@ def _run(entry: dict, wanted: Callable[[], bool]) -> dict | None:
         print(f"deskstack loops: {loop}: {type(exc).__name__}: {exc}", file=sys.stderr)
     finally:
         # The last command of the session has marked a run that worked. Any other run ends here.
-        state = lease.finish(loop, number, "failed")["state"]
+        state = lease.finish(loop, number, "failed", reason)["state"]
         harness.end(number)
     if state == "succeeded":
         return {"loop": loop, "run": number, "state": state}

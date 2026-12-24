@@ -39,7 +39,9 @@ when all of these hold:
   times make one run.
 - When runs since that time failed or were cut off, the last of them started
   long enough ago: 30 minutes after one such run, and twice as long after each
-  further one. The next time on the timetable starts the count again.
+  further one. The next time on the timetable starts the count again, unless
+  the loop failed three times that day since its last success. All failures of
+  that day count then, so a broken L1 starts at most 6 sessions a day and not 24.
 
 The first `loops run` that sees an approved loop puts it on the timetable.
 Times before that moment do not count for it. `after_event` is not supported

@@ -13,6 +13,7 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 WORKING_DAYS = WEEKDAYS[:5]
 WORKING_HOURS = (time(9), time(19))  # contracts/conventions.md, "Time"
 RETRY_AFTER = timedelta(minutes=30)  # doubled by each further failure: a night or a weekend must not cost many runs
+MANY = 3  # from this many failures in one day on, the next time does not start the count again
 
 
 class Unsupported(Exception):
@@ -73,11 +74,17 @@ def due(table: dict, now: datetime, added: datetime | None, succeeded: datetime 
 
     `added` is when the loop joined the timetable. Earlier times are not its own. `succeeded` is the
     start of the last run that succeeded, `failed` the starts of the runs that did not.
+
+    Each failure doubles the pause before the next try. The next time starts the count again, because one
+    failure must not delay it. A loop that failed MANY times today since its last success is broken, and its
+    failures of the whole day count then: otherwise a loop with a time every 30 minutes starts 24 runs a day.
     """
     slot = latest(table, now)
     if slot is None or added is None or slot < added or (succeeded and succeeded >= slot):
         return None
-    tries = [start for start in failed if start >= slot]
+    failed = [start for start in failed if start >= added and (succeeded is None or start > succeeded)]
+    today = {start for start in failed if start.astimezone(now.tzinfo).date() == now.date()}
+    tries = {start for start in failed if start >= slot} | (today if len(today) >= MANY else set())
     if tries and now < max(tries) + RETRY_AFTER * 2 ** (len(tries) - 1):
         return None
     return slot

@@ -27,6 +27,7 @@ from typing import Callable
 from deskstack import clock, contracts, store
 
 KEEP = 20  # run files kept per loop, besides the last success
+MAX_REASON = 200  # run.schema.json reason
 
 
 class Refused(Exception):
@@ -199,24 +200,28 @@ def _clear(folder: Path) -> None:
             (folder / f"{number}.json").unlink()
 
 
-def _end(folder: Path, run: dict, state: str) -> dict:
-    """End a run once. A run that already ended keeps its result."""
+def _end(folder: Path, run: dict, state: str, reason: str | None = None) -> dict:
+    """End a run once. A run that already ended keeps its result. `reason` is kept with a failure."""
     if run["state"] != "running":
         return run
     if state == "succeeded" and not live(run, clock.now()):
         state = "failed"
-    return _save(folder, {**run, "state": state})
+    why = {"reason": reason[:MAX_REASON]} if reason and state == "failed" else {}
+    return _save(folder, {**run, "state": state, **why})
 
 
-def finish(loop: str, number: int, state: str) -> dict:
-    """End a run and return it as it now stands. A run that had already ended keeps its result."""
+def finish(loop: str, number: int, state: str, reason: str | None = None) -> dict:
+    """End a run and return it as it now stands. A run that had already ended keeps its result.
+
+    `reason` is the reason code of a failure (docs/loop-l1.md), never text from a source.
+    """
     folder = _folder(loop)
     with _locked(folder):
         try:
             run = _read(folder, number)
         except FileNotFoundError:
             raise Refused(f"there is no run {number} of {loop}") from None
-        return _end(folder, run, state)
+        return _end(folder, run, state, reason)
 
 
 # --------------------------------------------------------------------------
