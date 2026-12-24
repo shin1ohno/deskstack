@@ -26,6 +26,7 @@ class HarnessCase(HomeTestCase):
         super().setUp()
         for name in ("DESKSTACK_RUN", "DESKSTACK_SOURCES"):
             os.environ.pop(name, None)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "owner"  # `loops begin` binds the run to it
         (Path(self.home) / "config.json").write_text(json.dumps({"connector": self.connector}))
 
     def cli(self, module, *argv, run=None):

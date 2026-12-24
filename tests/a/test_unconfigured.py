@@ -26,6 +26,7 @@ class UnconfiguredTest(HomeTestCase):
         super().setUp()
         for name in ("DESKSTACK_RUN", "DESKSTACK_SOURCES", "DESKSTACK_FIXTURES"):
             os.environ.pop(name, None)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "owner"  # `loops begin` binds the run to it
         self.opened = []
         opened, original = self.opened, FakeConnector.__init__
 
