@@ -3,8 +3,10 @@
 ## Runtime and language
 
 - Python 3.9 or later, standard library only. No third-party package at runtime
-  or in tests. Tests run with `python3 -m unittest discover -s tests -t .` from
-  the repository root.
+  or in tests, with one exception: `skills/chief-of-staff/scripts/tomli/` is an
+  unmodified copy of tomli 2.0.1, used only where Python has no `tomllib`
+  (before 3.11). Tests run with
+  `python3 -m unittest discover -s tests -t .` from the repository root.
 - CI runs every test suite on Python 3.9, because the loop host has 3.9.6, and
   on 3.12. A file that writes a type as `X | None` starts with
   `from __future__ import annotations`. Use `deskstack.clock` to read a

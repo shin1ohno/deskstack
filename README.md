@@ -39,9 +39,10 @@ Nothing machine-specific is committed to this repository.
 
 ## Development
 
-Python 3.9 or later, standard library only. CI runs the tests on Python 3.9 and
-3.12. To run them on 3.9 without installing it, put `uvx --python 3.9 python` in
-place of `python3`.
+Python 3.9 or later, standard library only, apart from the vendored `tomli`
+that Python 3.9 and 3.10 need (see "Third-party content"). CI runs the tests on
+Python 3.9 and 3.12. To run them on 3.9 without installing it, put
+`uvx --python 3.9 python` in place of `python3`.
 
 ```
 python3 -m unittest discover -s tests -t .
@@ -64,5 +65,12 @@ reserved domain `sample.example`.
 `vendor/pstack/` is reserved for an unmodified copy of part of pstack, from the
 `pstack/` directory of https://github.com/cursor/plugins. pstack is Copyright
 (c) 2026 Lauren Tan and is under the MIT License. Its license text belongs at
-`vendor/pstack/upstream/LICENSE`. The rest of this repository is under the
-license in `LICENSE`.
+`vendor/pstack/upstream/LICENSE`.
+
+`skills/chief-of-staff/scripts/tomli/` is an unmodified copy of the package in
+the PyPI release 2.0.1 of tomli (https://github.com/hukkin/tomli). The skill
+reads Codex configs with it where Python has no `tomllib` (before 3.11). tomli
+is Copyright (c) 2021 Taneli Hukkinen and is under the MIT License. Its license
+text is at `skills/chief-of-staff/scripts/tomli/LICENSE`.
+
+The rest of this repository is under the license in `LICENSE`.
