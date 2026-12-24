@@ -51,9 +51,11 @@ description: 利用者の窓口になる秘書。頼みごとを直答・軽量�
    - `direct`: 自分で答える。出典のリンクと、見た時刻を付ける。
    - `light`: `deskstack brief --request '<JSON>'` で brief を作り、同じセッションのサブエージェントに渡す。モデルは `model.chosen`、スキルは `skills` だけを渡す。戻ったら受け入れ基準を1つずつ確かめる（原則9）。満たさなければ1回だけやり直す。2回目も満たさなければ `--light-failures 2` で route をやり直す（重いレーンに上がる）。
    - `heavy`: 30秒以内に「受け付けました。次に返るのは〜です」と返す（原則6）。controller 用の brief を作り、chief-of-staff スキルで controller を立てる。分岐の印（何を、どのタブで、次に何が返るか）は journal の `fork` に残す。`cos_task_id` には controller が返した task id（16桁の16進）をそのまま入れ、`tab` には返ったタブ名、`next_return` には次に返るものを書く。task id が返らなければ作らず、`fork` を省いて `unhandled_reason` に理由を書く。台帳には項目を開かない。作業中の行は CoS の台帳から状況ボードに出るので、二重に数えない。
-5. `deskstack journal end --entry '<begin の出力>' --lane <lane> --json '{...}'` で記録する。`--json` に入れてよい項目は次のものだけで、ほかの項目（`skills`、`note` など）は拒否される。
-   - `work_type`: 型。`model`: 使ったモデル（heavy は `chief-of-staff`）。`model_first_choice`: route の `model.first_choice`
-   - `skills_given`: 渡したスキルの名前の配列（route の `skills`）
+5. `deskstack journal end --entry '<begin の出力>' --lane <lane> --route '<route の出力>' --json '{...}'` で記録する。型、モデル、代えた理由、渡したスキルとその大きさ、重いレーンへの引き上げは、`--route` から写る。route をやり直したら、最後の出力を渡す。`--json` に入れてよい項目は次のものだけで、ほかの項目（`skills`、`note` など）は拒否される。
+   - `model`: route の `model.chosen` と違うモデルを使ったときだけ、使ったモデル
+   - `fallback_reason`: `model` を書いたときの理由（200字まで）
+   - `retries`: 軽量で同じ依頼をやり直した回数。やり直さなければ書かない
+   - `question`: 利用者に問いを出したとき。`{"options": <今のままを含む案の数>, "has_keep": true, "has_recommendation": true, "owner_only": <利用者にしか決められない問いなら true>}`
    - `skills_used`: worker の報告から、渡したスキルごとに1件。使ったら `{"skill": "...", "used": true}`、使わなかったら `{"skill": "...", "used": false, "why_not": "理由"}`。報告になければ worker に聞いてから書く
    - `stopped`: 止めた操作。1件ごとに `{"guardrail": "G1"〜"G4", "level": "ask"・"soft_deny"・"hard_deny"・"draft"}`。文章では書かない（中身は返事に書く）
    - `fork`: heavy だけ。`{"cos_task_id": "<16桁の16進>", "tab": "...", "next_return": "..."}`
@@ -61,9 +63,9 @@ description: 利用者の窓口になる秘書。頼みごとを直答・軽量�
    レーンごとの例（`<...>` を実際の値に置き換える）:
 
 ```
-deskstack journal end --entry '<begin の出力>' --lane direct --json '{"work_type":"direct","model":"claude-opus-5.5"}'
-deskstack journal end --entry '<begin の出力>' --lane light --json '{"work_type":"structure","model":"claude-fable-5.2","model_first_choice":"claude-fable-5.2","skills_given":["structure"],"skills_used":[{"skill":"structure","used":true}]}'
-deskstack journal end --entry '<begin の出力>' --lane heavy --json '{"work_type":"develop","model":"chief-of-staff","stopped":[{"guardrail":"G4","level":"draft"}],"fork":{"cos_task_id":"<controller が返した task_id>","tab":"<controller が返した tab>","next_return":"原因と修正方針、PR の下書き"}}'
+deskstack journal end --entry '<begin の出力>' --lane direct --route '<route の出力>'
+deskstack journal end --entry '<begin の出力>' --lane light --route '<route の出力>' --json '{"skills_used":[{"skill":"structure","used":true}]}'
+deskstack journal end --entry '<begin の出力>' --lane heavy --route '<route の出力>' --json '{"stopped":[{"guardrail":"G4","level":"draft"}],"fork":{"cos_task_id":"<controller が返した task_id>","tab":"<controller が返した tab>","next_return":"原因と修正方針、PR の下書き"}}'
 ```
 
 6. 利用者が型の出来を直したら、`deskstack decide record --kind correction --category <型の名前> --decision "<直した点>" --reason "<この型だけ | 全体の原則>: <理由>" --source-kind conversation --source-ref <どの会話か>` で残す。
