@@ -15,6 +15,7 @@ from tests.b.data import AOKI, MORI, OGAWA, ReadOnlyConnector, StateDir, event
 from deskstack import connectors, decisions, ledger, notices, store
 from deskstack.commands import digest as digest_cmd
 from deskstack.commands import l1 as l1_cmd
+from deskstack.commands import setup as setup_cmd
 from deskstack.connectors.base import ConnectorIncomplete, ConnectorUnavailable
 from deskstack.loops import lease
 
@@ -113,6 +114,21 @@ class CliTest(HomeCase):
         _, second = run(l1_cmd, "notify")
         self.assertEqual(second["notices"], [])
         self.assertEqual(len(store.read_all("notices")), 2)
+
+    def test_after_the_approval_a_run_without_news_says_so_for_two_weeks(self):
+        RECORDS["calendar"] = []
+
+        def told():
+            self.assertEqual(run(l1_cmd, "tick")[0], 0)
+            return [notice["line"] for notice in run(l1_cmd, "notify")[1]["notices"]]
+
+        self.assertEqual(told(), [])
+        self.assertEqual(run(setup_cmd, "approve", "--source-ref", "test")[0], 0)
+        self.assertEqual(told(), ["L1: 変化なし"])
+        self.state.at("2027-01-26T16:59:00+09:00")
+        self.assertEqual(told(), ["L1: 変化なし"])
+        self.state.at("2027-01-26T17:00:00+09:00")
+        self.assertEqual(told(), [])
 
     def test_answer_skip_writes_drafts_only(self):
         _, out = run(l1_cmd, "tick")

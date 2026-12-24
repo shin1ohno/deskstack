@@ -39,7 +39,11 @@ when all of these hold:
   times make one run.
 - When runs since that time failed or were cut off, the last of them started
   long enough ago: 30 minutes after one such run, and twice as long after each
-  further one. The next time on the timetable starts the count again.
+  further one. The next time on the timetable starts the count again. Once the
+  timer's own runs failed three times in the working hours of a day without a
+  success, two hours lie between two tries instead, whatever times pass. The
+  first time of a day and each fixed time still get one try. Runs that the
+  owner starts by hand do not count as one of the three.
 
 The first `loops run` that sees an approved loop puts it on the timetable.
 Times before that moment do not count for it. `after_event` is not supported
@@ -181,15 +185,21 @@ line in queue order and checks it before it is shown (gate GT25):
 | `always` | never |
 
 An older line about a subject that has a newer line is `superseded`. A line
-already told in an open session is `already_notified`. When the store cannot
-be read now, the line is shown with `（今の状態は未確認）` and is never dropped.
+already told in an open session is `already_notified`. With the harness
+connector, usually no run is open when a session opens. The flush then checks
+the line against the newest calendar read that did not fail, and the line says
+when the meeting was read, for example `（17:00 に読んだ予定）`. When there is no such read
+either, or the store cannot be read now, the line is shown with
+`（今の状態は未確認）` and is never dropped.
 Every shown line is recorded in `notices.jsonl` with channel `on_open`.
 Every line, shown or dropped, gets a closing queue line, so a second flush
 shows nothing. A line is claimed before it is shown, so sessions that open
 together show it once.
 
 A meeting that is still ahead but no longer starts at the queued time is told at
-its time of now, because no later run is sure to tell it. The flush classifies
+its time of now, because no later run is sure to tell it. When only the read of
+an ended run shows the move, the queued line is shown as unchecked instead,
+because that read has no invitation text to compare. The flush classifies
 the meeting as a run would, records that state in `notices.jsonl` and saves its
 facts in `told.json`, so the next run does not repeat it. When the owner was
 last told the state of now, the move was undone and the line is dropped as
@@ -211,7 +221,7 @@ All commands print JSON on stdout. State for one day lives under
 | `deskstack l1 notify [--date D]` | Records the notices of the last tick that are still new, prints each line with its brief, and saves the told facts in `told.json`. |
 | `deskstack l1 show [--date D]` | Prints `run.json`. |
 | `deskstack loops run [L1]` | Starts what is due, or the named loops now. Exits 1 when a run failed. |
-| `deskstack loops due`, `deskstack loops list` | Show what `run` would start, and every loop with its next time and last run. |
+| `deskstack loops due`, `deskstack loops list` | Show what `run` would start, and every loop with its next time, its last run and, in `paused_until`, the end of a pause after failures. |
 | `deskstack loops off\|on L1` | Takes a loop off the timetable and ends its run, or puts it back from now on. |
 | `deskstack loops begin L1 [--date D]`, `deskstack loops end L1 [--run N] [--failed]` | Take the turn for a session with the owner, and give it back. `--date` adds the days up to D to the reads. |
 | `deskstack digest flush` | Runs `digest.flush` over the configured connectors and the folded ledger. |
