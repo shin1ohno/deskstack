@@ -250,9 +250,18 @@ class UnifiedLedgerTest(HomeTestCase):
 
     def test_the_unified_record_wins_when_both_hold_an_item(self):
         item_id = ledger.open_item("commitment", "台帳の記録")
+        opened = self.unified_events()[0]
+        store.append("ledger", {"v": 2, "record": "item", "at": opened["at"], "op": "open", "item_id": item_id,
+                                "seq": 1, **opened["fields"]})   # the row that the import read
+        ledger.update(item_id, title="台帳の新しい記録")
+        self.assertEqual(ledger.fold()[item_id]["title"], "台帳の新しい記録")
+
+    def test_another_item_under_the_same_id_is_refused_not_hidden(self):
+        item_id = ledger.open_item("commitment", "台帳の記録")
         store.append("ledger", v1("2027-01-10T09:00:00+09:00", "open", item_id, kind="commitment",
-                                  title="古い写し", state="todo"))
-        self.assertEqual(ledger.fold()[item_id]["title"], "台帳の記録")
+                                  title="別の約束", state="todo"))
+        with self.assertRaisesRegex(ledger.LedgerError, item_id):
+            ledger.fold()
 
     def test_a_missing_root_is_refused_and_never_created(self):
         absent = self.root / "absent"

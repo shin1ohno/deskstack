@@ -13,6 +13,8 @@
     "started_at": {"type": "string", "format": "date-time"},
     "expires_at": {"type": "string", "format": "date-time", "description": "After this time another run may take over. A long run moves it forward."},
     "state": {"enum": ["running", "succeeded", "failed", "expired"],
-      "description": "Only succeeded counts as done for the timetable. expired: the run passed expires_at without an end and another run took over."}
+      "description": "Only succeeded counts as done for the timetable. expired: the run passed expires_at without an end and another run took over."},
+    "reason": {"type": "string", "maxLength": 200,
+      "description": "Why a failed run failed, as a reason code of docs/loop-l1.md. Never text from a source."}
   }
 }
