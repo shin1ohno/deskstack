@@ -8499,7 +8499,7 @@ class HostQualifiedOwnerTest(unittest.TestCase):
     def test_caller_proof_accepts_the_qualified_owner_only_on_its_mac(self):
         caller = Path(self.tmp.name) / 'caller.py'
         caller.write_text('print(' + repr(json.dumps({'verified': True, 'owner': 'hc:default#t1'})) + ')\n')
-        with patch.dict(os.environ, {'COS_CALLER_CONTEXT': str(caller)}):
+        with patch.dict(os.environ, {'COS_CALLER_CONTEXT': str(caller), 'COS_STATE_DIR': self.tmp.name + '/state'}):
             self.mac()
             self.assertEqual(placement.caller_proof('mac.neo/hc:default#t1')['owner'], 'hc:default#t1')
             for wrong in ('hc:default#t1', 'mac.mini/hc:default#t1'):
@@ -8521,6 +8521,93 @@ class HostQualifiedOwnerTest(unittest.TestCase):
                 placement.owner_host()
             with self.assertRaisesRegex(ValueError, 'owner_host'):
                 placement.proof_owner({'owner': 'hc:default#t1'})
+
+
+class SubstitutedCallerTest(unittest.TestCase):
+    """COS_CALLER_CONTEXT may name any program, so its answer proves nothing to the ledger of this host."""
+
+    OWNER = 'hc:default#t1'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.home = self.base / 'account'
+        self.ledger = self.home / '.local/state/deskstack/ledger'
+        self.ledger.mkdir(parents=True)
+        self.provider(self.home, 'hc:default#t9')   # what the host's own program says about this process
+        self.substitute = self.base / 'substitute.py'
+        self.substitute.write_text(self.says(self.OWNER))
+        for patcher in (patch.object(placement.pwd, 'getpwuid', lambda uid: SimpleNamespace(pw_dir=str(self.home))),
+                        patch.dict(os.environ, HOME=str(self.home), COS_CALLER_CONTEXT=str(self.substitute))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name in ('COS_STATE_DIR', 'COS_LEDGER_CONFIG'):
+            os.environ.pop(name, None)
+
+    def says(self, owner):
+        return 'print(' + repr(json.dumps({'verified': True, 'owner': owner})) + ')\n'
+
+    def provider(self, home, owner):
+        path = home / '.agents/skills/herdr/caller-context.py'
+        path.parent.mkdir(parents=True)
+        path.write_text(self.says(owner))
+
+    def config(self, home, **values):
+        path = home / '.config/cos-ledger/config.json'
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({'backend': 'files', **values}))
+        return path
+
+    def refused(self):
+        with self.assertRaisesRegex(ValueError, 'COS_CALLER_CONTEXT'):
+            placement.caller_proof(self.OWNER)
+
+    def accepted(self):
+        self.assertEqual(placement.caller_proof(self.OWNER)['owner'], self.OWNER)
+
+    def test_a_substituted_program_proves_the_owner_of_another_ledger_only(self):
+        self.refused()                                           # no COS_STATE_DIR: the host's ledger
+        with patch.dict(os.environ, COS_STATE_DIR=str(self.base / 'fixture')):
+            self.accepted()
+        link = self.base / 'link'
+        link.symlink_to(self.ledger)
+        for place in (self.ledger, link):
+            with self.subTest(place=place.name), patch.dict(os.environ, COS_STATE_DIR=str(place)):
+                self.refused()
+
+    def test_every_place_of_the_hosts_ledger_refuses_a_substituted_program(self):
+        for place in (self.home / '.local/state/chief-of-staff', self.base / 'configured'):
+            with self.subTest(place=place.name):
+                if place.name == 'configured':
+                    self.config(self.home, ledger_root=str(place))
+                with patch.dict(os.environ, COS_STATE_DIR=str(place)):
+                    self.refused()
+
+    def test_another_home_does_not_make_the_hosts_ledger_another_ledger(self):
+        other = self.base / 'other-home'
+        self.provider(other, self.OWNER)
+        env = dict(HOME=str(other), COS_STATE_DIR=str(self.ledger))
+        with patch.dict(os.environ, env):
+            self.refused()
+            del os.environ['COS_CALLER_CONTEXT']
+            with self.assertRaisesRegex(ValueError, 'verified controller owner'):
+                placement.caller_proof(self.OWNER)               # HOME names a program that would prove it
+            self.assertEqual(placement.caller_proof('hc:default#t9')['owner'], 'hc:default#t9')
+
+    def test_a_call_to_the_service_refuses_a_substituted_program_under_the_hosts_own_config(self):
+        host_config = self.config(self.home)
+        fixture = self.base / 'fixture-config.json'
+        fixture.write_text('{}')
+        with patch.dict(os.environ, COS_STATE_DIR=str(self.base / 'fixture')):
+            self.assertEqual(placement.caller_context(), self.substitute)
+            with self.assertRaisesRegex(ValueError, 'COS_CALLER_CONTEXT'):
+                placement.caller_context(service=True)
+            os.environ['COS_LEDGER_CONFIG'] = str(host_config)
+            with self.assertRaisesRegex(ValueError, 'COS_CALLER_CONTEXT'):
+                placement.caller_context(service=True)
+            os.environ['COS_LEDGER_CONFIG'] = str(fixture)
+            self.assertEqual(placement.caller_context(service=True), self.substitute)
 
 
 class HcForegroundStartupTest(unittest.TestCase):

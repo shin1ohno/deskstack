@@ -790,9 +790,7 @@ class CrossHostServiceTest(unittest.TestCase):
         env = {"DESKSTACK_SITE_DIR": os.environ["DESKSTACK_SITE_DIR"], "HOME": str(h["home"]), "COS_LEDGER_CONFIG": str(h["home"] / "config.json"),
                "COS_CALLER_CONTEXT": str(h["caller"]), "COS_STATE_DIR": str(h["home"] / "state"),
                "COS_LEDGER_STATE": str(h["home"] / "ledger-state"), **self.hc_env}
-        # takeover.CALLER is read from COS_CALLER_CONTEXT at import time; in process it is patched directly.
-        with patch.dict(os.environ, env), patch.object(ledger_client, "INPROC_CALLER", arn(h["session"])), \
-                patch.object(takeover, "CALLER", h["caller"]):
+        with patch.dict(os.environ, env), patch.object(ledger_client, "INPROC_CALLER", arn(h["session"])):
             yield
         if config:
             (h["home"] / "config.json").write_text(json.dumps(h["config"]))
@@ -1018,6 +1016,38 @@ class CrossHostServiceTest(unittest.TestCase):
         self.assertIn("hc get t9 failed", refused["error"])
         self.assertEqual(self.owner_of(hc_task), SIBLING)
 
+    # --- a substituted caller program proves nothing to this host's ledger, nor to its service ---
+
+    def as_the_account_of(self, host):
+        """Make host's home the home of the account, so its config and state/ are this host's own."""
+        h = self.hosts[host]
+        config = h["home"] / ".config" / "cos-ledger" / "config.json"
+        config.parent.mkdir(parents=True)
+        config.symlink_to(h["home"] / "config.json")
+        account = type("Account", (), {"pw_dir": str(h["home"])})
+        patcher = patch.object(takeover.placement().pwd, "getpwuid", lambda uid: account)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_substituted_caller_claims_no_lease_and_moves_nothing_through_the_hosts_service(self):
+        task_id = self.new_task("neo", NEO_CALLER, "neo work")
+        self.as_the_account_of("neo")
+        for argv in (["--claim-lease", "--to", NEO_CALLER],
+                     ["--from", NEO_CALLER, "--to", DEV, "--note", "n"]):
+            with self.subTest(argv=argv):
+                code, refused = self.run_takeover("neo", "--via-service", *argv)
+                self.assertEqual(code, 1, refused)
+                self.assertIn("COS_CALLER_CONTEXT", refused["error"])
+        self.assertEqual(self.owner_of(task_id), NEO_CALLER)
+
+    def test_a_substituted_caller_takes_nothing_over_in_the_hosts_ledger(self):
+        self.as_the_account_of("dev")
+        code, refused = self.run_takeover("dev", "--from", SIBLING, "--to", DEV, "--note", "n",
+                                          ledger_root=str(self.hosts["dev"]["home"] / "state"))
+        self.assertEqual(code, 1, refused)
+        self.assertIn("COS_CALLER_CONTEXT", refused["error"])
+        self.assertEqual(list((self.hosts["dev"]["home"] / "state").glob("takeover-*")), [])
+
     # --- INPROC_CALLER: the inproc caller is the configured session, as RoleSession makes it ----------------
 
     def test_inproc_caller_is_the_configured_session_without_a_patch(self):
@@ -1099,7 +1129,7 @@ class CredentialsExpiredTest(unittest.TestCase):
 
     def run_takeover(self, *argv):
         out, err = io.StringIO(), io.StringIO()
-        with patch.dict(os.environ, self.env), patch.object(takeover, "CALLER", Path(self.env["COS_CALLER_CONTEXT"])), \
+        with patch.dict(os.environ, self.env), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = takeover.main(list(argv))
         return code, json.loads(out.getvalue() if code == 0 else err.getvalue())
