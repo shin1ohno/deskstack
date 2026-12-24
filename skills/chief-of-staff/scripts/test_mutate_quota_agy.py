@@ -738,7 +738,7 @@ if sys.platform == 'darwin':
     ]
 
 
-REPO = SOURCE.parents[5]
+REPO = Path(os.path.normpath(SOURCE / '../../../../../..'))  # the setup checkout, once main() has checked the layout
 SCRIPTS = Path('cookbooks/claude-code/files/skills/chief-of-staff/scripts')
 # Repository files the focused tests read besides the scripts directory; each
 # mutant gets a private mirror so doc/recipe/workflow gates can be mutated too.
@@ -915,6 +915,8 @@ def main():
                         help='run only the named mutants (development aid; CI runs all)')
     parser.add_argument('--shard', type=shard, default='1/1', help='run part K of N of the mutants, as K/N')
     args = parser.parse_args()
+    from test_mutate_worker_placement import setup_root  # here: CI loads this file by path, without its directory
+    setup_root(__file__)
     if args.jobs < 1:
         raise ValueError('--jobs must be positive')
     rows = MUTATIONS

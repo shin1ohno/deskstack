@@ -21,6 +21,8 @@ import sys
 import tempfile
 from threading import Lock
 
+from test_mutate_worker_placement import setup_root
+
 # (review gate, function, expression to disable, focused regression test)
 GATES = [
     ('M01', 'closable', 'task.get("owner", "").rpartition("#")[0] != socket', 'test_each_independent_inventory_gate'),
@@ -112,10 +114,9 @@ def main():
     cli.add_argument('--output', required=True, type=Path)
     cli.add_argument('--jobs', type=int, choices=range(1,4), default=1)
     args=cli.parse_args()
+    repo=setup_root(__file__)
     args.output.mkdir(parents=True, exist_ok=False)
     source=Path(__file__).with_name('tasks_impl.py').read_text()
-    skill=Path(__file__).resolve().parents[1]
-    repo=skill.parents[4]
     def execute(name, code, test=None, module='tasks_impl.py'):
         directory=args.output/name
         copied=directory/'repo'
