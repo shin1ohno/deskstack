@@ -63,6 +63,7 @@ class Scripts(unittest.TestCase):
         for path in SCRIPTS.iterdir():
             if path.is_file() and not path.name.startswith("test_"):
                 shutil.copy2(path, self.scripts / path.name)
+        shutil.copytree(SCRIPTS / "tomli", self.scripts / "tomli", ignore=shutil.ignore_patterns("__pycache__"))
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(("COS_", "PYTHON"))}
         self.env.update(COS_STATE_DIR=str(self.root), COS_LEDGER_CONFIG=str(self.base / "no-config.json"),
                         COS_LEDGER_STATE=str(self.base / "client-state"))
