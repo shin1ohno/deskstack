@@ -751,12 +751,16 @@ def _matches(record: dict, query: Query) -> bool:
 
 
 class HarnessConnector(ReadOnlyConnector):
-    """What an open run read from one store. The run is DESKSTACK_RUN, else the newest open run with the store."""
+    """What an open run read from one store. The run is DESKSTACK_RUN, else the newest open run with the store.
 
-    def __init__(self, store: str, config: dict | None = None):
+    `runs` names other runs to serve, also ended ones (`last_read`).
+    """
+
+    def __init__(self, store: str, config: dict | None = None, runs: list[int] | None = None):
         self.store = store
         now, named = clock.now(), os.environ.get("DESKSTACK_RUN")
-        candidates = [run for run in _runs() if _open(_run_state(run), now) and named in (None, "", str(run))]
+        candidates = runs if runs is not None else [
+            run for run in _runs() if _open(_run_state(run), now) and named in (None, "", str(run))]
         found = next((f for f in (_fold(run, store, _pages(run, store)) for run in candidates) if f), None)
         if found is None:
             raise ConnectorUnavailable(store, "no open run has read it")
@@ -820,3 +824,17 @@ class HarnessConnector(ReadOnlyConnector):
             return False  # the read may have been the owner's list, which never held it
         at = clock.parse(known["at"])
         return any(since <= at < until for since, until in self._periods)
+
+
+def last_read(store: str) -> tuple[HarnessConnector, datetime] | None:
+    """The newest read of a store that is still on the stage and did not fail, and its time. None without one.
+
+    It is not the state of now, and it has no texts once its run ended. A caller says when it was read.
+    """
+    for run in _runs():
+        try:
+            found = HarnessConnector(store, runs=[run])
+        except ConnectorUnavailable:
+            continue
+        return found, clock.parse(found._read.batch["read_at"])
+    return None

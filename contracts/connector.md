@@ -166,9 +166,12 @@ the read can still be complete.
 
 The connector serves the run that `DESKSTACK_RUN` names. Without it, the
 connector serves the newest open run that read the store, so two loops can
-share one read. A run is open until it ends, passes `--expires-at` or loses the
-process `--pid`. Mail of earlier runs is served too, without its text. Meetings
-and issues change, so only the current read counts for them.
+share one read. Only `digest flush` also uses a run that has ended: when no
+open run read the calendar, it checks notices against the newest read that did
+not fail (`harness.last_read`) and tells the owner the time of that read. A run
+is open until it ends, passes `--expires-at` or loses the process `--pid`. Mail
+of earlier runs is served too, without its text. Meetings and issues change, so
+otherwise only the current read counts for them.
 
 ### What is kept, and for how long
 
