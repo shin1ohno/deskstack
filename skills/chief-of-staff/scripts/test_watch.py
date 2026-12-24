@@ -558,19 +558,6 @@ class StatusTest(WatchCase):
         failed = self.status()
         self.assertEqual((failed.returncode, failed.stdout), (1, ""))
 
-    def test_status_of_the_hosts_ledger_refuses_a_substituted_caller(self):
-        """The host's ledger is the account's, so a site-wide getpwuid stands in for a second account here."""
-        self.task("b3" * 8)
-        (self.base / "sitecustomize.py").write_text(
-            "import pwd\npwd.getpwuid = lambda uid: type('Account', (), {'pw_dir': %r})\n" % str(self.base))
-        place = self.base / ".local/state/deskstack/ledger"
-        place.parent.mkdir(parents=True)
-        place.symlink_to(self.state)
-        self.env["PYTHONPATH"] = str(self.base) + os.pathsep + os.environ.get("PYTHONPATH", "")
-        refused = self.status()
-        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
-        self.assertIn("COS_CALLER_CONTEXT", refused.stderr)
-
     def test_nothing_to_guard_skips_owner_resolution(self):
         self.env["FAKE_CALLER_FAIL"] = "1"
         self.assertEqual(self.read(), {"owner": None, "live": None, "unguarded": [], "armed": None})

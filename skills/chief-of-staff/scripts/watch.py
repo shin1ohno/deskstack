@@ -111,6 +111,15 @@ def state_root():
     return ledger_store.default_root()
 
 
+def caller_context():
+    """The program that names this terminal's controller for `status`, which only reads: no proof depends on it, so
+    COS_CALLER_CONTEXT may replace it on any ledger. The commands that need a proof use placement.caller_context.
+    status does not import placement.py: the hooks give it a few seconds, and may have only ledger_store.py beside it."""
+    from pathlib import Path
+    return Path(os.environ.get(
+        "COS_CALLER_CONTEXT", "~/.agents/skills/herdr/caller-context.py")).expanduser()
+
+
 def owner_key(owner):
     import hashlib
     return hashlib.sha256(owner.encode("utf-8")).hexdigest()[:16]
@@ -678,8 +687,7 @@ def wait(args):
 
 def resolve_owner():
     import subprocess
-    program = ledger_module().placement.caller_context()
-    result = subprocess.run([sys.executable, str(program), "resolve"], capture_output=True,
+    result = subprocess.run([sys.executable, str(caller_context()), "resolve"], capture_output=True,
                             text=True, stdin=subprocess.DEVNULL, timeout=CALLER_TIMEOUT)
     found = json.loads(result.stdout) if result.returncode == 0 else {}
     if isinstance(found, dict) and found.get("verified"):
