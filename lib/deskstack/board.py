@@ -13,7 +13,7 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timedelta
 
-from deskstack import clock, contracts, ledger, notices
+from deskstack import clock, contracts, ledger, notices, scheduler
 from deskstack.cos_reader import CosRead
 
 COLUMNS = (("you", "利用者がやること"), ("working", "作業中"), ("done", "終わったこと"),
@@ -150,6 +150,17 @@ def _secretary_rows(items: dict[str, dict], now: datetime) -> list[tuple[str, di
     return placed
 
 
+def _timer_rows(now: datetime) -> list[tuple[str, dict, str]]:
+    """One row for the owner when the timer of the loops has stopped working."""
+    since = scheduler.silent_since(now)
+    if since is None:
+        return []
+    since = since.astimezone(now.tzinfo)
+    return [("you", {"id": "loops-timer", "source": "secretary", "state": "needs-user", "since": clock.stamp(since),
+                     "title": f"ループの定期実行が {since:%m/%d %H:%M} を最後に成功していません",
+                     "next_action": "/secretary setup で登録し直す"}, "")]
+
+
 # --- build and render -------------------------------------------------------------------
 
 def build(cos: CosRead, items: dict[str, dict] | None = None) -> dict:
@@ -160,7 +171,7 @@ def build(cos: CosRead, items: dict[str, dict] | None = None) -> dict:
     if cos.mode == "error":
         errors.append({"source": "cos", "reason": _cut(cos.error or "unreadable", 200)})
     placed = _cos_rows(cos.dump, errors) if cos.dump else []
-    placed += _secretary_rows(items, now)
+    placed += _timer_rows(now) + _secretary_rows(items, now)
     columns: dict[str, list] = {key: [] for key, _ in COLUMNS}
     for key, _ in COLUMNS:
         entries = [(item, updated) for column, item, updated in placed if column == key]

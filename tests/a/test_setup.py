@@ -65,19 +65,14 @@ class SetupTest(HomeTestCase):
         self.assertEqual(store.read_all("ledger"), [])
 
     def test_register_of_an_unapproved_loop_is_refused(self):  # GT16
-        env = setup_flow.approve(envprobe.probe(), ["L1"], "session:setup")
+        env = setup_flow.approve(envprobe.probe(), "session:setup")
         with self.assertRaises(outbound.Refused):
             setup_flow.register(env, ["L2"])
 
-    def test_approval_then_register_writes_only_drafts(self):
-        env = setup_flow.approve(envprobe.probe(), ["L1"], "session:setup")
+    def test_the_approval_is_a_decision_with_a_watch_period(self):
+        env = setup_flow.approve(envprobe.probe(), "session:setup")
         self.assertEqual(env["watch_until"], "2027-01-26T10:00:00+09:00")
-        drafts = setup_flow.register(env)
-        self.assertEqual([d["action"] for d in drafts], ["schedule_register"])
-        self.assertEqual(drafts[0]["payload"]["text"], "/loop 30m /secretary loop L1")
-        self.assertEqual(drafts[0]["status"], "draft")
-        pending = [e for e in store.read_all("ledger") if e.get("kind") == "draft_pending"]
-        self.assertEqual(len(pending), 1)
+        self.assertEqual(env["approval"]["loops"], ["L1"])
         self.assertEqual(store.read_all("decisions")[0]["source"]["kind"], "conversation")
 
     def test_a_store_that_the_harness_can_read_is_a_source_before_any_run(self):
@@ -86,6 +81,18 @@ class SetupTest(HomeTestCase):
         env = envprobe.probe()
         self.assertEqual({name for name in connectors.STORES if env["sources"][name]}, {"calendar"})
         self.assertEqual(setup_flow.offerable(env), ["L1"])
+
+    def test_approving_when_no_loop_is_offered_fails(self):
+        with mock.patch.dict(os.environ, {"DESKSTACK_SOURCES": "mail"}):
+            env = envprobe.probe()
+        with self.assertRaises(ValueError):
+            setup_flow.approve(env, "session:setup")
+
+    def test_cli_register_before_approval_exits_3(self):  # GT16 through the command
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(setup_cmd.main(["ask"]), 0)
+            self.assertEqual(setup_cmd.main(["register"]), 3)
+        self.assertFalse((Path(self.home) / "drafts").exists())
 
     def test_the_committed_timetable_is_the_owners(self):
         entries = {e["loop"]: e for e in envprobe.loops_config()["loops"]}
@@ -98,20 +105,8 @@ class SetupTest(HomeTestCase):
                 following = schedule.following(schedule.timetable(entries[loop]), now)
                 self.assertEqual(clock.stamp(following), f"2027-01-{expected}:00+09:00")
 
-    def test_approving_a_loop_that_is_not_offered_fails(self):
-        with mock.patch.dict(os.environ, {"DESKSTACK_SOURCES": "mail"}):
-            env = envprobe.probe()
-        with self.assertRaises(ValueError):
-            setup_flow.approve(env, ["L1"], "session:setup")
-
-    def test_cli_register_before_approval_exits_3(self):  # GT16 through the command
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(setup_cmd.main(["ask"]), 0)
-            self.assertEqual(setup_cmd.main(["register"]), 3)
-        self.assertFalse((Path(self.home) / "drafts").exists())
-
     def test_env_json_keeps_the_approval_across_probes(self):
-        env = setup_flow.approve(envprobe.probe(), ["L1"], "session:setup")
+        env = setup_flow.approve(envprobe.probe(), "session:setup")
         envprobe.write(env)
         again = envprobe.probe()
         self.assertEqual(again["approval"]["loops"], ["L1"])
