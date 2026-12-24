@@ -191,6 +191,7 @@ class RunTest(LoopsCase):
     def test_the_session_hands_over_large_answers_whole(self):
         # Above its limit the harness saves an answer to a file that no rule ties to this session.
         self.on_the_timetable()
+        self.behave("silent")
         self.at("17:00")
         for own, expected in ((None, "1000000"), ("25000", "1000000"), ("1000000", "1000000"), ("2000000", "2000000"),
                               ("", "1000000"), ("many", "1000000"), ("-1", "1000000")):
@@ -726,7 +727,7 @@ class FlushAfterRunTest(LoopsCase):
     def test_a_page_that_cannot_be_read_does_not_hide_the_notices(self):
         self.read_again(calendar_answer(("e1", "Kite 公開判断", "2027-01-13")))
         newest = max((self.home / "stage" / "runs").iterdir(), key=lambda p: int(p.name))
-        [page] = [p for p in newest.glob("pages/*.json") if json.loads(p.read_text())["store"] == "calendar"]
+        [page] = [p for p in newest.glob("pages/*.json") if json.loads(p.read_text())["records"]]
         for number, broken in enumerate(("{", "{}", "[]", None)):
             with self.subTest(broken=broken):
                 if broken is None:  # a folder in its place: reading it is an OSError

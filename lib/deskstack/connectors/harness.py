@@ -24,9 +24,10 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from email.utils import parseaddr
 from functools import cached_property
 from pathlib import Path
@@ -659,15 +660,13 @@ def _whole_threads(pages: list[dict]) -> bool:
                for page in pages for left_out, listed in page["unread"])
 
 
-def _fold(run: int, store: str, pages: list[dict]) -> Fold | None:
-    """What the saved answers of one run say about one store, or None when nobody read it.
+def _reads(pages: list[dict]) -> dict[str, dict]:
+    """The reads that pages belong to: read key -> {"pages": [...], "next": token, "failed": {token: reason}}.
 
     Pages with one read key are one read: a first page starts it again, and the page its last page asked
     for continues it. A failure stays on the read until the same page succeeds or the read starts again.
-    The store is complete when every read reached its last page without a failure, a read covered a period,
-    and nothing was left out. When no read succeeded, the store failed.
     """
-    reads: dict[str, dict] = {}  # read key -> {"pages": [...], "next": token, "failed": {token: reason}}
+    reads: dict[str, dict] = {}
     for page in pages:
         token = page["token"]
         if page["failed"]:
@@ -684,6 +683,16 @@ def _fold(run: int, store: str, pages: list[dict]) -> Fold | None:
         if read["next"] == token or not read["pages"]:
             read["next"] = page["next"]
         read["pages"].append(page)
+    return reads
+
+
+def _fold(run: int, store: str, pages: list[dict]) -> Fold | None:
+    """What the saved answers of one run say about one store, or None when nobody read it.
+
+    The store is complete when every read reached its last page without a failure, a read covered a period,
+    and nothing was left out. When no read succeeded, the store failed.
+    """
+    reads = _reads(pages)
     if not reads:
         return None
     good = [read["pages"] for read in reads.values() if read["pages"]]
@@ -711,6 +720,32 @@ def _fold(run: int, store: str, pages: list[dict]) -> Fold | None:
     return Fold(batch, records, periods, min((clock.parse(page["read_at"]) for page in covering), default=None))
 
 
+@dataclass(frozen=True)
+class CalendarRead:
+    """The time for which a run knows every meeting. An event that may not be read hides only its own read."""
+    periods: list[Period]  # merged
+
+    def covers(self, since: datetime, until: datetime) -> bool:
+        return any(start <= since and until <= end for start, end in self.periods)
+
+    def missing_days(self, days: Iterable[date], zone: tzinfo) -> list[date]:
+        """Those of `days` that were not read in full, by what was covered: a stopped call may leave no record."""
+        return [day for day in days if not self.covers(
+            *(datetime.combine(d, time(), zone) for d in (day, day + timedelta(days=1))))]
+
+
+def calendar_read() -> CalendarRead:
+    """What the run that the calendar connector serves covered, each read judged alone.
+
+    The batch of a store is incomplete as soon as one of its reads is. Here a read counts when it reached its
+    own last page without a failure and nothing was left out of it.
+    """
+    pages = next(filter(None, (_pages(run, "calendar") for run in _served())), [])
+    whole = [read["pages"] for read in _reads(pages).values() if read["pages"] and not read["next"] and not read["failed"]]
+    return CalendarRead(_merge([tuple(map(clock.parse, read[0]["range"])) for read in whole
+                                if read[0]["range"] and not any(page["omitted"] for page in read)]))
+
+
 def batches(run: int) -> list[dict]:
     """One batch per store the run read or tried to read."""
     folded = (_fold(run, store, _pages(run, store)) for store in STORES)
@@ -730,6 +765,12 @@ def reader(config: dict) -> Reader:
 
 # --------------------------------------------------------------------------
 # 3. The connector
+
+
+def _served() -> list[int]:
+    """The run that DESKSTACK_RUN names when it is open, else every open run, newest first."""
+    now, named = clock.now(), os.environ.get("DESKSTACK_RUN")
+    return [run for run in _runs() if _open(_run_state(run), now) and named in (None, "", str(run))]
 
 
 def _people_ids(record: dict) -> set[str]:
@@ -758,9 +799,7 @@ class HarnessConnector(ReadOnlyConnector):
 
     def __init__(self, store: str, config: dict | None = None, runs: list[int] | None = None):
         self.store = store
-        now, named = clock.now(), os.environ.get("DESKSTACK_RUN")
-        candidates = runs if runs is not None else [
-            run for run in _runs() if _open(_run_state(run), now) and named in (None, "", str(run))]
+        candidates = _served() if runs is None else runs
         found = next((f for f in (_fold(run, store, _pages(run, store)) for run in candidates) if f), None)
         if found is None:
             raise ConnectorUnavailable(store, "no open run has read it")

@@ -69,7 +69,8 @@ Load the tools below with ToolSearch. Make each call with exactly this input:
 
 While an answer names a next page, make the same call again with its page token.
 When a mail search returns a thread without all of its messages, read that thread once with
-mcp__claude_ai_Gmail__get_thread. If a tool is missing or keeps failing, go on without it.
+mcp__claude_ai_Gmail__get_thread. When a call fails, make it once more at most and go on with the next
+one: each call is useful without the others. If a tool is missing, go on without it.
 
 When the calls are done, stop. There is nothing else to do.
 """

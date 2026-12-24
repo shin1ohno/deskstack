@@ -2,7 +2,8 @@
 """Stands in for `claude -p` in tests/b/test_loops.py. FAKE_CLAUDE holds its folder: `mode` in, `calls.jsonl` out.
 
 In mode `works` it does what the real session does: it makes the reads of the prompt and hands each answer to the
-hooks that hooks/hooks.json registers. Mode `crashes_late` exits with an error after the reads, and in mode
+hooks that hooks/hooks.json registers. For the past days, one call each, it calls the same hook script without a
+process of its own, which keeps the tests fast. Mode `crashes_late` exits with an error after the reads, and in mode
 `unreadable` the calendar answers with something else.
 
 The calendar holds the events of `calendar.json`. `blocked.json` names days that may not be read, each with `fails`
@@ -16,16 +17,16 @@ import re
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tests import run_hook  # noqa: E402
+from tests import load_script, run_hook  # noqa: E402
 
 FOLDER = Path(os.environ["FAKE_CLAUDE"])
 ARGS = sys.argv[1:]
 MODE = (FOLDER / "mode").read_text().strip()
+HOOK = load_script("hooks", "session_hook.py")
 
 
 def emit(event):
@@ -51,15 +52,18 @@ def calendar(call):
     return None, answer
 
 
-def read(tool, call):
+def read(tool, call, past_day):
     """Make one call and give its result to the hooks, as Claude Code does."""
     stopped, answer = calendar(call) if tool.endswith("__list_events") else (None, {"resultCountEstimate": "0"})
     event = {"session_id": "unattended", "tool_name": tool, "tool_input": call}
+    if stopped == "silent":
+        return
     if stopped == "fails":
-        run_hook({**event, "hook_event_name": "PostToolUseFailure", "error": "blocked"})
-    elif stopped is None:
-        codes, _, said = run_hook({**event, "hook_event_name": "PostToolUse", "tool_response": json.dumps(answer)})
-        assert MODE == "unreadable" or codes == [0], said
+        event.update(hook_event_name="PostToolUseFailure", error="blocked")
+    else:
+        event.update(hook_event_name="PostToolUse", tool_response=json.dumps(answer))
+    codes = [HOOK.main(json.dumps(event))] if past_day else run_hook(event)[0]
+    assert codes == [0] or stopped or MODE == "unreadable", codes
 
 
 with (FOLDER / "calls.jsonl").open("a") as log:
@@ -80,8 +84,8 @@ if MODE == "crashes":
     sys.exit(1)
 if MODE in ("works", "crashes_late", "unreadable"):
     calls = [(tool, json.loads(text)) for tool, text in re.findall(r"^\d+\. (mcp__\S+) (\{.*\})$", ARGS[-1], re.M)]
-    with ThreadPoolExecutor(4) as pool:  # the real session makes calls at the same time too
-        list(pool.map(lambda call: read(*call), calls))
+    for at, (tool, call) in enumerate(calls):
+        read(tool, call, past_day=at > 1)
 if MODE == "crashes_late":
     sys.exit(1)
 emit({"type": "result", "subtype": "success", "is_error": False})

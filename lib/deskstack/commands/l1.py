@@ -161,14 +161,16 @@ def choices_for(answer: dict | None, views: list[dict]) -> dict:
 # tick
 
 
-def _calendar_reaches(cfg: dict, until: datetime) -> bool:
-    """Whether the calendar was read up to `until`. The connector names one reason, and a cut text comes first."""
+def _calendar_reaches(cfg: dict, now: datetime, target: date) -> tuple[bool, list[date]]:
+    """(whether every day from today to `target` was read in full, the past days before them that were not).
+
+    Only the harness connector can tell. For another one its own word on the whole calendar counts.
+    """
     if cfg["connector"] != "harness":
-        return True
-    run = os.environ.get("DESKSTACK_RUN")
-    batches = harness.batches(int(run)) if run else []
-    period = next((b["range"] for b in batches if b["store"] == "calendar"), None)
-    return period is not None and clock.parse(period["since"]) < until <= clock.parse(period["until"])
+        return True, []
+    read, first = harness.calendar_read(), min(now.date(), target)
+    since, until = (datetime.combine(day, time(), now.tzinfo) for day in (first, target + timedelta(days=1)))
+    return read.covers(since, until), read.missing_days(l1.past_days(first), now.tzinfo)
 
 
 def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]:
@@ -186,17 +188,19 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
     target = target_day.isoformat()
     day_after = datetime.combine(target_day + timedelta(days=1), time(), now.tzinfo)
     try:
-        events = connectors["calendar"].list(Query(until=day_after, limit=l1.READ_LIMIT))
+        events, reason = connectors["calendar"].list(Query(until=day_after, limit=l1.READ_LIMIT)), None
     except ConnectorIncomplete as exc:
-        # A cut text leaves every meeting in place. For any other reason a meeting may be missing, and the
-        # question, the briefs and the notices would all rest on a day that looks emptier than it is.
-        reason = exc.reason
-        if reason == "body_cut" and not _calendar_reaches(cfg, day_after):
-            reason = "not_covered"
-        if reason != "body_cut":
-            return 1, {"error": f"the calendar was read only in part ({reason})", "missing_sources": ["calendar"]}
-        events = exc.records
-    views = l1.classify_events(events, now, target)
+        events, reason = exc.records, exc.reason
+    reached, missing_days = _calendar_reaches(cfg, now, target_day)
+    if not reached:
+        reason = reason if reason not in (None, "body_cut") else "not_covered"
+    elif cfg["connector"] == "harness" and len(events) < l1.READ_LIMIT:
+        reason = None  # what is missing lies on `missing_days`; at the limit, the oldest meetings were dropped
+    # A cut text leaves every meeting in place. For any other reason a meeting may be missing, and the
+    # question, the briefs and the notices would all rest on a day that looks emptier than it is.
+    if reason not in (None, "body_cut"):
+        return 1, {"error": f"the calendar was read only in part ({reason})", "missing_sources": ["calendar"]}
+    views = l1.classify_events(events, now, target, missing_days)
     folder = day_dir(target)
     answer = read_json(folder / "answer.json")
     rows, question = l1.triage(views, choices_for(answer, views))
@@ -238,7 +242,7 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
         seen_by_store[entry["store"]] = entry
     doc = {"v": 1, "run_at": clock.stamp(now), "for_date": target,
            "trigger": trigger or _trigger(now, target), "triage": rows,
-           "briefs": briefs,
+           "briefs": briefs, "missing_days": [day.isoformat() for day in missing_days],
            "seen": sorted(seen_by_store.values(), key=lambda s: s["store"])}
     if question and answer is None:
         doc["triage_question"] = question
@@ -250,7 +254,7 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
     told = read_json(folder / "told.json", {})
     covered = read_json(folder / "covered.json")
     plan = l1.notify_plan(views, now, l1_config, previous_facts=told, watch_until=_watch_until(),
-                          covered_at=clock.parse(covered["run_at"]) if covered else None)
+                          covered_at=clock.parse(covered["run_at"]) if covered else None, missing_days=missing_days)
     planned = {"run_at": doc["run_at"], "plan": plan, "facts": {v["event_id"]: v["facts"] for v in views},
                "covers": (l1.is_evening_run(now, target_day, l1_config["batch_at"])
                           or target_day == now.date() and covered is None)}
@@ -264,6 +268,7 @@ def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]
         "prepare": [{"event_id": b["event_id"],
                      "packet": f"briefs/{target}/packets/{_local(b['event_id'])}.json"} for b in briefs],
         "missing_sources": sorted(set(STORES) - set(connectors) | partial),
+        "missing_days": doc["missing_days"],
         "planned_notices": [{k: p[k] for k in ("channel", "line")} for p in plan],
         "queued": len(queued),
     }
@@ -297,7 +302,7 @@ def _give(folder: Path, planned: dict, open_session: bool) -> list[dict]:
     given = l1.record_plan(planned["plan"], open_session)
     told = read_json(folder / "told.json", {})
     for notice in planned["plan"]:  # a notice that was not given states what the owner already knows
-        if notice["record"]:
+        if notice["record"] and notice["event_id"]:
             told[notice["event_id"]] = planned["facts"][notice["event_id"]]
     write_json(folder / "told.json", told)
     if planned["covers"]:
@@ -324,7 +329,8 @@ def _view_now(event: dict, calendar, now: datetime) -> dict:
         events = exc.records
     except ConnectorUnavailable:
         events = []
-    views = l1.classify_events([e for e in events if e["id"] != event["id"]] + [event], now, day)
+    _, missing_days = _calendar_reaches(config(), now, day)
+    views = l1.classify_events([e for e in events if e["id"] != event["id"]] + [event], now, day, missing_days)
     l1.triage(views, choices_for(read_json(store.home() / "briefs" / day.isoformat() / "answer.json"), views))
     return next(view for view in views if view["event_id"] == event["id"])
 
