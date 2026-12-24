@@ -39,7 +39,7 @@ class RunNumberTest(HomeTestCase):
         registry = mock.patch.dict(connectors.REGISTRY, {"fake": "tests.a.stub_connector:StubConnector"})
         registry.start()
         self.addCleanup(registry.stop)
-        (Path(self.home) / "config.json").write_text(json.dumps({"cos": {"board_rb": "/nowhere/board.rb"}}))
+        (Path(self.home) / "config.json").write_text(json.dumps({"connector": "fake", "cos": {"board_rb": "/nowhere/board.rb"}}))
         self.item = ledger.open_item("tracking", "追跡")
         ledger.close(self.item, "completed")
         self.assertEqual(self.cli(env_cmd, "probe")[0], 0)
