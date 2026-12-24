@@ -8,6 +8,7 @@ import ast
 import contextlib
 import functools
 import importlib
+import json
 import re
 import sys
 import unittest
@@ -34,10 +35,17 @@ def load(name):
 
 @functools.lru_cache(maxsize=None)
 def tests_of(module):
-    """{"module.Class.test"} of a test file, read without importing it."""
+    """{"module.Class.test"} of a test file, with the tests a class inherits from another one of the file.
+
+    The file is read, not imported."""
     tree = ast.parse((SCRIPTS / f"{module}.py").read_text(encoding="utf-8"))
-    return {f"{module}.{case.name}.{method.name}" for case in tree.body if isinstance(case, ast.ClassDef)
-            for method in case.body if isinstance(method, ast.FunctionDef) and method.name.startswith("test")}
+    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+
+    def tests(case):
+        own = {node.name for node in case.body if isinstance(node, ast.FunctionDef) and node.name.startswith("test")}
+        return own.union(*(tests(classes[base.id]) for base in case.bases
+                           if isinstance(base, ast.Name) and base.id in classes))
+    return {f"{module}.{name}.{test}" for name, case in classes.items() for test in tests(case)}
 
 
 class RunnersInCiTest(unittest.TestCase):
@@ -76,6 +84,15 @@ class RetirementRowsTest(unittest.TestCase):
                 if "/" not in gate["module"]:   # the others change hooks, which only the setup repository has
                     source = (SCRIPTS / gate["module"]).read_text(encoding="utf-8")
                     self.assertNotEqual(runner.mutate(source, gate), source)
+
+
+class RemoteExemptionsTest(unittest.TestCase):
+    def test_every_exemption_names_a_test(self):
+        # CI does not run all suites on remote-inproc, so nothing else notices an exemption whose test was renamed.
+        entries = json.loads((SCRIPTS / "m9-suite-exemptions.json").read_text(encoding="utf-8"))
+        self.assertGreater(len(entries), 0)
+        self.assertEqual([entry["test"] for entry in entries
+                          if entry["test"] not in tests_of(entry["test"].split(".")[0])], [])
 
 
 if __name__ == "__main__":
