@@ -82,8 +82,12 @@ class NoSendPathTest(unittest.TestCase):  # GT04
                      "import os as o\ngetattr(o, 'system')('x')", "import importlib\nload = importlib.import_module\n",
                      "from importlib import import_module\nload = import_module\n", "import importlib\nil = importlib\n",
                      "import importlib.util\nu = importlib.util\n", "load = __import__\n", "exec('import socket')",
-                     "import shutil\nshutil.os.system('x')", "from shutil import os as o\no.system('x')",
-                     "import sys\nsys.modules['subprocess'].run('x')", "import urllib.parse\nurllib.request.urlopen('x')",
+                     "import shutil\nshutil.os.system('x')",
+                     "from shutil import os as o\no.system('x')",
+                     "from deskstack import ledger\nledger.ledger_store._sibling('x')",
+                     "from deskstack.ledger import ledger_client",
+                     "import sys\nsys.modules['subprocess'].run('x')",
+                     "import urllib.parse\nurllib.request.urlopen('x')",
                      "import urllib.parse\nu = urllib\n",
                      "def f():\n    import subprocess as x\n    x.run('y')\ndef g():\n    import json as x\n"):
             with self.subTest(text=text):
@@ -108,7 +112,8 @@ class NoSendPathTest(unittest.TestCase):  # GT04
         self.assertEqual(self.keys(outbound.find_send_paths(REPO_ROOT / "hooks")), [("session_hook.py", "_queued")])
         self.assertEqual(outbound.find_send_paths(REPO_ROOT / "monitors"), [])
         command = (REPO_ROOT / "bin" / "deskstack").read_text(encoding="utf-8")
-        self.assertEqual([f.split(": ")[1] for f in self.found(command)], ["loads a module in main"])
+        # pkgutil lists the commands for the help text. IMPORTS leaves it out, because it can also load a module.
+        self.assertEqual([f.split(": ")[1] for f in self.found(command)], ["loads a module in main", "imports pkgutil"])
 
     def test_the_kernel_connects_and_starts_only_what_the_contract_names(self):
         """The secretary loads the ledger kernel, so what the kernel does counts too (contracts/outbound.md)."""
@@ -127,12 +132,16 @@ class NoSendPathTest(unittest.TestCase):  # GT04
             lib.mkdir()
             kernel.mkdir()
             (lib / "a.py").write_text("import ledger_one\n", encoding="utf-8")
-            (kernel / "ledger_one.py").write_text("def f():\n    from ledger_two import g\n", encoding="utf-8")
+            (kernel / "ledger_one.py").write_text("def f():\n    from ledger_two import g\n"
+                                                  "def _sibling(name):\n    return __import__(name)\n"
+                                                  "def h():\n    return _sibling('ledger_three')\n", encoding="utf-8")
+            (kernel / "ledger_three.py").write_text("import http.client\n", encoding="utf-8")
             (kernel / "ledger_two.py").write_text("import logging.handlers\nimport subprocess\n"
                                                   "def g():\n    subprocess.run(['curl'])\n", encoding="utf-8")
             (kernel / "not_loaded.py").write_text("import socket\n", encoding="utf-8")
             self.assertEqual(outbound.find_kernel_paths(lib, kernel),
-                             ["ledger_two.py:1: imports logging.handlers", "ledger_two.py:4: starts a program in g"])
+                             ["ledger_one.py:4: loads a module in _sibling", "ledger_three.py:1: imports http.client",
+                              "ledger_two.py:1: imports logging.handlers", "ledger_two.py:4: starts a program in g"])
 
     def test_the_readme_names_the_one_copy_that_leaves_the_host(self):
         readme = " ".join((REPO_ROOT / "README.md").read_text(encoding="utf-8").split())
@@ -210,7 +219,8 @@ class ProposeTest(unittest.TestCase):
         for status, reason in (("approved", "decided"), ("discarded", "released")):
             for name in ("fold", "close"):
                 with self.subTest(status=status, fails=name):
-                    draft = outbound.propose("chat_post", {"channel_id": "c-kite"}, {"text": "共有します"}, "約束", SOURCE)
+                    draft = outbound.propose("chat_post", {"channel_id": "c-kite"}, {"text": "共有します"},
+                                             "約束", SOURCE)
                     [item_id] = [i["item_id"] for i in ledger.list_items()]
                     with self.failing(name), self.assertRaises(OSError):
                         outbound.mark(draft["id"], status)

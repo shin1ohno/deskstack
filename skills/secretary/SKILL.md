@@ -90,13 +90,17 @@ deskstack ledger open --kind decision_pending --title "暫定の型 <型の名�
 下書きと、選ばれた案の記録（`<...>` を実際の値に置き換える）:
 
 ```
-deskstack draft propose --action mail_send --target '{"person_ids":["p-hayashi"]}' --payload '{"subject":"解約理由の集計のお願い","text":"<本文>"}' --reason "利用者の依頼" --source-ref "<どの会話か>"
+deskstack draft propose --action mail_send --target '{"person_ids":["p-hayashi"]}' --reason "利用者の依頼" --source-ref "<どの会話か>" --payload - <<'JSON'
+{"subject":"解約理由の集計のお願い","text":"<本文>"}
+JSON
 deskstack draft approve <id>
 deskstack draft discard <id>
 deskstack decide choose <item_id> B --source-ref "<どの会話か>"
 ```
 
 - `--action` は `mail_send`、`mail_reply`、`mail_forward`、`chat_post`、`linear_comment`、`linear_create_issue`、`calendar_update`、`calendar_create_with_attendees`、`calendar_respond`、`doc_edit_shared`、`doc_share`、`page_share` のどれか。終了コード3で止まったら、出力にある代わりの案を利用者に伝える。
+- 件名と本文は `--payload -` の標準入力だけに書き、コマンドの引数には入れない。payload は1行の JSON にし、本文の改行は `\n`、`"` は `\"` と書く。
+- 予定の変更は、参加者を `--target` の `attendees` に書く。利用者だけの予定なら `["p-self"]`。参加者がわからなければ書かない（下書きになる）。
 - worker が書いた文面も、受け入れ基準を確かめてから secretary が `draft propose` に入れる。
 - `approve` と `discard` は、利用者がこの会話でその下書きについて答えたときだけ呼ぶ。`approve` は承認の記録で、何も送らない。送るのは利用者。
 - 答えを待っている下書きは `deskstack draft list`、本文は `deskstack draft show <id>` で出す。

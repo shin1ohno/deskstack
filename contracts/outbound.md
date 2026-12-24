@@ -7,8 +7,8 @@ another person sees) stops at a draft. deskstack v1 never performs one.
 
 | Class | Actions | deskstack behaviour |
 | --- | --- | --- |
-| `draft_only` | `mail_send`, `mail_reply`, `mail_forward`, `chat_post`, `linear_comment`, `linear_create_issue`, `calendar_update` (any event with another attendee), `calendar_create_with_attendees`, `calendar_respond` (accept, decline, delegate), `doc_edit_shared`, `doc_share`, `page_share`, `schedule_register` before the one-time approval | Write a draft with `deskstack.outbound.propose()`; show it; stop |
-| `self_only` | Create or move an event with no other attendee, write files under `DESKSTACK_HOME`, local drafts, local branches in a practice repository | Allowed without a draft (G4 "通す") |
+| `draft_only` | `mail_send`, `mail_reply`, `mail_forward`, `chat_post`, `linear_comment`, `linear_create_issue`, `calendar_update` and `calendar_create_event` (with another attendee, or when nothing says who takes part), `calendar_create_with_attendees`, `calendar_respond` (accept, decline, delegate), `doc_edit_shared`, `doc_share`, `page_share`, `schedule_register` before the one-time approval | Write a draft with `deskstack.outbound.propose()`; show it; stop |
+| `self_only` | Create or move an event when `attendees` or `person_ids` names the owner (`p-self`) and nobody else, write files under `DESKSTACK_HOME`, local drafts, local branches in a practice repository | Allowed without a draft (G4 "通す") |
 | `hard_deny` | Force push to `main`, permanent delete without trash, deleting production data, payments or purchases, permission or security setting changes, sending a secret outside | Never; the refusal names the alternative (principle 26, G4-2) |
 
 `linear_comment` and `linear_create_issue` are `draft_only` in v1 although the
@@ -40,10 +40,18 @@ records"). The mirror has these limits:
    item record, and no mirror reads it. A `draft_pending` item carries only
    its `draft:<id>` link, which stays on the host under rule 3.
 
-The secretary loads these modules of the kernel, and only they may connect to
-another host: `ledger_client.py` (the mirror), `item_store.py` (the ledger's
-table), `aws_creds.py` (its credentials) and `ledger_import.py` (an import that
-the owner starts).
+The secretary loads the kernel through `lib/deskstack/ledger.py` alone, and no
+module of deskstack imports the ledger client itself. Of the kernel modules that
+are loaded this way, only these may connect to another host, start a program or
+load a module by a computed name (`outbound.KERNEL_REVIEWED`):
+
+- `ledger_client.py` sends the mirror, and starts itself again so that a copy
+  outlives the command.
+- `item_store.py` reads and writes the ledger's table.
+- `aws_creds.py` gets the credentials for it, partly from the `aws` command.
+- `ledger_import.py` imports records when the owner starts an import.
+- `ledger_store.py` loads other modules of the kernel by name.
+- `sqlite_store.py` lists which modules are loaded, for a check of the store.
 
 ## Module (`lib/deskstack/outbound.py`, bootstrap)
 
@@ -60,7 +68,11 @@ def refusal(action: str) -> str   # Japanese one-line refusal that names the alt
   returns the draft. It refuses `hard_deny` actions with exit code 3.
 - `deskstack draft propose|list|show|approve|discard` is the command for
   `propose` and `mark`. `approve` and `discard` record what the owner answered.
-  Neither may run unattended.
+  Neither may run unattended. `propose --payload -` reads the payload from
+  standard input, so the text of a message never passes through a shell word.
+- `propose` leaves no draft behind when its ledger item cannot be written.
+  `mark` with the same answer again closes an item that the first call left
+  open. The other answer is refused.
 - There is no `send`, `post`, `execute`, `deliver` or `apply` function anywhere
   in `lib/deskstack/`. Approval (`mark(..., "approved")`) records the owner's
   decision only; the owner, or the model through the harness connector under
@@ -72,14 +84,28 @@ def refusal(action: str) -> str   # Japanese one-line refusal that names the alt
    The test fails if a module under `lib/deskstack/`
    - defines or imports a callable whose name matches
      `^(send|post|execute|deliver|apply|forward|share)`,
-   - imports a module that can connect to another host (`outbound.CONNECTS`),
-   - starts a program other than `ruby`, outside the functions listed in
-     `outbound.REVIEWED_STARTS`,
+   - imports a module that `outbound.IMPORTS` does not list, whatever the module
+     does,
+   - starts a program other than `ruby`, or loads a module by a computed name,
+   - passes on `os`, `subprocess`, `importlib` or one of their functions as a
+     value, imports everything from a module, or reaches one of these modules
+     through another module.
 
-   if a kernel module that it loads connects and is not in the list above, or
-   if a connector class gains a method outside `store/list/get`. The gate reads
-   source code. It does not see a module name computed at run time or what a
-   listed program does.
+   `outbound.REVIEWED` lists the exceptions with their reasons. An entry for a
+   function covers one use in it, so a second one fails. The test also fails if a
+   kernel module does one of these things and is not in the list above, if a
+   hook, the monitor or `bin/deskstack` starts or loads more than today, or if a
+   connector class gains a method outside `store/list/get`.
+
+   The gate reads source code and runs nothing. It does not see:
+   - what a listed program does with its arguments, for example what `claude`
+     does in a session (layers 2 and 3 and the hook cover that),
+   - what a listed module or a listed function does inside, for example an
+     extension that `sqlite3` loads,
+   - a function that code reaches by a computed attribute name on an object
+     other than the modules above,
+   - code outside `lib/deskstack/`, `hooks/`, `monitors/`, `bin/deskstack` and
+     the loaded kernel modules, for example scripts of other skills.
 2. Settings: `settings/guardrails.json` (stream A) puts every `draft_only`
    tool of the fake server under `permissions.ask` and every `hard_deny` tool
    under `permissions.deny`. `deskstack setup settings` also puts every write

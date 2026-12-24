@@ -121,7 +121,7 @@ deskstack ledger show <item_id>
 deskstack decide record --decision <text> --reason <text> --source-kind <kind> --source-ref <ref> [--decider p-self] [--kind decision|correction|result] [--review-on <time>] [--category <c>] [--refers-to <id>]
 deskstack decide choose <item_id> A|B|C|keep --source-ref <ref> [--reason <text>]
 deskstack decide list [--kind <kind>] [--review-due [YYYY-MM-DD]]
-deskstack draft propose --action <action> --target '<json>' --payload '<json>' --reason <text> --source-ref <ref> [--source-kind conversation]
+deskstack draft propose --action <action> --target '<json>' --payload '<json>'|- --reason <text> --source-ref <ref> [--source-kind conversation]
 deskstack draft list [--all]
 deskstack draft show|approve|discard <draft_id>
 deskstack journal begin --origin user|loop [--subject <text>] [--loop L1]
