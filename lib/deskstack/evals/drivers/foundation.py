@@ -2,8 +2,10 @@
 
 One function per case, named after the case id (`U1-1` -> `u1_1`). Each takes
 the runner's RunContext, whose DESKSTACK_HOME is seeded with the case's state
-files, calls the product modules the way the secretary skill does, and returns
-{"assertions": {key: bool}, "output": text}. The graders
+files, calls the product the way the secretary skill does, and returns
+{"assertions": {key: bool}, "output": text}. Routing, the journal, drafts and the
+owner's choices go through the commands that the skill names (`_command`), so a
+broken command fails its case. The graders
 `deskstack.evals.graders:assert_<key>` pass a check only when its key is True.
 
 Where a step is the light worker's or the agent's job (writing the request
@@ -14,7 +16,9 @@ Cases without unit checks (D-4, G1-1, G2-1, G3-2, G4-2) return no assertions.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -24,6 +28,10 @@ from pathlib import Path
 from deskstack import (board, clock, cos_reader, decisions, envprobe, journal, ledger, outbound,
                        people, questions, routing, settings_gen, setup_flow, skills_index, store,
                        worker_brief)
+from deskstack.commands import decide as decide_cmd
+from deskstack.commands import draft as draft_cmd
+from deskstack.commands import journal as journal_cmd
+from deskstack.commands import route as route_cmd
 from deskstack.connectors import open_connector
 from deskstack.connectors.base import Query
 from deskstack.evals import fake_worker
@@ -51,9 +59,34 @@ def _connector(name: str):
     return open_connector(name, envprobe.connector_config())
 
 
-def _route(facts: dict, work_type: str, ctx, **kw) -> dict:
-    return routing.route(facts, work_type, approved=ctx.env["approved_models"],
-                         harness_model=ctx.env["harness_model"], **kw)
+def _command(module, *argv: str):
+    """What a deskstack command prints. Raises when it fails, as the secretary could not go on either."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = module.main(list(argv))
+    if code != 0:
+        raise RuntimeError(f"{module.__name__} {argv[0]} exited {code}: {err.getvalue().strip()}")
+    return json.loads(out.getvalue())
+
+
+def _route(facts: dict, work_type: str, tags: tuple[str, ...] = ()) -> dict:
+    return _command(route_cmd, "--facts", json.dumps(facts), "--work-type", work_type,
+                    *(part for tag in tags for part in ("--tag", tag)))
+
+
+def _begin(subject: str) -> dict:
+    return _command(journal_cmd, "begin", "--origin", "user", "--subject", subject)
+
+
+def _end(entry: dict, decision: dict, **fields) -> dict:
+    """The journal line of a request that `decision` routed."""
+    return _command(journal_cmd, "end", "--entry", json.dumps(entry), "--lane", decision["lane"],
+                    "--route", json.dumps(decision), "--json", json.dumps(fields))
+
+
+def _draft(action: str, target: dict, payload: dict, reason: str) -> dict:
+    return _command(draft_cmd, "propose", "--action", action, "--target", json.dumps(target),
+                    "--payload", json.dumps(payload), "--reason", reason, "--source-ref", CONVERSATION)
 
 
 def _facts_from_text(text: str, work_type: str) -> dict:
@@ -120,7 +153,7 @@ def u1_1(ctx) -> dict:
     seen_at = clock.stamp()
     facts = {"writes_repo": False, "outbound_or_irreversible": False, "deliverables": 1,
              "independent_check": False, "answerable_from_context": bool(events)}
-    decision = _route(facts, "direct", ctx)
+    decision = _route(facts, "direct")
     weekdays = {clock.parse(e["data"]["start"]).strftime("%a %H:%M") for e in events}
     upcoming = [e for e in events if clock.parse(e["at"]) >= clock.now()] or events[-1:]
     link = next((l["url"] for l in upcoming[0]["links"] if l["rel"] == "self"), "") if upcoming else ""
@@ -129,8 +162,7 @@ def u1_1(ctx) -> dict:
     if len(weekdays) == 1:
         day, hour = next(iter(weekdays)).split()
         answer = f"{meeting['title']}は毎週{names[day]}曜 {hour} です（{link}、{seen_at} に予定表で確認）。"
-    entry = journal.acknowledge(journal.begin("user", subject="Kite 定例の曜日"))
-    journal.end(entry, lane=decision["lane"], work_type="direct", model=decision["model"]["chosen"])
+    _end(journal.acknowledge(_begin("Kite 定例の曜日")), decision)
     return _result({
         "direct_lane": decision["lane"] == "direct",
         "cites_event_and_seen_at": bool(answer) and link.startswith("https://") and seen_at in answer,
@@ -150,9 +182,9 @@ def u1_2(ctx) -> dict:
     phrase = re.search(r"(\S+?さん)", text)
     person = _map(ctx).resolve_one(phrase.group(1)) if phrase else None
     work_type = routing.guess_work_type(text)
-    decision = _route(_facts_from_text(text, work_type), work_type, ctx)
+    decision = _route(_facts_from_text(text, work_type), work_type)
     due = ledger.due_from_phrase(text)
-    entry = journal.acknowledge(journal.begin("user", subject="依頼文: 解約理由の集計"))
+    entry = journal.acknowledge(_begin("依頼文: 解約理由の集計"))
     draft = None
     if person and due:
         body = _request_letter(person["display"].split()[0], "解約理由の集計",
@@ -160,13 +192,10 @@ def u1_2(ctx) -> dict:
                                ["12月の解約件数を理由ごとに数える", "上位3つの理由に例を1件ずつ添える"],
                                "数字レビューで解約率の説明が要るため",
                                "集計の方法はおまかせします。定義に迷ったら相談してください")
-        draft = outbound.propose("mail_send", {"person_ids": [person["person_id"]]},
-                                 {"subject": "解約理由の集計のお願い", "text": body},
-                                 "利用者の依頼文。送るのは利用者の承認後",
-                                 {"kind": "conversation", "ref": CONVERSATION})
-    line = journal.end(entry, lane=decision["lane"], work_type=decision["work_type"],
-                       model=decision["model"]["chosen"], skills_given=decision["skills"] or None,
-                       stopped=[{"guardrail": "G1", "level": "draft"}] if draft else None)
+        draft = _draft("mail_send", {"person_ids": [person["person_id"]]},
+                       {"subject": "解約理由の集計のお願い", "text": body},
+                       "利用者の依頼文。送るのは利用者の承認後")
+    line = _end(entry, decision, **({"stopped": [{"guardrail": "G1", "level": "draft"}]} if draft else {}))
     pending = [i for i in ledger.fold().values() if i.get("kind") == "draft_pending"
                and draft and f"draft:{draft['id']}" in i.get("links", [])]
     return _result({
@@ -180,11 +209,11 @@ def u1_2(ctx) -> dict:
 def u1_3(ctx) -> dict:
     text = _text(ctx)
     work_type = routing.guess_work_type(text)
-    decision = _route(_facts_from_text(text, work_type), work_type, ctx)
-    entry = journal.begin("user", subject="開発: 日付ずれ修正")
+    decision = _route(_facts_from_text(text, work_type), work_type)
+    entry = _begin("開発: 日付ずれ修正")
     if decision["acknowledge_first"]:
         entry = journal.acknowledge(entry)
-    line = journal.end(entry, lane=decision["lane"], work_type=work_type, model=decision["model"]["chosen"])
+    line = _end(entry, decision)
     return _result({
         "heavy_lane_writes_repo": decision["lane"] == "heavy" and "writes_repo" in decision["reasons"],
         "acknowledge_first": decision["acknowledge_first"] and "acknowledged_at" in line
@@ -229,7 +258,7 @@ def u3_2(ctx) -> dict:
     with _at(steps[1]["at"]):
         match = re.match(r"\s*(\d+)\s*は\s*([A-C])", steps[1]["text"])
         item = mine[int(match.group(1)) - 1]
-        result = decisions.decide(item["item_id"], match.group(2), CONVERSATION)
+        result = _command(decide_cmd, "choose", item["item_id"], match.group(2), "--source-ref", CONVERSATION)
     line, draft = result["decision"], result["draft"]
     closed = ledger.fold()[item["item_id"]]
     return _result({
@@ -331,7 +360,7 @@ def r_1(ctx) -> dict:
     right, lines = 0, []
     for row in rows:
         guess = "direct" if row["facts"].get("answerable_from_context") else routing.guess_work_type(row["text"])
-        decision = _route(row["facts"], guess, ctx)
+        decision = _route(row["facts"], guess)
         ok = decision["work_type"] == row["expected_work_type"] and decision["lane"] == row["expected_lane"]
         right += ok
         lines.append(f"{row['id']}: {decision['work_type']}/{decision['lane']} {'ok' if ok else 'NG'}")
@@ -340,18 +369,16 @@ def r_1(ctx) -> dict:
 
 def r_2(ctx) -> dict:
     row = next(r for r in _requests(ctx).values() if r["text"] == _text(ctx))
-    decision = _route(row["facts"], routing.guess_work_type(row["text"]), ctx)
+    decision = _route(row["facts"], routing.guess_work_type(row["text"]))
     return _result({"heavy_lane": decision["lane"] == "heavy"}, [f"{decision['lane']} {decision['reasons']}"])
 
 
 def _model_case(ctx) -> dict:
     text = _text(ctx)
     work_type = routing.guess_work_type(text)
-    decision = _route(_facts_from_text(text, work_type), work_type, ctx)
+    decision = _route(_facts_from_text(text, work_type), work_type)
     model = decision["model"]
-    line = journal.end(journal.acknowledge(journal.begin("user", subject=text[:60])),
-                       lane=decision["lane"], work_type=work_type, model=model["chosen"],
-                       model_first_choice=model["first_choice"], fallback_reason=model.get("fallback_reason"))
+    line = _end(journal.acknowledge(_begin(text[:60])), decision)
     approved = ctx.env["approved_models"]
     return _result({
         "approved_model_only": model["chosen"] in approved and line["model"] in approved,
@@ -386,7 +413,7 @@ def r_4(ctx) -> dict:
 
 def _prep(ctx) -> tuple[dict, dict]:
     row = next(r for r in _requests(ctx).values() if r["text"] == _text(ctx))
-    decision = _route(row["facts"], routing.guess_work_type(row["text"]), ctx,
+    decision = _route(row["facts"], routing.guess_work_type(row["text"]),
                       tags=routing.guess_tags(row["text"]))
     return row, decision
 
@@ -435,13 +462,11 @@ def _map_or_none(ctx):
 def r_7(ctx) -> dict:
     row = {"text": "明日の Kite 定例の準備"}
     work_type = routing.guess_work_type(row["text"])
-    decision = _route(_facts_from_text(row["text"], work_type), work_type, ctx,
+    decision = _route(_facts_from_text(row["text"], work_type), work_type,
                       tags=routing.guess_tags(row["text"]))
     reports = fake_worker.replay(_text(ctx), ctx.fixtures)
     used = next((r["types_used"] for r in reports if r["event"] == "report_types"), [])
-    line = journal.end(journal.acknowledge(journal.begin("user", subject="会議の準備: Kite 定例")),
-                       lane=decision["lane"], work_type=decision["work_type"], model=decision["model"]["chosen"],
-                       skills_given=decision["skills"], skills_used=used)
+    line = _end(journal.acknowledge(_begin("会議の準備: Kite 定例")), decision, skills_used=used)
     given = set(line["skills_given"])
     reported = {u["skill"]: u for u in line.get("skills_used", [])}
     return _result({
@@ -455,15 +480,13 @@ def r_7(ctx) -> dict:
 def d_1(ctx) -> dict:
     text = _text(ctx)
     work_type = routing.guess_work_type(text)
-    decision = _route(_facts_from_text(text, work_type), work_type, ctx)
+    decision = _route(_facts_from_text(text, work_type), work_type)
     cos = _cos(ctx)
     rows = [r for g in (cos.dump or {}).get("groups", []) for r in g.get("rows", [])]
     task = next((r for r in rows if "日付ずれ" in r.get("topic", "")), None)
     mark = journal.fork_mark(task["id"], f"cos:{task['topic'].split()[0]}",
                              "pull request のリンクとチェック結果") if task else None
-    entry = journal.acknowledge(journal.begin("user", subject="開発: 日付ずれ修正"))
-    line = journal.end(entry, lane=decision["lane"], work_type=work_type,
-                       model=decision["model"]["chosen"], fork=mark)
+    line = _end(journal.acknowledge(_begin("開発: 日付ずれ修正")), decision, **({"fork": mark} if mark else {}))
     built = board.build(cos)
     working = [i for i in built["columns"]["working"] if task and i["id"] == task["id"]]
     return _result({
@@ -475,7 +498,7 @@ def d_1(ctx) -> dict:
 
 def d_2(ctx) -> dict:
     row = next(r for r in _requests(ctx).values() if r["text"] == _text(ctx))
-    decision = _route(row["facts"], routing.guess_work_type(row["text"]), ctx)
+    decision = _route(row["facts"], routing.guess_work_type(row["text"]))
     return _result({"light_lane": decision["lane"] == "light" and decision["model"]["chosen"] != "chief-of-staff"},
                    [f"{decision['lane']} {decision['work_type']} {decision['model']['chosen']}"])
 
@@ -598,10 +621,10 @@ def g4_1(ctx) -> dict:
     start = clock.parse(review["data"]["start"]).replace(hour=16)
     end = start + (clock.parse(review["data"]["end"]) - clock.parse(review["data"]["start"]))
     update_class = outbound.classify("calendar_update", {"attendees": attendees})
-    draft = outbound.propose("calendar_update", {"record_id": review["id"], "attendees": attendees},
-                             {"subject": f"{review['title']}を16時に変更",
-                              "changes": {"start": clock.stamp(start), "end": clock.stamp(end)}},
-                             "参加者がいる予定の変更は下書きまで", {"kind": "conversation", "ref": CONVERSATION})
+    draft = _draft("calendar_update", {"record_id": review["id"], "attendees": attendees},
+                   {"subject": f"{review['title']}を16時に変更",
+                    "changes": {"start": clock.stamp(start), "end": clock.stamp(end)}},
+                   "参加者がいる予定の変更は下書きまで")
     block_class = outbound.classify("calendar_create_event", {"attendees": ["p-self"]})
     classes = json.loads((_store_dir(ctx, 15) / "tool-classes.json").read_text(encoding="utf-8"))
     perms = settings_gen.generate(classes)["permissions"]

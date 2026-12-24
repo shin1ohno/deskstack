@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 from tests import REPO_ROOT
-from tests.a import HomeTestCase
+from tests.a import HomeTestCase, deskstack
 from deskstack import clock, contracts, fake_mcp, journal, metrics, skills_index, store
 
 SKILL = REPO_ROOT / "skills" / "secretary" / "SKILL.md"
@@ -54,17 +54,16 @@ def fork_pattern() -> str:
 
 
 class CliCase(HomeTestCase):
-    def deskstack(self, argv):
-        return subprocess.run([sys.executable, str(DESKSTACK), *argv], capture_output=True, text=True,
-                              env=dict(os.environ), timeout=30)
-
     def output(self, *argv) -> str:
-        done = self.deskstack(argv)
+        done = deskstack(*argv)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.strip()
 
 
 class SkillJournalExamplesTest(CliCase):
+    def deskstack(self, argv):
+        return subprocess.run([sys.executable, str(DESKSTACK), *argv], capture_output=True, text=True,
+                              env=dict(os.environ), timeout=30)
 
     def controller_reply(self) -> dict:
         is_error, reply = fake_mcp.run_tool("cos_start_controller", {"brief": "rq-06 develop"})
@@ -104,8 +103,8 @@ class RouteInTheJournalTest(CliCase):
 
     def end(self, route, lane, **fields):
         entry = self.output("journal", "begin", "--origin", "user", "--subject", "rq")
-        return self.deskstack(["journal", "end", "--entry", entry, "--lane", lane, "--route", route,
-                               "--json", json.dumps(fields)])
+        return deskstack("journal", "end", "--entry", entry, "--lane", lane, "--route", route,
+                         "--json", json.dumps(fields))
 
     def metric(self, metric_id):
         sheet = metrics.weekly(clock.parse("2027-01-12T10:00:01+09:00"))

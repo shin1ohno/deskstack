@@ -42,7 +42,7 @@ RULE = re.compile(r"[^\s,()]+(\([^()]*\))?")
 DESKSTACK_PATH = re.compile(r"(/(?!\.\.?(/|$))[A-Za-z0-9._-]+)+", re.ASCII)
 DESKSTACK_COMMAND = re.compile(r"[a-z0-9-]+( [a-z0-9-]+)*", re.ASCII)
 # Never unattended: these start other sessions, change the setup, or record what the owner decided or approved.
-OWNER_COMMANDS = ("eval", "setup", "realrun", "fake-mcp", "decide", "l1 answer", "l1 brief")
+OWNER_COMMANDS = ("eval", "setup", "realrun", "fake-mcp", "decide", "draft", "l1 answer", "l1 brief")
 
 # Flags that a launcher may add freely. The value says how many arguments the flag takes.
 LAUNCHER_FLAGS = {"-p": 0, "--print": 0, "--verbose": 0, "--model": 1, "--output-format": 1, "--max-budget-usd": 1}

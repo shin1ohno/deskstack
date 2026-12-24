@@ -84,6 +84,9 @@ mail record, raises `SourceRefused` and writes nothing. The CLI exits 3.
 `begin(origin, subject=..., loop=...)` returns an open entry and writes
 nothing. `acknowledge(entry)` adds the time the receipt went back.
 `end(entry, lane=..., **fields)` adds the return time and appends one line.
+`with_route(route, lane, fields)` copies what the weekly metrics need from the
+routing decision: the work type, the model, the first choice, the reason for a
+fallback, the skills with their tokens, and the move to the heavy lane.
 The journal holds subjects and classes only. The subject is cut to 120
 characters.
 
@@ -116,9 +119,13 @@ deskstack ledger close <item_id> --reason <close_reason> [--result-link <link>] 
 deskstack ledger list [--state <state>] [--kind <kind>] [--all]
 deskstack ledger show <item_id>
 deskstack decide record --decision <text> --reason <text> --source-kind <kind> --source-ref <ref> [--decider p-self] [--kind decision|correction|result] [--review-on <time>] [--category <c>] [--refers-to <id>]
+deskstack decide choose <item_id> A|B|C|keep --source-ref <ref> [--reason <text>]
 deskstack decide list [--kind <kind>] [--review-due [YYYY-MM-DD]]
+deskstack draft propose --action <action> --target '<json>' --payload '<json>' --reason <text> --source-ref <ref> [--source-kind conversation]
+deskstack draft list [--all]
+deskstack draft show|approve|discard <draft_id>
 deskstack journal begin --origin user|loop [--subject <text>] [--loop L1]
-deskstack journal end --entry '<begin output>' --lane direct|light|heavy [--json '<fields>']
+deskstack journal end --entry '<begin output>' --lane direct|light|heavy [--route '<route output>'] [--json '<fields>']
 deskstack journal show
 ```
 
@@ -320,8 +327,8 @@ session which ledger items are due today.
 
 Product helpers the drivers use (each one is what the secretary skill calls):
 
-- `decisions.decide(item_id, key, source_ref)`: the owner picked an option in
-  the conversation. One decision line (source = conversation), the item
+- `decisions.decide(item_id, key, source_ref)` (`deskstack decide choose`): the
+  owner picked an option in the conversation. One decision line (source = conversation), the item
   closed as `decided`, and a `chat_post` draft announcing it. Refuses a
   closed item, an unknown key and an item someone else decides.
 - `decisions.import_cos_decisions(dump)`: timeline entries starting

@@ -53,6 +53,9 @@ def refusal(action: str) -> str   # Japanese one-line refusal that names the alt
   `DESKSTACK_HOME/drafts/<id>.json` with `O_CREAT|O_EXCL`, appends a
   `draft_pending` ledger item (so the board shows it under 利用者がやること) and
   returns the draft. It refuses `hard_deny` actions with exit code 3.
+- `deskstack draft propose|list|show|approve|discard` is the command for
+  `propose` and `mark`. `approve` and `discard` record what the owner answered.
+  Neither may run unattended.
 - There is no `send`, `post`, `execute`, `deliver` or `apply` function anywhere
   in `lib/deskstack/`. Approval (`mark(..., "approved")`) records the owner's
   decision only; the owner, or the model through the harness connector under

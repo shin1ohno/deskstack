@@ -46,7 +46,7 @@ _ATTENDEE_DEPENDENT = {
 }
 
 SELF_PERSON = "p-self"
-DRAFT_ID = re.compile(r"^dr-[0-9]{8}-[0-9a-f]{4}$")
+DRAFT_ID = re.compile(r"^dr-[0-9]{8}-[0-9a-f]{4}\Z")
 SEND_NAME = re.compile(r"^(send|post|execute|deliver|apply|forward|share)", re.IGNORECASE)
 
 
@@ -126,14 +126,27 @@ def _title(action: str, payload: dict, target: dict) -> str:
     return title[:120]
 
 
+def load(draft_id: str) -> dict:
+    """One draft of DESKSTACK_HOME/drafts. The id is checked first, so it cannot name another file."""
+    if not DRAFT_ID.match(draft_id):
+        raise ValueError(f"not a draft id: {draft_id!r}")
+    target = store.home() / "drafts" / f"{draft_id}.json"
+    if not target.exists():
+        raise ValueError(f"no draft {draft_id}")
+    return json.loads(target.read_text(encoding="utf-8"))
+
+
+def drafts() -> list[dict]:
+    """Every draft, the oldest first."""
+    found = [load(path.stem) for path in (store.home() / "drafts").glob("dr-*.json")]
+    return sorted(found, key=lambda draft: (clock.parse(draft["created_at"]), draft["id"]))
+
+
 def mark(draft_id: str, status: str, by: str = "owner") -> dict:
     """Record the owner's approval or discard. Nothing is sent either way."""
     if status not in ("approved", "discarded"):
         raise ValueError(f"unknown draft status {status!r}")
-    if not DRAFT_ID.match(draft_id):
-        raise ValueError(f"not a draft id: {draft_id!r}")
-    target = store.home() / "drafts" / f"{draft_id}.json"
-    draft = json.loads(target.read_text(encoding="utf-8"))
+    draft = load(draft_id)
     if draft["status"] != "draft":
         raise ValueError(f"{draft_id} is already {draft['status']}")
     now = clock.stamp()
@@ -142,6 +155,7 @@ def mark(draft_id: str, status: str, by: str = "owner") -> dict:
     errors = contracts.validate(draft, contracts.load_schema("draft"))
     if errors:
         raise contracts.SchemaError(errors)
+    target = store.home() / "drafts" / f"{draft_id}.json"
     temp = target.with_suffix(".json.tmp")
     temp.write_text(json.dumps(draft, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.chmod(temp, 0o600)
