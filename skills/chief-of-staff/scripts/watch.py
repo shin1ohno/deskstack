@@ -111,12 +111,6 @@ def state_root():
     return ledger_store.default_root()
 
 
-def caller_context():
-    from pathlib import Path
-    return Path(os.environ.get(
-        "COS_CALLER_CONTEXT", "~/.agents/skills/herdr/caller-context.py")).expanduser()
-
-
 def owner_key(owner):
     import hashlib
     return hashlib.sha256(owner.encode("utf-8")).hexdigest()[:16]
@@ -684,7 +678,8 @@ def wait(args):
 
 def resolve_owner():
     import subprocess
-    result = subprocess.run([sys.executable, str(caller_context()), "resolve"], capture_output=True,
+    program = ledger_module().placement.caller_context()
+    result = subprocess.run([sys.executable, str(program), "resolve"], capture_output=True,
                             text=True, stdin=subprocess.DEVNULL, timeout=CALLER_TIMEOUT)
     found = json.loads(result.stdout) if result.returncode == 0 else {}
     if isinstance(found, dict) and found.get("verified"):

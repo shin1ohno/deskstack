@@ -81,8 +81,6 @@ def _sibling(name):
 ledger_store = _sibling("ledger_store")
 
 TASKS = Path(__file__).with_name("tasks.py")
-CALLER = Path(os.environ.get(
-    "COS_CALLER_CONTEXT", "~/.agents/skills/herdr/caller-context.py")).expanduser()
 TERMINAL = {"accepted", "cancelled"}
 PACE = 0.5                   # seconds between two service handoffs: 2 per second (design 8.4, D9)
 FILES_AUTHORITATIVE = ("files", "dual")   # backends whose files ledger owns the tasks (M11 review N1)
@@ -163,10 +161,16 @@ def placement():
     return _sibling("placement")
 
 
-def caller_owner(timeout):
+def caller_owner(timeout, service=False):
     """Return the ledger owner key of the verified caller, or raise. On a Mac with owner_host in its ledger
-    client config the key is host-qualified (mac.<name>/<local id>, M11)."""
-    found = run_json([sys.executable, str(CALLER), "resolve"], timeout)
+    client config the key is host-qualified (mac.<name>/<local id>, M11). service: the run writes to the ledger
+    service (placement.caller_context)."""
+    ids = placement()
+    try:
+        program = ids.caller_context(service)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    found = run_json([sys.executable, str(program), "resolve"], timeout)
     if not found.get("verified"):
         raise Refused("caller context is not verified")
     if found.get("owner"):
@@ -175,7 +179,6 @@ def caller_owner(timeout):
         local = f"{found['socket']}#{found['pane_id']}"
     else:
         raise Refused("caller context names no owner")
-    ids = placement()
     try:
         return ids.qualify_owner(local, ids.owner_host())
     except ValueError as error:
@@ -344,7 +347,7 @@ def service_context(timeout, local=False):
     session = config["session_name"]
     if host is not None and host != session:
         raise Refused("owner_host and session_name differ in the ledger client config")
-    return client, config, session, host, caller_owner(timeout)
+    return client, config, session, host, caller_owner(timeout, service=True)
 
 
 def session_of(owner):
