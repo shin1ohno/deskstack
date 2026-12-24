@@ -438,6 +438,34 @@ class RunRecordTest(WatchCase):
         out, _ = second.communicate(timeout=10)
         self.assertIn("wake: envelope", out)
 
+    def test_a_watcher_that_starts_during_a_ledger_read_keeps_its_record(self):
+        """The older watcher looks for a successor, then reads the ledger; the newer one writes its record meanwhile."""
+        self.task("ca" * 8)
+        newer = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(newer.wait)
+        self.addCleanup(newer.kill)
+        program = """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import watch
+record, newer, reads, real = Path(sys.argv[2]), int(sys.argv[3]), [], watch.watched_attempts
+def read(store, owner):
+    items = real(store, owner)
+    reads.append(1)
+    if len(reads) == 2:   # the live set has changed, so the older watcher is about to write its record again
+        record.write_text(json.dumps(dict(json.loads(record.read_text()), pid=newer)))
+        items = items + [dict(items[0], task="cb" * 8)]
+    return items
+watch.watched_attempts = read
+sys.exit(watch.main(["run", "--owner", sys.argv[4], "--max-seconds", "5", "--interval", "0.1"]))
+"""
+        result = subprocess.run([sys.executable, "-c", program, str(WATCH.parent), str(self.record_file()),
+                                 str(newer.pid), OWNER], capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "superseded: watcher %d now watches for %s\n" % (newer.pid, OWNER), ""))
+        self.assertEqual(json.loads(self.record_file().read_text())["pid"], newer.pid)
+
     def test_a_record_of_a_dead_watcher_ends_nobody(self):
         self.task("c8" * 8)
         first = self.start()

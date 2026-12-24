@@ -8523,6 +8523,32 @@ class HostQualifiedOwnerTest(unittest.TestCase):
                 placement.proof_owner({'owner': 'hc:default#t1'})
 
 
+class LoadedByPathTest(unittest.TestCase):
+    """The worker-profile command of the setup repository loads placement.py by path: procid.py is loaded first, and
+    the scripts directory is not on sys.path."""
+
+    def test_placement_loads_with_only_procid_preloaded(self):
+        program = """
+import importlib.util, sys
+from pathlib import Path
+scripts = Path(sys.argv[1])
+assert str(scripts) not in sys.path
+if "procid" not in sys.modules:
+    spec = importlib.util.spec_from_file_location("procid", scripts / "procid.py")
+    sys.modules["procid"] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sys.modules["procid"])
+spec = importlib.util.spec_from_file_location("cos_worker_placement", scripts / "placement.py")
+placement = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(placement)
+print(placement.caller_context())
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, COS_STATE_DIR=tmp + '/state', COS_CALLER_CONTEXT='/copied/proof.py')
+            result = subprocess.run([sys.executable, '-I', '-c', program, str(Path(placement.__file__).resolve().parent)],
+                                    capture_output=True, text=True, cwd=tmp, env=env, timeout=60)
+        self.assertEqual((result.returncode, result.stdout), (0, '/copied/proof.py\n'), result.stderr)
+
+
 class SubstitutedCallerTest(unittest.TestCase):
     """COS_CALLER_CONTEXT may name any program, so its answer proves nothing to the ledger of this host."""
 
