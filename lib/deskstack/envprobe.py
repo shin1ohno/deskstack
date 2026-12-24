@@ -5,8 +5,8 @@ connector registry, and writes `DESKSTACK_HOME/env.json`
 (contracts/schemas/env.schema.json). Approved models come from config only
 (G3); deskstack never guesses them.
 
-config.json keys read here: `connector` (default "fake"), `sources` (list of
-stores; `DESKSTACK_SOURCES` overrides it), `extra_sources` (non-connector
+config.json keys read here: `connector` (no default: without it no store is
+available), `sources` (list of stores, default all; `DESKSTACK_SOURCES` overrides it), `extra_sources` (non-connector
 sources such as `minutes` and `team_share`), `approved_models`,
 `harness_model` (`DESKSTACK_HARNESS_MODEL` overrides it), `clis`.
 """
@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from functools import lru_cache
 
 from deskstack import clock, contracts, store
-from deskstack.connectors import STORES, ConnectorUnavailable, harness, open_connector
+from deskstack.connectors import CONFIGURE, STORES, ConnectorUnavailable, harness, open_connector
 from deskstack.contracts import REPO_ROOT
 
 EXTRA_SOURCES = ("minutes", "team_share")
@@ -36,12 +37,12 @@ def user_config() -> dict:
 
 
 def connector_config(config: dict | None = None) -> dict:
-    """The config passed to open_connector, with DESKSTACK_SOURCES applied."""
+    """The config passed to open_connector, with DESKSTACK_SOURCES applied. `connector` is None when none is named."""
     config = user_config() if config is None else config
     sources = config.get("sources", list(STORES))
     if os.environ.get("DESKSTACK_SOURCES") is not None:
-        sources = [s for s in os.environ["DESKSTACK_SOURCES"].split(",") if s]
-    return {**config, "connector": config.get("connector", "fake"), "sources": sources}
+        sources = [s.strip() for s in os.environ["DESKSTACK_SOURCES"].split(",") if s.strip()]
+    return {**config, "connector": config.get("connector") or None, "sources": sources}
 
 
 @lru_cache(maxsize=None)
@@ -86,6 +87,8 @@ def probe(config: dict | None = None) -> dict:
     """A fresh env record. Keeps the approval and watch period of the last one."""
     config = user_config() if config is None else config
     conn = connector_config(config)
+    if conn["connector"] is None:
+        print(f"deskstack: {CONFIGURE}", file=sys.stderr)
     sources = {name: _available(name, conn) for name in STORES}
     for name in EXTRA_SOURCES:
         sources[name] = name in config.get("extra_sources", [])

@@ -54,7 +54,7 @@ it at the start when a source that the loop requires is not `connected`.
 
 | `reason` of a failed run | Meaning |
 | --- | --- |
-| `connector_not_harness` | `connector` in `config.json` is not `harness`, so the run would read another source. No session starts. |
+| `connector_not_harness` | `connector` in `config.json` is missing or is not `harness`, so the run would read another source. No session starts. |
 | `not_connected: <store>` | The session has no connection to a required source |
 | `timed_out` | The session was stopped at its deadline |
 | `claude_not_found`, `claude_failed` | `claude` is not installed, or it exited with an error |
@@ -217,9 +217,13 @@ All commands print JSON on stdout. State for one day lives under
 | `deskstack digest flush` | Runs `digest.flush` over the configured connectors and the folded ledger. |
 
 Connectors come from `DESKSTACK_HOME/config.json` (`connector`, `sources`,
-`map_dir`, `l1`) and `DESKSTACK_SOURCES`. The meeting map comes from
-`deskstack.people.load`. Without a map, the decider falls back to the
-organizer.
+`map_dir`, `l1`) and `DESKSTACK_SOURCES`. `connector` has no default. Without
+it, `l1 tick` exits 1 and writes nothing. Its output has no `missing_sources`;
+`configure` says what to write in `config.json`. `digest flush` prints the same
+text on stderr and marks the lines that need a source as unchecked. The
+session hook passes `--quiet`, which leaves that text out, because it runs at
+every prompt. The meeting map comes from `deskstack.people.load`. Without a
+map, the decider falls back to the organizer.
 
 An owner answer maps to triage choices as follows. A keeps the proposal.
 B skips the read-only meetings, or makes every meeting read-only when the day

@@ -23,6 +23,7 @@ import json
 from datetime import timedelta
 
 from deskstack import clock, decisions, envprobe, outbound, questions, scheduler, store
+from deskstack.connectors import CONFIGURE
 
 WATCH_DAYS = 14
 SCOPE, NO_SCOPE = "loops:all", "loops:none"  # the category of the decision for the whole scope, or against it
@@ -43,7 +44,10 @@ def offerable(env: dict) -> list[str]:
 
 
 def ask(env: dict) -> dict:
-    """The one setup question (principle 7) and env with `approval.asked_at` set."""
+    """The one setup question (principle 7) and env with `approval.asked_at` set.
+
+    `configure` says what the owner has to write in config.json. It is there only while no connector is named.
+    """
     loops = offerable(env)
     missing = {l["loop"]: l["missing"] for l in env["loops"]
                if l.get("implemented") and not l["candidate"]}
@@ -69,8 +73,11 @@ def ask(env: dict) -> dict:
     if errors:
         raise ValueError("setup question: " + "; ".join(errors))
     env = {**env, "approval": {**env.get("approval", {}), "asked_at": clock.stamp()}}
-    return {"env": env, "question": "ループを自動で動かしますか？", "loops": loops,
-            "missing": missing, "options": options}
+    asked = {"env": env, "question": "ループを自動で動かしますか？", "loops": loops,
+             "missing": missing, "options": options}
+    if envprobe.connector_config()["connector"] is None:
+        asked["configure"] = CONFIGURE
+    return asked
 
 
 def approve(env: dict, source_ref: str) -> dict:

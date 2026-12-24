@@ -71,6 +71,7 @@ class HomeCase(unittest.TestCase):
     def setUp(self):
         self.state = StateDir("2027-01-12T17:00:00+09:00")
         self.home = self.state.__enter__()
+        Path(self.home, "config.json").write_text(json.dumps({"connector": "fake"}))
         self.eval_run = tempfile.TemporaryDirectory()
         self.env = mock.patch.dict(os.environ, {"DESKSTACK_EVAL_RUN": self.eval_run.name})
         self.env.start()

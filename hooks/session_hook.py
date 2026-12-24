@@ -164,7 +164,7 @@ def _queued() -> str | None:
         return ""
     # No time limit here: a flush that is stopped after it claimed a notice loses that notice.
     done = subprocess.run([sys.executable, str(ROOT / "bin" / "deskstack"), "digest", "flush",
-                           "--wait", str(WAIT_SECONDS), "--room", str(ROOM)],
+                           "--wait", str(WAIT_SECONDS), "--room", str(ROOM), "--quiet"],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     if done.returncode:
         return None  # the command said why on stderr

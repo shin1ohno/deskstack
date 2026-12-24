@@ -34,7 +34,8 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from deskstack import clock, decisions, envprobe, ledger, outbound, people, store
-from deskstack.connectors import STORES, ConnectorIncomplete, ConnectorUnavailable, Query, harness, open_connector
+from deskstack.connectors import (CONFIGURE, STORES, ConnectorIncomplete, ConnectorUnavailable, Query, harness,
+                                  open_connector)
 from deskstack.loops import l1, lease
 
 SOURCE_REF = "L1:{date}"
@@ -45,15 +46,8 @@ SOURCE_REF = "L1:{date}"
 
 
 def config() -> dict:
-    """DESKSTACK_HOME/config.json (optional) with DESKSTACK_SOURCES applied."""
-    path = store.home() / "config.json"
-    cfg = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    sources = os.environ.get("DESKSTACK_SOURCES")
-    if sources is not None:
-        cfg["sources"] = [s.strip() for s in sources.split(",") if s.strip()]
-    cfg.setdefault("connector", "fake")
-    cfg.setdefault("sources", list(STORES))
-    return cfg
+    """DESKSTACK_HOME/config.json (optional) with DESKSTACK_SOURCES applied. `connector` is None when none is named."""
+    return envprobe.connector_config()
 
 
 def settings(cfg: dict) -> dict:
@@ -63,8 +57,13 @@ def settings(cfg: dict) -> dict:
     return {**l1.DEFAULT_CONFIG, **own, "batch_at": l1.batch_time(l1.timetable(entry, own))}
 
 
-def open_all(cfg: dict) -> dict:
-    """Every configured store that opens; an absent store is simply not in the dict."""
+def open_all(cfg: dict, quiet: bool = False) -> dict:
+    """Every configured store that opens; an absent store is simply not in the dict.
+
+    When no connector is named, stderr says what to write in config.json, unless `quiet`.
+    """
+    if cfg["connector"] is None and not quiet:
+        print(f"deskstack: {CONFIGURE}", file=sys.stderr)
     opened = {}
     for name in STORES:
         try:
@@ -175,6 +174,8 @@ def _calendar_reaches(cfg: dict, until: datetime) -> bool:
 def tick(day: str | None, closed: bool, trigger: str | None) -> tuple[int, dict]:
     now = clock.now()
     cfg = config()
+    if cfg["connector"] is None:
+        return 1, {"error": "no connector is configured; loop L1 needs a calendar", "configure": CONFIGURE}
     connectors = open_all(cfg)
     if "calendar" not in connectors:
         return 1, {"error": "calendar is not available; loop L1 needs a calendar (U8-1)",

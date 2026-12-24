@@ -65,6 +65,12 @@ class ConnectorGateTest(unittest.TestCase):
         with self.assertRaises(connectors.ConnectorUnavailable):
             connectors.open_connector("mail", {"connector": "live"})
 
+    def test_no_connector_is_opened_unless_the_config_names_one(self):
+        for config in ({}, {"connector": None}, {"connector": ""}, {"sources": list(connectors.STORES)}):
+            for store in connectors.STORES:
+                with self.subTest(config=config, store=store), self.assertRaises(connectors.ConnectorUnavailable):
+                    connectors.open_connector(store, config)
+
 
 CALENDAR = "mcp__claude_ai_Google_Calendar__list_events"
 SEARCH = "mcp__claude_ai_Gmail__search_threads"

@@ -6,8 +6,11 @@ once. Output is JSON: {"lines", "shown", "dropped", "unchecked", "left"}.
 `--room N` leaves the notices queued whose lines do not fit in N characters;
 `left` counts them. `--wait S` exits 3 and tells nothing when another write of
 L1 is not done after S seconds. It never cuts off a flush that has begun,
-because a notice that was claimed and not shown is lost. With DESKSTACK_RUN set,
-the command exits 3 and shows nothing when that run is not a current one (gate GT27).
+because a notice that was claimed and not shown is lost. `--quiet` leaves out the
+text on stderr that no connector is configured, for the hook that runs at every
+prompt; the notices that need a source still say that they are unchecked. With
+DESKSTACK_RUN set, the command exits 3 and shows nothing when that run is not a
+current one (gate GT27).
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ def main(argv: list[str]) -> int:
     command = sub.add_parser("flush")
     command.add_argument("--wait", type=float, metavar="S", help="seconds to wait for another write of L1")
     command.add_argument("--room", type=int, metavar="N", help="characters that the caller can show")
+    command.add_argument("--quiet", action="store_true", help="do not say that no connector is configured")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -36,7 +40,7 @@ def main(argv: list[str]) -> int:
     loop = None if os.environ.get("DESKSTACK_RUN") else l1.LOOP
     try:
         with lease.writing(loop, step=False, wait=args.wait):
-            now, connectors, saved = clock.now(), open_all(config()), saved_facts()
+            now, connectors, saved = clock.now(), open_all(config(), args.quiet), saved_facts()
             result = digest.flush(now, connectors, ledger.fold(),
                                   lambda entry: moved_notice(entry, connectors, saved, now), args.room)
             remember_moved(result["moved"], now)

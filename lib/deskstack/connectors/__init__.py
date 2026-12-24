@@ -1,4 +1,8 @@
-"""Connector registry. Which implementation runs is chosen by configuration only."""
+"""Connector registry. Which implementation runs is chosen by configuration only.
+
+There is no default. Without `connector` in the configuration no store opens, so an install that nobody has
+configured never shows the fictional fixtures of the fake connector as the owner's own data.
+"""
 
 from __future__ import annotations
 
@@ -7,8 +11,12 @@ import importlib
 from deskstack.connectors.base import (STORES, Connector, ConnectorIncomplete, ConnectorUnavailable,
                                        Query, ReadOnlyConnector)
 
-__all__ = ["REGISTRY", "STORES", "Connector", "ConnectorIncomplete", "ConnectorUnavailable", "Query",
+__all__ = ["CONFIGURE", "REGISTRY", "STORES", "Connector", "ConnectorIncomplete", "ConnectorUnavailable", "Query",
            "ReadOnlyConnector", "load_class", "open_connector"]
+
+# What the owner has to do while no connector is configured (shown to the owner, so Japanese).
+CONFIGURE = ('情報源がまだ設定されていません。DESKSTACK_HOME（既定は ~/.local/state/deskstack）の config.json に '
+             '"connector": "harness" を書いてください。')
 
 # config["connector"] -> "module:Class". "live" is reserved for later scope.
 REGISTRY = {
@@ -33,7 +41,9 @@ def open_connector(store: str, config: dict) -> Connector:
     sources = config.get("sources", STORES)
     if store not in sources:
         raise ConnectorUnavailable(store, "store not configured")
-    kind = config.get("connector", "fake")
+    kind = config.get("connector")
+    if not kind:
+        raise ConnectorUnavailable(store, "no connector is configured")
     if kind not in REGISTRY:
         raise ConnectorUnavailable(store, f"connector {kind!r} is not available in v1")
     try:

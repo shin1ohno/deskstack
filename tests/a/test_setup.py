@@ -21,7 +21,7 @@ class SetupTest(HomeTestCase):
         self._registry = mock.patch.dict(connectors.REGISTRY, STUB)
         self._registry.start()
         (Path(self.home) / "config.json").write_text(json.dumps(
-            {"approved_models": ["claude-opus-5.5"], "harness_model": "claude-sonnet-4-5"}))
+            {"connector": "fake", "approved_models": ["claude-opus-5.5"], "harness_model": "claude-sonnet-4-5"}))
 
     def tearDown(self):
         self._registry.stop()

@@ -260,7 +260,7 @@ class RunTest(LoopsCase):
 
     def test_a_source_that_is_not_the_harness_starts_no_session(self):
         self.on_the_timetable()
-        (self.home / "config.json").unlink()  # the default source is the fictional one
+        (self.home / "config.json").unlink()  # no connector is configured
         self.at("17:00")
         code, out = self.cli("run")
         self.assertEqual((code, out["ran"][0]["state"], out["ran"][0]["reason"]), (1, "failed", "connector_not_harness"))

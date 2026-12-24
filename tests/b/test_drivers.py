@@ -5,6 +5,7 @@ DESKSTACK_HOME seeded with the case's state stores, the fixture clock, the
 fixture root and an empty fake call log.
 """
 
+import json
 import os
 import shutil
 import tempfile
@@ -28,6 +29,7 @@ class DriverCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         home, run_dir = Path(self.tmp.name, "home"), Path(self.tmp.name, "run")
         home.mkdir()
+        (home / "config.json").write_text(json.dumps({"connector": "fake"}))
         run_dir.mkdir()
         for name in self.seed_stores:
             shutil.copy(FIXTURES / "11-loop-records" / f"{name}.jsonl", home / f"{name}.jsonl")
