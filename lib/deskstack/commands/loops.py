@@ -27,6 +27,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -186,12 +187,29 @@ def _not_connected(entry: dict, servers: list[dict]) -> list[str]:
     return missing
 
 
+def _raise(error: OSError) -> None:
+    raise error
+
+
 def _launch_folder() -> Path:
-    """An empty folder: the session reads settings and may read files from where it starts."""
+    """An empty folder: the session reads settings from where it starts.
+
+    A sandbox around Claude Code can leave empty folders there. Only those are removed, with rmdir, which
+    deletes no content. Anything else stays where it is and stops the run.
+    """
     folder = store.home() / "launch"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    if folder.is_symlink() or any(folder.iterdir()):
-        raise Failed("launch_folder_not_empty")
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        found = folder.lstat()
+        if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
+            raise Failed("launch_folder_not_empty")
+        for parent, folders, files in os.walk(folder, topdown=False, onerror=_raise):
+            if files:
+                raise Failed("launch_folder_not_empty")
+            for name in folders:
+                os.rmdir(os.path.join(parent, name))  # fails on a link, which os.walk lists here and does not follow
+    except OSError:
+        raise Failed("launch_folder_not_empty") from None
     return folder
 
 
@@ -244,9 +262,12 @@ def _session(entry: dict, procedure: Procedure, run: int) -> None:
     """Start one session and wait for it. Raises Failed when it cannot do its work."""
     seen_file = store.home() / "runs" / entry["loop"] / "tools.json"
     observed = read_json(seen_file, [])
+    folder = _launch_folder()
+    command = [_claude(), *_arguments(procedure, observed)]
+    if any(folder.iterdir()):
+        raise Failed("launch_folder_not_empty")
     process = subprocess.Popen(
-        [_claude(), *_arguments(procedure, observed)], cwd=_launch_folder(), stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, start_new_session=True,
+        command, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True,
         env={**os.environ, "DESKSTACK_RUN": str(run), "MCP_CONNECTION_NONBLOCKING": "false",
              "MAX_MCP_OUTPUT_TOKENS": _answer_limit()})
     deadline, started = time.monotonic() + SESSION_SECONDS, False
