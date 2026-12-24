@@ -89,6 +89,17 @@ class DueTest(unittest.TestCase):
     def test_the_pause_after_a_failure_does_not_delay_the_next_time(self):
         self.assertEqual(due(EVENING, at(12, "17:00"), failed=[at(12, "16:50")]), at(12, "17:00"))
 
+    def test_from_the_third_failure_of_a_day_the_pause_goes_on_over_the_next_times(self):
+        failed = [at(12, "10:00"), at(12, "09:30"), at(12, "09:00")]
+        self.assertIsNone(due(HALF_HOURLY, at(12, "11:59"), failed=failed))
+        self.assertEqual(due(HALF_HOURLY, at(12, "12:00"), failed=failed), at(12, "12:00"))
+        self.assertEqual(due(HALF_HOURLY, at(12, "10:00"), failed=failed[1:]), at(12, "10:00"))
+
+    def test_a_success_and_a_new_start_on_the_timetable_end_the_count_of_a_day(self):
+        failed = [at(12, "10:00"), at(12, "09:30"), at(12, "09:00")]
+        self.assertEqual(due(HALF_HOURLY, at(12, "10:30"), succeeded=at(12, "09:40"), failed=failed), at(12, "10:30"))
+        self.assertEqual(due(HALF_HOURLY, at(12, "10:30"), added=at(12, "10:10"), failed=failed), at(12, "10:30"))
+
 
 class NextTest(unittest.TestCase):
     def test_the_next_time_skips_the_weekend(self):

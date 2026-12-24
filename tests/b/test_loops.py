@@ -16,6 +16,7 @@ from unittest import mock
 from tests import REPO_ROOT
 from tests.b.data import StateDir
 from deskstack import clock, envprobe, ledger, notices, settings_gen
+from deskstack.commands import digest as digest_cmd
 from deskstack.commands import l1 as l1_cmd
 from deskstack.commands import loops as loops_cmd
 from deskstack.connectors import harness
@@ -222,6 +223,16 @@ class RunTest(LoopsCase):
                 self.assertEqual((code, out["ran"][0]["state"], out["ran"][0]["reason"]), (1, "failed", reason))
         self.assertEqual(notices.pending(), [])
 
+    def test_the_list_says_why_the_last_run_failed(self):
+        self.on_the_timetable()
+        self.at("17:00")
+        for mode, reason in (("signed_out", "not_connected: calendar"), ("crashes", "claude_failed"),
+                             ("works", None)):
+            self.behave(mode)
+            with self.subTest(mode=mode):
+                self.cli("run", "L1")
+                self.assertEqual(self.cli("list")[1]["loops"][0]["last_run"].get("reason"), reason)
+
     def test_a_failed_run_is_tried_again_after_half_an_hour(self):
         self.on_the_timetable()
         self.behave("silent")
@@ -316,6 +327,21 @@ class MissedEveningTest(HalfHourlyCase):
                 now += timedelta(minutes=10)
         self.assertGreater(session.call_count, 1)
         self.assertLess(session.call_count, 10)
+
+    def test_a_loop_that_keeps_failing_starts_few_sessions_on_a_working_day_and_recovers(self):
+        self.state.at("2027-01-12T08:00:00+09:00")
+        self.on_the_timetable()
+        now, end = clock.parse("2027-01-12T09:00:00+09:00"), clock.parse("2027-01-12T19:00:00+09:00")
+        with mock.patch.object(loops_cmd, "_session", side_effect=loops_cmd.Failed("no_result")) as session:
+            while now < end:
+                self.state.at(clock.stamp(now))
+                self.cli("run")
+                now += timedelta(minutes=10)
+        self.assertGreater(session.call_count, 2)
+        self.assertLess(session.call_count, 7)
+        self.assertEqual(self.cli("run", "L1")[0], 0)  # the owner repaired it and tried it by hand
+        self.state.at("2027-01-13T09:00:00+09:00")
+        self.assertEqual([r["state"] for r in self.cli("run")[1]["ran"]], ["succeeded"])
 
 
 class EveningTimeTest(LoopsCase):
@@ -504,6 +530,62 @@ class SessionTest(LoopsCase):
         new = self.cli("begin", "L1")[1]["run"]
         self.assertEqual(self.cli("end", "L1", "--run", str(old))[0], 3)
         self.assertEqual([(r["run"], r["state"]) for r in lease.runs("L1")], [(new, "running"), (old, "failed")])
+
+
+class FlushAfterRunTest(LoopsCase):
+    """GT25 when a session opens and no run is open: the last finished read is what is known (LC-1)."""
+
+    def setUp(self):
+        super().setUp()
+        self.at("17:00")
+        self.assertEqual(self.cli("run", "L1")[0], 0)  # queues the meeting of 13 January, 10:00
+
+    def read_again(self, answer, mode="works"):
+        (self.fake / "calendar.json").write_text(json.dumps(answer))
+        self.behave(mode)
+        self.at("17:30")
+        self.cli("run", "L1")
+
+    def flush(self, moment):
+        self.state.at(moment + ":00+09:00")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(digest_cmd.main(["flush"]), 0)
+        return json.loads(out.getvalue())
+
+    def test_a_meeting_that_is_still_planned_is_told_with_the_time_of_the_read(self):
+        out = self.flush("2027-01-12T17:10")
+        self.assertEqual(out["lines"][1:], ["明日 10:00 Kite 公開判断: 読むだけ（新しい会議）（17:00 に読んだ予定）"])
+        self.assertEqual(out["unchecked"], [])
+
+    def test_the_time_of_a_read_on_another_day_has_its_date(self):
+        self.assertIn("（01/12 17:00 に読んだ予定）", self.flush("2027-01-13T08:00")["lines"][1])
+
+    def test_a_meeting_that_has_started_is_not_told(self):
+        out = self.flush("2027-01-13T10:00")
+        self.assertEqual((out["lines"], [d["reason"] for d in out["dropped"]]), ([], ["resolved"]))
+
+    def test_a_meeting_that_is_gone_from_the_last_read_is_not_told(self):
+        self.read_again(calendar_answer())
+        out = self.flush("2027-01-12T17:40")
+        self.assertEqual((out["lines"], [d["reason"] for d in out["dropped"]]), ([], ["resolved"]))
+
+    def test_a_meeting_that_the_last_read_shows_as_cancelled_is_not_told(self):
+        answer = calendar_answer(("e1", "Kite 公開判断", "2027-01-13"))
+        answer["events"][0]["status"] = "cancelled"
+        self.read_again(answer)
+        out = self.flush("2027-01-12T17:40")
+        self.assertEqual((out["lines"], [d["reason"] for d in out["dropped"]]), ([], ["resolved"]))
+
+    def test_a_failed_read_does_not_hide_the_one_before(self):
+        self.read_again(calendar_answer(), mode="unreadable")
+        self.assertIn("（17:00 に読んだ予定）", self.flush("2027-01-12T17:40")["lines"][1])
+
+    def test_a_move_that_no_run_told_is_not_shown_as_checked(self):
+        self.read_again(calendar_answer(("e1", "Kite 公開判断", "2027-01-13"), hour=15), mode="reads_only")
+        out = self.flush("2027-01-12T17:40")
+        self.assertEqual((len(out["shown"]), out["unchecked"]), (1, out["shown"]))
+        self.assertIn("（今の状態は未確認）", out["lines"][1])
 
 
 class ReadsTest(LoopsCase):
