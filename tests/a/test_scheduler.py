@@ -176,6 +176,15 @@ class RegisterTest(SchedulerCase):
         self.assertEqual((code, self.os.changes), (1, 0))
         self.assertIn("claude", message)
 
+    def test_a_pc_without_a_readable_machine_id_gets_no_timer(self):
+        self.approve()
+        self.os.machine = ""
+        code, message = self.cli("register")
+        self.assertEqual((code, self.os.changes, self.unit_files()), (1, 0, []))
+        self.assertIn("machine id", message)
+        self.os.machine = "machine-one"
+        self.assertEqual((self.cli("register")[0], len(self.os.active)), (0, 1))
+
     def test_an_old_loop_line_is_told(self):
         self.assertFalse([n for n in self.registered()["notes"] if "/loop" in n])
         outbound.propose("schedule_register", {"description": "ループ L1 の定期実行の登録"},
@@ -356,6 +365,65 @@ class StoppedTest(SchedulerCase):
             with mock.patch.object(loops_cmd, "main", return_value=0):
                 self.cli("tick")
         self.assertEqual(len(self.lines()), 1)
+
+    def hand_run(self, state=None):
+        """A run that the owner starts. Without `state` nobody ends it."""
+        run = lease.acquire("L1", 60)
+        if state:
+            lease.finish("L1", run["run"], state)
+
+    def assert_quiet_until_the_timer_stops(self, repair):
+        """After `repair` of a failing loop nothing is wrong, until the timer itself stops at 12:00."""
+        self.registered()
+        self.failing_ticks(12)
+        self.assertIn("L1", self.lines()[0])
+        repair()
+        self.assertEqual(self.lines(), [])
+        self.later("12T12:31", 31)
+        [line] = self.lines()
+        self.assertIn("12:00", line)
+        self.assertIn("deskstack setup register", line)
+
+    def test_a_loop_that_the_owner_just_repaired_is_not_a_stopped_timer(self):
+        self.assert_quiet_until_the_timer_stops(lambda: self.hand_run("succeeded"))
+
+    def test_a_loop_that_the_owner_just_switched_off_is_not_a_stopped_timer(self):
+        self.assert_quiet_until_the_timer_stops(lambda: lease.switch("L1", off=True))
+
+    def test_another_try_in_progress_is_not_a_stopped_timer(self):
+        self.assert_quiet_until_the_timer_stops(self.hand_run)
+
+    def evening(self, abandoned_at):
+        """L1 succeeds at 18:30, and later the owner starts a run that nobody ends."""
+        self.registered()
+        lease.join("L1")
+        self.later("12T18:30", 510)
+        self.hand_run("succeeded")
+        self.tick()
+        self.later(f"12T{abandoned_at}", 20)
+        self.hand_run()
+        self.later("13T08:50", 840)
+        self.tick()
+        self.later("13T09:05", 15)
+
+    def test_an_abandoned_run_after_a_success_is_not_told_the_next_morning(self):
+        self.evening("18:50")
+        self.assertEqual(self.lines(), [])
+        self.failing_ticks(2)  # but the run of 09:00 has to succeed
+        self.assertIn("L1", self.lines()[0])
+
+    def test_a_success_before_the_owners_own_batch_time_does_not_cover_it(self):
+        self.configure(connector="harness", l1={"batch_at": "18:45"})
+        self.evening("18:50")
+        [line] = self.lines()
+        self.assertIn("L1", line)
+
+    def test_a_loop_with_a_schedule_that_cannot_be_followed_is_named(self):
+        self.ROWS = [{**L1, "schedule": {"after_event": "meeting_end"}}]
+        self.registered()
+        self.failing_ticks(4)
+        [line] = self.lines()
+        self.assertIn("L1", line)
 
     def test_a_run_in_progress_is_not_a_failure(self):
         self.registered()
