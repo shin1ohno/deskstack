@@ -4,7 +4,8 @@
 Every script reaches the ledger through the store that `open(root)` returns. M2 ships one backend,
 `FileStore`, which keeps today's file layout and its exact bytes:
 
-    <root>/.lock                       ledger lock: exclusive for commands, shared for read-only sweeps
+    <root>/.lock                       ledger lock: exclusive for commands, shared for read-only sweeps; while a
+                                       command holds it, one JSON line says who (section "ledger lock")
     <root>/.prune.lock                 prune.py's own non-blocking lock
     <root>/config.json                 optional backend selection, {"backend": "files"}
     <root>/<task id>/task.json         one task record (indent 2, ensure_ascii off, trailing newline)
@@ -68,6 +69,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import time
 import zlib
 
 LEDGER_ROOT = "~/.local/state/deskstack/ledger"   # the ledger's place from plan step D4 on (decision 17)
@@ -645,6 +647,73 @@ def read_index(root):
     return found, len(lines)
 
 
+# --- ledger lock ---------------------------------------------------------------------------------------------
+#
+# The lock is a flock on <root>/.lock, so the kernel drops it when its holder ends, however that happens. The text in
+# the file never decides who holds it. It is there for people and for the error of a command that gave up its wait:
+# {"pid": 123, "command": "tasks.py worker-start", "held_since": "2026-01-02T03:04:05+00:00"}. The holder writes it
+# after it got the lock and empties the file before it lets go. A crashed holder leaves its line, which the next one
+# overwrites. A reader (shared lock) writes nothing: it may not change any ledger file.
+
+LOCK_SECONDS = 300   # longer than any command should hold it: a worker-start may wait 60 s and then 35 s under it
+LOCK_RECORD_LIMIT = 4096
+SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,39}")
+
+
+class LockBusy(TimeoutError):
+    """Another process held the ledger lock for all of LOCK_SECONDS; the text names it when it left a record."""
+
+
+def lock_record():
+    """The line of this process. Of its arguments only a subcommand is kept: the others may be anybody's text."""
+    command = " ".join([os.path.basename(sys.argv[0]), *filter(SUBCOMMAND.fullmatch, sys.argv[1:2])])
+    record = {"pid": os.getpid(), "command": command,
+              "held_since": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}
+    return (json.dumps(record) + "\n").encode("ascii")
+
+
+def lock_holder(descriptor):
+    """Who holds the lock, for an error text: the recorded process if it is alive, else what can be said without one."""
+    try:
+        record = json.loads(os.pread(descriptor, LOCK_RECORD_LIMIT, 0))
+        pid, command, since = record["pid"], record["command"], record["held_since"]
+        if type(pid) is int and pid > 0:
+            with contextlib.suppress(PermissionError):   # alive, and another user's
+                os.kill(pid, 0)
+            return "pid %d (%s) since %s" % (pid, command, since)
+    except (OSError, OverflowError, ValueError, KeyError, TypeError):
+        pass
+    return "a process that left no record there (a reader, or a program that does not write one)"
+
+
+def take_lock(stream, kind, path):
+    """flock(stream, kind) for the lock file at path, or LockBusy after LOCK_SECONDS.
+
+    A thread waits in flock itself. A loop over LOCK_NB would not queue: it could miss every moment the lock is free
+    until its time is up. The thread locks a duplicate of the descriptor, and the two share one lock. A caller that
+    gives up closes its own, so a lock that comes later goes when the thread closes the last one."""
+    import fcntl
+    import threading
+    duplicate, failed = os.dup(stream.fileno()), []
+
+    def wait():
+        try:
+            fcntl.flock(duplicate, kind)
+        except OSError as error:
+            failed.append(error)
+        finally:
+            os.close(duplicate)
+
+    waiting = threading.Thread(target=wait, name="ledger-lock", daemon=True)
+    waiting.start()
+    waiting.join(LOCK_SECONDS)
+    if waiting.is_alive():
+        raise LockBusy("the ledger lock %s stayed busy for %g seconds; it is held by %s"
+                       % (path, LOCK_SECONDS, lock_holder(stream.fileno())))
+    if failed:
+        raise failed[0]
+
+
 class FileStore:
     """Today's file ledger under one root directory."""
 
@@ -666,7 +735,8 @@ class FileStore:
 
     @contextlib.contextmanager
     def lock(self):
-        """Exclusive ledger lock for a command; creates the root (0700 parents) and .lock (0600)."""
+        """Exclusive ledger lock for a command; creates the root (0700 parents) and .lock (0600). LockBusy when it
+        stays busy for LOCK_SECONDS."""
         import fcntl
         self._make_root_allowed()
         plain_directory(self.root, create=True)
@@ -675,18 +745,26 @@ class FileStore:
             if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
                 raise ValueError('ledger lock must be a regular file')
             os.chmod(lock.name, 0o600)
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
+            take_lock(lock, fcntl.LOCK_EX, self.root / ".lock")
+            with contextlib.suppress(OSError):   # a full disk must not stop a command that writes nothing else
+                os.ftruncate(lock.fileno(), 0)
+                os.pwrite(lock.fileno(), lock_record(), 0)
+            try:
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    os.ftruncate(lock.fileno(), 0)
 
     def lock_exists(self):
         return (self.root / ".lock").exists()
 
     @contextlib.contextmanager
     def shared_lock(self):
-        """Shared lock for a read-only sweep; never creates or chmods .lock (absent: FileNotFoundError)."""
+        """Shared lock for a read-only sweep; never creates or chmods .lock (absent: FileNotFoundError). LockBusy
+        when it stays busy for LOCK_SECONDS."""
         import fcntl
         with (self.root / ".lock").open("r") as lock:
-            fcntl.flock(lock, fcntl.LOCK_SH)
+            take_lock(lock, fcntl.LOCK_SH, self.root / ".lock")
             yield
 
     def try_prune_lock(self):
