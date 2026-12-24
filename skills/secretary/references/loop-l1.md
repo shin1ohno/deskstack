@@ -1,9 +1,9 @@
 # Loop L1: meeting briefs (secretary procedure)
 
-Read this file when the owner runs `/secretary loop L1`, when a scheduled
-`/loop 30m /secretary loop L1` fires, or when the owner asks to prepare
-tomorrow's meetings. Runs without a session go through `deskstack loops run`
-and do not use this file. Follow the steps in order. Do not wait for the owner's
+Read this file when the owner runs `/secretary loop L1` or asks to prepare
+tomorrow's meetings. The scheduled runs come from the timer that
+`deskstack setup register` puts on the PC. They go through `deskstack loops run`
+and do not use this file. Never schedule this loop with `/loop`. Follow the steps in order. Do not wait for the owner's
 answer before moving to the next step (principle 21).
 
 Never send, reply, accept, decline or change an invitation. Anything that
