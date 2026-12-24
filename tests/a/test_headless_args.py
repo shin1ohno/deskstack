@@ -79,7 +79,8 @@ class HeadlessArgsTest(unittest.TestCase):
         self.assertEqual(settings_gen.bash_rules(DESKSTACK, ["l4 tick --closed"]),
                          {f"Bash({DESKSTACK} l4 tick --closed)"})
         for command in ("*", "l1 *", "l1 tick *", "l1 tick --closed > x", "", "eval run", "setup approve", "realrun plan",
-                        "fake-mcp", "decide record", "l1 answer", "l1 brief"):
+                        "fake-mcp", "decide record", "decide choose", "draft approve", "draft discard", "l1 answer",
+                        "l1 brief"):
             with self.subTest(command), self.assertRaises(ValueError):
                 settings_gen.bash_rules(DESKSTACK, [command])
 
