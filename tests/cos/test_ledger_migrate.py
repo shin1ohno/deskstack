@@ -71,6 +71,59 @@ class SwitchCase(unittest.TestCase):
         self.assertIn(item_id, err)
 
 
+class ReadDuringAnAppendTest(SwitchCase):
+    """A reader may see a line of another command half written: a filesystem need not show an append in one step."""
+
+    def list_during(self, write):
+        """The items listed by a reader that started while the line of write() was half in its file."""
+        real_write, results, failures = os.write, [], []
+
+        def read():
+            try:
+                results.extend(ledger.list_items())
+            except Exception as error:   # noqa: BLE001 - reported by the test
+                failures.append(error)
+
+        reader = threading.Thread(target=read)
+
+        def in_two_steps(descriptor, data):
+            if reader.ident is not None or not data.endswith(b"}\n"):
+                return real_write(descriptor, data)
+            half = real_write(descriptor, data[:len(data) // 2])
+            reader.start()
+            reader.join(timeout=0.5)   # a reader that waits for this writer is still there afterwards
+            return half + real_write(descriptor, data[half:])
+
+        with mock.patch.object(os, "write", in_two_steps):
+            write()
+        reader.join(timeout=30)
+        self.assertEqual(failures, [])
+        return results
+
+    def test_a_list_during_an_append_shows_the_whole_change(self):
+        for place, root in (("ledger.jsonl", None), ("the unified ledger", self.root)):
+            with self.subTest(place):
+                self.configure(root)
+                item_id = ledger.open_item("tracking", "Sample Co. parcel")
+                listed = self.list_during(lambda: ledger.update(item_id, state="doing"))
+                self.assertEqual({i["item_id"]: i["state"] for i in listed}[item_id], "doing")
+                ledger.close(item_id, "completed")
+                if root is None:   # the next place starts without items of this one
+                    os.rename(store.path("ledger"), self.home / "done.jsonl")
+
+    def test_a_line_that_nobody_finishes_is_refused_at_once(self):
+        item_id = ledger.open_item("tracking", "Sample Co. parcel")
+        ledger.migrate(str(self.root))
+        with (self.root / "items" / "events.jsonl").open("ab") as log:
+            log.write(b'{"at":"2027-01-12T10:')
+        with mock.patch.object(ledger_store, "LOCK_SECONDS", 1):   # a command that waits for its own lock gives up
+            for argv in (("list",), ("close", item_id, "--reason", "completed"), ("migrate",)):
+                with self.subTest(argv[0]):
+                    code, out, err = self.cli(*argv)
+                    self.assertEqual((code, out), (1, ""))
+                    self.assertIn("torn line", err)
+
+
 class ChangeAfterTheImportTest(SwitchCase):
     """The import and the config change made by hand, with a write to ledger.jsonl between the two."""
 
@@ -93,6 +146,18 @@ class ChangeAfterTheImportTest(SwitchCase):
         for argv in (("list",), ("show", item_id), ("update", item_id, "--json", '{"state": "doing"}')):
             with self.subTest(argv=argv):
                 self.assert_refused_naming(item_id, *argv)
+
+    def test_two_different_items_under_one_id_are_not_read_as_one(self):
+        for age, unified_at in (("older", "2027-01-12T10:30:00+09:00"), ("newer", "2027-01-12T09:30:00+09:00")):
+            with self.subTest(ledger_jsonl=age), tempfile.TemporaryDirectory(dir=self.base) as home, \
+                    mock.patch.dict(os.environ, {"DESKSTACK_HOME": home}), mock.patch.object(self, "home", Path(home)):
+                root = self.new_root(age)
+                item_id = ledger.open_item("commitment", "Sample Co. invoice")
+                ledger_store.open_items(root).open("tracking", "Sample Co. visit", item_id=item_id, at=unified_at)
+                self.configure(root)
+                for argv in (("list",), ("show", item_id), ("close", item_id, "--reason", "completed")):
+                    with self.subTest(argv=argv):
+                        self.assert_refused_naming(item_id, *argv)
 
     def test_a_switch_without_a_change_between_reads_and_writes_on(self):
         item_id = self.switch_with(lambda i: None)
@@ -153,6 +218,25 @@ class LostRootTest(SwitchCase):
                 self.assert_ledger_refuses()
         self.configure(self.root)
         self.assertEqual(list(ledger.fold()), [item_id])
+
+    def test_a_lost_root_is_an_error_for_an_item_opened_there_before_the_import(self):
+        waiting = ledger.open_item("commitment", "Sample Co. invoice")   # in ledger.jsonl, never imported
+        self.configure(self.root)
+        opened = ledger.open_item("tracking", "Sample Co. parcel")
+        rows = store.read_all("ledger")
+        for wrong in (None, self.new_root("not-mounted")):
+            self.configure(wrong)
+            for argv in (("list",), ("show", waiting), ("open", "--kind", "tracking", "--title", "Sample Co. order"),
+                         ("update", waiting, "--json", '{"state": "doing"}')):
+                with self.subTest(root=wrong and wrong.name, argv=argv[0]):
+                    self.assert_refused_naming(opened, *argv)
+        self.assertEqual(store.read_all("ledger"), rows)
+        self.configure(None)
+        self.assert_refused_naming(opened, "migrate", "--root", str(self.new_root("other")))
+        self.configure(self.root)
+        self.assertEqual(set(ledger.fold()), {waiting, opened})
+        ledger.migrate()
+        self.assertEqual(set(self.unified()), {waiting, opened})
 
     def test_after_migrate_a_lost_root_is_an_error_and_the_right_one_works_again(self):
         item_id = ledger.open_item("commitment", "Sample Co. invoice")
@@ -246,7 +330,7 @@ class SwitchedByOldCodeTest(SwitchCase):
         ledger_store.open_items(foreign).open("tracking", "Sample Co. visit", item_id=self.done,
                                               at="2027-01-12T10:30:00+09:00")
         self.configure(foreign)
-        self.assertEqual(self.cli("list")[0], 0)
+        self.assert_refused_naming(self.done, "list")
         self.configure(self.root)
         self.assertTrue(ledger.fold()[self.done]["closed"])
         self.configure(None)

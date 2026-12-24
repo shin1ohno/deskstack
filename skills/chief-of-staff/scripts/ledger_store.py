@@ -1068,30 +1068,50 @@ class FileItemLog:
     def __init__(self, store):
         self.store = store
         self.root = store.root
+        self._writer = None   # the thread that holds lock() through this object
 
+    @contextlib.contextmanager
     def lock(self):
-        return self.store.lock()
+        import threading
+        with self.store.lock():
+            self._writer = threading.get_ident()
+            try:
+                yield
+            finally:
+                self._writer = None
 
     def item_log_lines(self):
         """The lines of <root>/items/events.jsonl, each with its newline; [] when there is none. A log whose last
-        line has no newline (a torn append) is refused (ValueError), never read past."""
+        line has no newline (a torn append) is refused (ValueError), never read past.
+
+        Reads take no lock, and a filesystem may show an append in parts. So a reader that finds the last line
+        unfinished reads again under the shared lock, which it gets when the append is done. The thread that holds
+        lock() has no append to wait for."""
+        import threading
+        data = self._log_bytes()
+        if data and not data.endswith(b"\n") and self._writer != threading.get_ident():
+            with contextlib.suppress(FileNotFoundError, PermissionError):   # no lock to wait for: refused below
+                with self.store.shared_lock():
+                    data = self._log_bytes()
+        if data and not data.endswith(b"\n"):
+            raise ValueError("the item log %s ends in a torn line" % (self.root / ITEMS_DIR / ITEM_LOG))
+        return data.decode("utf-8").splitlines(keepends=True)
+
+    def _log_bytes(self):
         with directory_fd(self.root / ITEMS_DIR) as items_fd:
             if items_fd is None:
-                return []
+                return b""
             try:
                 descriptor = os.open(ITEM_LOG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                                      dir_fd=items_fd)
             except FileNotFoundError:
-                return []
+                return b""
             except OSError:
                 raise ValueError("the item log must be a regular file") from None
             with os.fdopen(descriptor, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise ValueError("the item log must be a regular file")
-                data = stream.read()
-        if data and not data.endswith(b"\n"):
-            raise ValueError("the item log %s ends in a torn line" % (self.root / ITEMS_DIR / ITEM_LOG))
-        return data.decode("utf-8").splitlines(keepends=True)
+                return stream.read()
 
     def item_events(self, item_id=None):
         """Every item event in log order, or one item's in seq order."""
