@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -21,6 +22,7 @@ from deskstack.connectors import harness
 from deskstack.loops import l1, lease
 
 DESKSTACK = str(REPO_ROOT / "bin" / "deskstack")
+PROCEDURE = REPO_ROOT / "skills" / "secretary" / "references" / "loop-l1.md"
 TUESDAY = "2027-01-12T"
 L1_ROW = {"loop": "L1", "requires_any": [], "requires_all": ["calendar"], "interval_minutes": 30,
           "schedule": {"at": ["17:00"]}, "implemented": True}
@@ -478,6 +480,23 @@ class SessionTest(LoopsCase):
         harness.end(1)
         self.assertEqual(self.cli("begin", "L1")[0], 3)
         self.assertEqual((self.cli("begin", "L1")[1]["run"], lease.runs("L1")[1]["state"]), (2, "failed"))
+
+    def test_the_procedure_names_the_command_that_frees_a_session_past_the_deadline(self):
+        text = PROCEDURE.read_text(encoding="utf-8")
+        [command] = re.findall(r"`deskstack (loops end L1 --run N[^`]*)`", text)
+        run = self.cli("begin", "L1")[1]["run"]
+        self.at("13:00")
+        self.assertEqual(lease.held_by("owner"), (run, False))
+        self.assertEqual(self.cli(*command.replace("N", str(run)).split()[1:])[0], 0)
+        self.assertEqual(lease.held_by("owner"), (None, False))
+
+    def test_the_procedure_covers_each_exit_code_of_begin_without_a_turn(self):
+        step = PROCEDURE.read_text(encoding="utf-8").split("\n2. ")[1].split("\n3. ")[0]
+        self.cli("begin", "L1")
+        taken = self.cli("begin", "L1")[0]
+        os.environ.pop("CLAUDE_CODE_SESSION_ID")
+        for code in (taken, self.cli("begin", "L1")[0]):
+            self.assertIn(f"exits {code}", step)
 
     def test_only_the_current_run_can_be_ended(self):
         old = self.cli("begin", "L1")[1]["run"]

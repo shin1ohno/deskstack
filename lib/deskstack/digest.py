@@ -11,6 +11,7 @@ the session, and recorded in notices.jsonl so it is not told again.
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from typing import Callable
 
@@ -85,9 +86,9 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
     (the first line of the result, the heading, is not counted). At least one notice is told.
     `moved` says what to tell instead of an entry whose meeting has moved (`loops.l1.moved_notice`). The
     meeting is then told at its time of now, unless the owner was last told that state. `moved` in the result
-    holds the notices that were told this way. A notice whose store cannot be read now is shown with a note
-    that it was not checked, never silently dropped. Each notice is claimed before it is shown, so sessions
-    that open together show it once (GT03).
+    holds the notices that were told this way. A notice whose store cannot be read now, or whose check fails, is
+    shown with a note that it was not checked, never silently dropped. The type of the error goes to stderr. Each
+    notice is claimed before it is shown, so sessions that open together show it once (GT03).
     """
     pending = sorted(notices.pending(), key=lambda q: clock.parse(q["at"]))  # stable: queue order
     latest = {}
@@ -96,13 +97,16 @@ def flush(now: datetime, connectors: dict, ledger_items: dict[str, dict],
     shown, dropped, unchecked, replaced, lines = [], [], [], [], []
     left, used = 0, 0
     for at, entry in enumerate(pending):
-        verdict = "superseded"
+        verdict, current = "superseded", None
         if latest[entry["subject_key"]] is entry:
-            verdict = recheck(entry, now, connectors, ledger_items)
-        try:
-            current = moved(entry) if verdict == "show" else None
-        except ConnectorUnavailable:
-            current, verdict = None, "unknown"
+            try:
+                verdict = recheck(entry, now, connectors, ledger_items)
+                current = moved(entry) if verdict == "show" else None
+            except ConnectorUnavailable:
+                verdict = "unknown"
+            except Exception as exc:  # noqa: BLE001  the notices claimed before this one would be lost
+                print(f"deskstack digest: {type(exc).__name__} in the check of a notice", file=sys.stderr)
+                verdict = "unknown"
         if current and current["line"] is None:
             verdict = "superseded"
         line = current["line"] if current else entry["line"]
