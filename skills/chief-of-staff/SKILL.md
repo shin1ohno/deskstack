@@ -43,11 +43,12 @@ blocked, report the blocker instead of doing the delegated work yourself.
 Record explicit fresh-agent/pane requests with ledger `new --fresh-worker`.
 The ledger rejects agent reuse, the controller pane, and previously bound panes.
 
-Use [scripts/tasks.py](scripts/tasks.py) for durable task state (Python 3 stdlib;
-no provider SDK). The ledger allocates owned terminals and records receipts;
-quality judgment and armed watches remain the controller's responsibility. Once
-at controller start, run [scripts/prune.py](scripts/prune.py) `--terminal --apply`
-in the background to reclaim clones and caches of terminal tasks. Unless
+Use `scripts/tasks.py` for durable task state. The ledger allocates owned
+terminals and records receipts; you judge quality and arm watches. Once at
+controller start, run `scripts/prune.py --terminal --apply` in the background.
+It deletes terminal tasks' caches and clean checkouts, and 7 days later worker
+trees and unsaved checkouts; it saves a checkout's diff and commits, not
+untracked file contents. Unless
 `CLAUDE_CODE_DISABLE_CLAUDE_MDS` is 1 (`bin/cos-controller`), say once: full load.
 
 ### Read when
