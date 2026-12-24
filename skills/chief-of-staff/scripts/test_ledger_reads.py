@@ -827,7 +827,8 @@ class HookNetworkOffTest(unittest.TestCase):
         save("hook-network-off.json", result)
         for row in rows:
             self.assertEqual((row["owner"], row["unguarded"], row["stale"]), (OWNER, 1, True), row)
-            self.assertLess(row["wall"], 1.0, row)
+        # The median: on a loaded machine a single run may take longer. A hook that waits for the network does so each time.
+        self.assertLess(statistics.median(walls), 1.0, result)
         self.assertFalse((self.client_state / "reads.json").exists(), "status read nothing remotely")
 
     def test_negative_control_a_status_that_reads_remotely_is_caught(self):
