@@ -199,12 +199,17 @@ class SkillLayoutTest(unittest.TestCase):
             self.assertIn(phrase, (SKILL / 'references' / name).read_text(encoding='utf-8'))
 
     def test_prune_limits_are_stated_where_the_controller_runs_it(self):
-        """prune.py saves an unsaved checkout's diff and commits, never the contents of its untracked files."""
+        """prune.py saves an unsaved checkout's diff and commits, never the contents of its untracked files.
+
+        Ignored files do not make a checkout unsaved, and `stays` looks at the first directory below the task's own.
+        """
         for name in ('SKILL.md', 'references/procedures.md'):
             text = ' '.join((SKILL / name).read_text(encoding='utf-8').split())
             with self.subTest(document=name):
                 self.assertRegex(text, r'prune\.py[^|]{0,500}untracked file contents')
                 self.assertRegex(text, r'prune\.py[^|]{0,500}(7|[Ss]even) days')
+                self.assertRegex(text, r'prune\.py[^|]{0,500}ignored files[^.;]*neither saved nor listed')
+                self.assertRegex(text, r'prune\.py[^|]{0,900}only evidence directories directly inside the task directory')
                 self.assertNotRegex(text, r'keeps [^.]*unsaved work')
                 self.assertNotRegex(text, r'removes only rebuildable')
 
