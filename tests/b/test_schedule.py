@@ -18,8 +18,8 @@ def at(day, time):
 ADDED = at(4, "09:00")
 
 
-def due(table, now, added=ADDED, succeeded=None, failed=()):
-    return schedule.due(table, now, added, succeeded, failed)
+def due(table, now, added=ADDED, succeeded=None, failed=(), **more):
+    return schedule.due(table, now, added, succeeded, failed, **more)
 
 
 class DueTest(unittest.TestCase):
@@ -99,6 +99,31 @@ class DueTest(unittest.TestCase):
         failed = [at(12, "10:00"), at(12, "09:30"), at(12, "09:00")]
         self.assertEqual(due(HALF_HOURLY, at(12, "10:30"), succeeded=at(12, "09:40"), failed=failed), at(12, "10:30"))
         self.assertEqual(due(HALF_HOURLY, at(12, "10:30"), added=at(12, "10:10"), failed=failed), at(12, "10:30"))
+
+    def test_the_pause_of_a_broken_loop_grows_no_longer_than_two_hours(self):
+        failed = [at(12, time) for time in ("14:00", "12:00", "10:00", "09:30", "09:00")]
+        self.assertIsNone(due(HALF_HOURLY, at(12, "15:59"), failed=failed))
+        self.assertEqual(due(HALF_HOURLY, at(12, "16:00"), failed=failed), at(12, "16:00"))
+
+    def test_a_fixed_time_gets_one_try_during_the_pause_also_when_the_check_comes_late(self):
+        both = {"every_minutes": 30, "at": ["17:00"]}
+        failed = [at(12, time) for time in ("16:00", "10:00", "09:30", "09:00")]
+        self.assertIsNone(due(both, at(12, "16:59"), failed=failed))
+        for time in ("17:00", "17:40"):
+            self.assertIsNotNone(due(both, at(12, time), failed=failed), time)
+        self.assertIsNone(due(both, at(12, "18:59"), failed=[at(12, "17:00"), *failed]))
+
+    def test_the_first_time_of_a_day_gets_a_try_whatever_failed_in_the_night(self):
+        failed = [at(13, time) for time in ("08:50", "08:00", "02:30", "00:30")]
+        self.assertEqual(due(HALF_HOURLY, at(13, "09:00"), failed=failed), at(13, "09:00"))
+        self.assertEqual(due(HALF_HOURLY, at(13, "09:30"), failed=[at(13, "09:00"), *failed]), at(13, "09:30"))
+
+    def test_runs_by_hand_do_not_make_a_loop_broken(self):
+        by_hand = [at(12, "09:20"), at(12, "09:10")]
+        failed = [*by_hand, at(12, "09:00")]
+        self.assertIsNone(due(HALF_HOURLY, at(12, "10:00"), failed=[at(12, "09:30"), *failed]))
+        self.assertEqual(due(HALF_HOURLY, at(12, "10:00"), failed=[at(12, "09:30"), *failed], by_hand=by_hand),
+                         at(12, "10:00"))
 
 
 class NextTest(unittest.TestCase):

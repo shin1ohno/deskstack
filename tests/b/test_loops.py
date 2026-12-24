@@ -328,20 +328,63 @@ class MissedEveningTest(HalfHourlyCase):
         self.assertGreater(session.call_count, 1)
         self.assertLess(session.call_count, 10)
 
-    def test_a_loop_that_keeps_failing_starts_few_sessions_on_a_working_day_and_recovers(self):
-        self.state.at("2027-01-12T08:00:00+09:00")
+
+class OutageTest(HalfHourlyCase):
+    """The source fails for a while. Only the timer starts runs, every ten minutes."""
+
+    def outage(self, since, until, end):
+        """(the times of the tries that failed, the time of the first run that worked)"""
+        now, back = (clock.parse(f"2027-01-{moment}:00+09:00") for moment in (since, until))
+        self.state.at(clock.stamp(now - timedelta(minutes=10)))
         self.on_the_timetable()
-        now, end = clock.parse("2027-01-12T09:00:00+09:00"), clock.parse("2027-01-12T19:00:00+09:00")
-        with mock.patch.object(loops_cmd, "_session", side_effect=loops_cmd.Failed("no_result")) as session:
-            while now < end:
+        tries, worked = [], []
+
+        def session(_entry, run):
+            if clock.now() < back:
+                tries.append(clock.now().strftime("%H:%M"))
+                raise loops_cmd.Failed("no_result")
+            worked.append(clock.now().strftime("%d %H:%M"))
+            lease.finish("L1", run, "succeeded")
+
+        with mock.patch.object(loops_cmd, "_session", side_effect=session):
+            while not worked and now < clock.parse(f"2027-01-{end}:00+09:00"):
                 self.state.at(clock.stamp(now))
                 self.cli("run")
                 now += timedelta(minutes=10)
-        self.assertGreater(session.call_count, 2)
-        self.assertLess(session.call_count, 7)
-        self.assertEqual(self.cli("run", "L1")[0], 0)  # the owner repaired it and tried it by hand
-        self.state.at("2027-01-13T09:00:00+09:00")
-        self.assertEqual([r["state"] for r in self.cli("run")[1]["ran"]], ["succeeded"])
+        return tries, worked
+
+    def test_a_loop_that_fails_all_day_starts_few_sessions(self):
+        tries, _ = self.outage("12T09:00", "13T09:00", "12T19:00")
+        self.assertEqual(tries, ["09:00", "09:30", "10:00", "12:00", "14:00", "16:00", "17:00"])
+
+    def test_the_first_time_of_the_day_works_after_an_outage_in_the_evening_and_the_night(self):
+        self.assertEqual(self.outage("12T17:00", "13T08:45", "13T19:00")[1], ["13 09:00"])
+
+    def test_the_evening_run_works_after_an_outage_in_the_day(self):
+        self.assertEqual(self.outage("12T09:00", "12T16:05", "13T19:00")[1], ["12 17:00"])
+
+    def test_the_list_says_until_when_a_broken_loop_pauses(self):
+        self.outage("12T09:00", "13T09:00", "12T10:20")
+        row = self.cli("list")[1]["loops"][0]
+        self.assertEqual((row["paused_until"], row["next"]), (TUESDAY + "12:00:00+09:00",) * 2)
+        self.at("12:00")
+        self.assertIsNone(self.cli("list")[1]["loops"][0]["paused_until"])
+
+    def test_the_list_says_that_a_fixed_time_ends_the_pause(self):
+        self.outage("12T09:00", "13T09:00", "12T16:10")
+        self.assertEqual(self.cli("list")[1]["loops"][0]["paused_until"], TUESDAY + "17:00:00+09:00")
+
+    def test_runs_by_hand_that_fail_do_not_stop_the_timer(self):
+        self.outage("12T09:00", "13T09:00", "12T09:10")
+        self.behave("silent")
+        for moment in ("09:10", "09:15"):
+            self.at(moment)
+            self.assertEqual(self.cli("run", "L1")[0], 1)
+        self.at("09:20")
+        self.cli("end", "L1", "--run", str(self.cli("begin", "L1")[1]["run"]), "--failed")
+        for moment in ("09:30", "10:00"):
+            self.at(moment)
+            self.assertEqual(len(self.cli("run")[1]["ran"]), 1, moment)
 
 
 class EveningTimeTest(LoopsCase):
@@ -553,6 +596,10 @@ class FlushAfterRunTest(LoopsCase):
             self.assertEqual(digest_cmd.main(["flush"]), 0)
         return json.loads(out.getvalue())
 
+    @staticmethod
+    def meeting():
+        return notices.store.read_all("queue")[0]["recheck"]["ref"]
+
     def test_a_meeting_that_is_still_planned_is_told_with_the_time_of_the_read(self):
         out = self.flush("2027-01-12T17:10")
         self.assertEqual(out["lines"][1:], ["明日 10:00 Kite 公開判断: 読むだけ（新しい会議）（17:00 に読んだ予定）"])
@@ -580,6 +627,31 @@ class FlushAfterRunTest(LoopsCase):
     def test_a_failed_read_does_not_hide_the_one_before(self):
         self.read_again(calendar_answer(), mode="unreadable")
         self.assertIn("（17:00 に読んだ予定）", self.flush("2027-01-12T17:40")["lines"][1])
+
+    def test_a_page_that_cannot_be_read_does_not_hide_the_notices(self):
+        self.read_again(calendar_answer(("e1", "Kite 公開判断", "2027-01-13")))
+        newest = max((self.home / "stage" / "runs").iterdir(), key=lambda p: int(p.name))
+        [page] = [p for p in newest.glob("pages/*.json") if json.loads(p.read_text())["store"] == "calendar"]
+        for number, broken in enumerate(("{", "{}", "[]", None)):
+            with self.subTest(broken=broken):
+                if broken is None:  # a folder in its place: reading it is an OSError
+                    page.rename(page.with_suffix(".old"))
+                    page.mkdir()
+                else:
+                    page.write_text(broken)
+                notices.enqueue("L1", f"l1:broken-{number}", notices.state_hash(number), "evening", "会議",
+                                {"kind": "event_upcoming", "ref": self.meeting()})
+                self.assertIn("会議（17:00 に読んだ予定）", self.flush("2027-01-12T17:40")["lines"])
+
+    def test_the_time_is_that_of_the_read_that_held_the_meeting(self):
+        self.at("17:20")
+        begun = self.cli("begin", "L1")[1]
+        self.read_calendar(begun, calendar_answer(("e1", "Kite 公開判断", "2027-01-13")))
+        self.at("17:25")
+        later = {"startTime": "2027-01-20T00:00:00+09:00", "endTime": "2027-01-21T00:00:00+09:00"}
+        self.read_calendar({**begun, "reads": [{**begun["reads"][0], "input": later}]}, calendar_answer())
+        self.cli("end", "L1", "--run", str(begun["run"]))
+        self.assertIn("（17:20 に読んだ予定）", self.flush("2027-01-12T17:40")["lines"][1])
 
     def test_a_move_that_no_run_told_is_not_shown_as_checked(self):
         self.read_again(calendar_answer(("e1", "Kite 公開判断", "2027-01-13"), hour=15), mode="reads_only")
