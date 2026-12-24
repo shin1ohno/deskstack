@@ -1,7 +1,8 @@
-"""The shards of .github/workflows/cos.yml cover every test file and every mutant, and the verdicts fail closed.
+"""The shards of .github/workflows/cos.yml cover every test file and every mutant on both Python versions, and the
+verdicts fail closed.
 
-The required checks cos-ledger-tests and cos-placement-mutations only read the result of the shard jobs, so a shard
-missing from a matrix would let work that never ran pass as green.
+The required checks only read the result of the matrix jobs, so a shard or a version missing from a matrix would let
+work that never ran pass as green.
 """
 
 import collections
@@ -14,7 +15,8 @@ from tests import REPO_ROOT
 
 WORKFLOW = (REPO_ROOT / ".github/workflows/cos.yml").read_text(encoding="utf-8")
 SCRIPTS = REPO_ROOT / "skills/chief-of-staff/scripts"
-VERDICTS = {"cos-ledger-tests": "ledger-tests", "cos-placement-mutations": "mutations"}
+VERDICTS = {"cos-ledger-tests": "ledger-tests", "cos-ledger-conformance": "ledger-conformance",
+            "cos-placement-mutations": "mutations"}
 # {gate: (runner, its list of mutants, the key of a mutant's name)}
 GATES = {"placement": ("test_mutate_worker_placement", "GATES", "id"), "quota-agy": ("test_mutate_quota_agy", "MUTATIONS", 0)}
 
@@ -51,6 +53,16 @@ class Triggers(unittest.TestCase):
         self.assertIn("\non:\n  push:\n    branches: [main]\n  pull_request:\n\npermissions:\n", WORKFLOW)
 
 
+class PythonVersions(unittest.TestCase):
+    def test_every_matrix_job_runs_on_both_versions(self):
+        for name in VERDICTS.values():
+            text = job(name)
+            self.assertEqual(re.findall(r"^        python: (.*)$", text, re.M), ['["3.12", "3.9"]'], name)
+            self.assertEqual(re.findall(r"^          python-version: (.*)$", text, re.M), ["${{ matrix.python }}"], name)
+            # An exclude would drop a combination, and an include could change one.
+            self.assertNotRegex(text, r"(?m)^        (?:include|exclude):")
+
+
 class MutationShards(unittest.TestCase):
     def test_the_matrix_names_every_shard_of_both_gates_once(self):
         rows = matrix()
@@ -81,8 +93,8 @@ class MutationShards(unittest.TestCase):
         # A step whose condition names no gate is skipped, and a job of skipped steps is green.
         for gate, (name, _, _) in GATES.items():
             text = step(f"Chief of Staff {gate.replace('quota-agy', 'quota/agy')} mutation gate", job("mutations"))
-            self.assertEqual(re.findall(r"^        if: (.*)$", text, re.M), [f"matrix.gate == '{gate}'"])
-            self.assertIn("          SHARD: ${{ matrix.shard }}/${{ matrix.of }}\n", text)
+            self.assertEqual(re.findall(r"^        if: (.*)$", text, re.M), [f"matrix.part.gate == '{gate}'"])
+            self.assertIn("          SHARD: ${{ matrix.part.shard }}/${{ matrix.part.of }}\n", text)
             command = re.search(rf"python3 \S*/{name}\.py\"(?:.*\\\n)*.*\n", text).group(0)
             self.assertTrue(text.endswith(command), "the runner's exit status is not the step's")
             self.assertTrue(command.endswith(' --shard "$SHARD"\n'), command)
@@ -90,7 +102,7 @@ class MutationShards(unittest.TestCase):
 
 class LedgerShards(unittest.TestCase):
     def test_the_two_shards_run_every_test_file_once(self):
-        self.assertIn("\n      matrix:\n        shard: [1, 2]\n    steps:\n", job("ledger-tests"))
+        self.assertEqual(re.findall(r"^        shard: (.*)$", job("ledger-tests"), re.M), ["[1, 2]"])
         text = step("Chief of Staff task ledger regression suite", job("ledger-tests"))
         self.assertIn("          SHARD: ${{ matrix.shard }}\n", text)
         self.assertNotIn("        if:", text)
