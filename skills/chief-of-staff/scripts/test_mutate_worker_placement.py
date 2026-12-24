@@ -637,6 +637,17 @@ def shard(text):
     return slice(index - 1, None, count)
 
 
+# Mutants that an older Python cannot kill, with the version each needs. The test of G19-brief runs a hook suite of the
+# setup repository. Its listener expects TimeoutError from a socket timeout, which Python raises since 3.10. Before
+# that the listener stops, and the suite passes whatever the brief sends.
+NEEDS_PYTHON={'G19-brief':(3,10)}
+
+
+def left_out(rows,version=sys.version_info):
+    """The names of the rows that need a later Python than version."""
+    return [r['id'] for r in rows if tuple(version[:2])<NEEDS_PYTHON.get(r['id'],(0,))]
+
+
 def main():
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--output',required=True,type=Path)
@@ -649,6 +660,9 @@ def main():
     skill=Path(__file__).resolve().parents[1]
     repo=skill.parents[4]
     rows=[r for r in GATES if not args.gate or any(r['id'].startswith(g) for g in args.gate)][args.shard]
+    skipped=left_out(rows)
+    if skipped:print('left out, they need a later Python:',*skipped,flush=True)
+    rows=[r for r in rows if r['id'] not in skipped]
     if not rows:raise ValueError('no selected gates')
     template=args.output/'_template'
     # bin/test-claude-distribution (G23) also reads the vendored pstack cookbook (#1392).

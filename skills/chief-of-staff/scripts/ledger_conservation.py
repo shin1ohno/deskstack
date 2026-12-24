@@ -228,7 +228,9 @@ def c4_worker_facts(frozen_root, frozen, store):
                 want[(kind, number)] += count
                 totals[kind] += count
         want_read = Counter({number: count for (kind, number), count in facts.items() if kind == "read"})
-        if want != have or digests != have_digests or want_read != acked:
+        # An empty events file counts zero events. Before Python 3.10 a Counter with a zero count differs from one
+        # without the key; the unary plus drops the zero counts.
+        if +want != +have or digests != have_digests or +want_read != +acked:
             failures.append({"task": task_id})
         totals["state_files"] += len(digests)
         totals["read"] += sum(want_read.values())

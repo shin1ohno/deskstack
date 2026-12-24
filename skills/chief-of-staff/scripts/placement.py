@@ -19,12 +19,18 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import unicodedata
 import uuid
 from datetime import datetime, timezone
 
 import procid
+
+try:
+    import tomllib
+except ModuleNotFoundError:   # before Python 3.11: tomli/ beside this file is tomllib's origin, unmodified
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.append(str(Path(__file__).resolve().parent))
+    import tomli as tomllib
 
 LIMIT = 2 * 1024 * 1024
 DOC_LIMIT = 1024 * 1024

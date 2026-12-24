@@ -49,4 +49,10 @@ skills/chief-of-staff/scripts/sqlite_store.py
 skills/chief-of-staff/scripts/takeover.py
 skills/chief-of-staff/scripts/tasks.py
 skills/chief-of-staff/scripts/tasks_impl.py
+skills/chief-of-staff/scripts/tomli/LICENSE
+skills/chief-of-staff/scripts/tomli/__init__.py
+skills/chief-of-staff/scripts/tomli/_parser.py
+skills/chief-of-staff/scripts/tomli/_re.py
+skills/chief-of-staff/scripts/tomli/_types.py
+skills/chief-of-staff/scripts/tomli/py.typed
 skills/chief-of-staff/scripts/watch.py

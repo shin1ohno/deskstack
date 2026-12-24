@@ -1356,10 +1356,12 @@ class ConformanceCases:
 
     def test_the_month_is_the_utc_month_of_the_attempt(self):
         task_id = tid(0x50c)
-        self.attempted(task_id)
+        self.attempted(task_id, 5)
         for attempt, created, month in ((1, "2026-12-01T08:59:59+09:00", "2026-11"),
                                         (2, "2026-12-31T19:00:00-05:00", "2027-01"),
-                                        (3, "2026-12-01T00:00:00Z", "2026-12")):
+                                        (3, "2026-12-01T00:00:00Z", "2026-12"),
+                                        (4, "2026-10-01T00:00:00.5Z", "2026-10"),
+                                        (5, "2026-10-01T08:59:59.1234567+09:00", "2026-09")):
             with self.subTest(created=created):
                 record = skills_record(task_id, attempt, attempt_created_at=created)
                 self.ledger.skills_record(OWNER, record)

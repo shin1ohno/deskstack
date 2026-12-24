@@ -842,9 +842,9 @@ class PathSafetyTests(WorkerLedgerCase):
 
 
 class PythonVersionTests(unittest.TestCase):
-    """Review note N6: cosl needs 3.10+ (sigv4's PEP 604 annotations); an older interpreter gets one line, exit 3."""
+    """Review note N6: cosl needs 3.9+, the oldest supported Python; an older interpreter gets one line, exit 3."""
 
-    RUN = ("import runpy, sys; sys.version_info = (3, 9, 6, 'final', 0); sys.argv = [sys.argv[1], 'observe', "
+    RUN = ("import runpy, sys; sys.version_info = (3, 8, 20, 'final', 0); sys.argv = [sys.argv[1], 'observe', "
            "'--task-id', 'a1b2c3d4e5f60718', '--attempt', '1']; runpy.run_path(sys.argv[0], run_name='__main__')")
 
     def test_an_old_interpreter_exits_3_with_one_line(self):
@@ -853,13 +853,13 @@ class PythonVersionTests(unittest.TestCase):
                                   capture_output=True, timeout=30, env={"HOME": home, "PATH": "/usr/bin:/bin"})
             self.assertEqual(done.returncode, 3, done.stderr)
             self.assertEqual(done.stdout, "")
-            self.assertRegex(done.stderr, r"\Acosl: refused: Python 3\.10 or later is required; .+\n\Z")
+            self.assertRegex(done.stderr, r"\Acosl: refused: Python 3\.9 or later is required; .+\n\Z")
             self.assertEqual(os.listdir(home), [])
 
     def test_loading_it_as_a_module_raises_import_error_not_exit(self):
         loader = SourceFileLoader("cosl_old_python", str(COSL))
         module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        with mock.patch.object(sys, "version_info", (3, 9, 6, "final", 0)):
+        with mock.patch.object(sys, "version_info", (3, 8, 20, "final", 0)):
             with self.assertRaises(ImportError):
                 loader.exec_module(module)
 

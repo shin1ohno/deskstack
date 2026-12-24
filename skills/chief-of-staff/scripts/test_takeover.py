@@ -5,6 +5,7 @@ import json
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,15 @@ print(os.environ["FAKE_CALLER"])
 # remote_store.py and its imports are there for a ledger whose service is authoritative (M9).
 SKILL_COPY = ("takeover.py", "ledger_store.py", "placement.py", "procid.py", "remote_store.py", "ledger_client.py",
               "ledger_model.py", "ledger_core.py", "item_store.py", "lambda_handler.py", "sigv4.py", "aws_creds.py")
+
+
+def copy_skill(directory):
+    """SKILL_COPY in directory, with tomli/ for placement.py on a Python without tomllib."""
+    for name in SKILL_COPY:
+        (directory / name).write_text((SCRIPTS / name).read_text())
+    shutil.copytree(SCRIPTS / "tomli", directory / "tomli", ignore=shutil.ignore_patterns("__pycache__"))
+
+
 INJECTOR = """import os, pathlib, sys, time
 if sys.argv[1] == "handoff":
     counter = pathlib.Path(os.environ["INJECT_COUNTER"])
@@ -231,8 +241,7 @@ class TakeoverTest(unittest.TestCase):
         """Copy takeover.py beside a tasks.py wrapper that breaks the second handoff."""
         directory = Path(self.tmp.name) / f"inject-{mode}"
         directory.mkdir()
-        for name in SKILL_COPY:
-            (directory / name).write_text((SCRIPTS / name).read_text())
+        copy_skill(directory)
         (directory / "tasks.py").write_text(INJECTOR)
         self.env.pop("PYTHONPATH", None)
         self.env.update(REAL_TASKS=str(SCRIPTS / "tasks.py"), INJECT_MODE=mode, INJECT_AT="2",
@@ -564,8 +573,7 @@ class RetirementDueTakeoverTest(unittest.TestCase):
         skill, bindir = self.base / "skill", self.base / "bin"
         skill.mkdir()
         bindir.mkdir()
-        for name in SKILL_COPY:
-            (skill / name).write_text((SCRIPTS / name).read_text())
+        copy_skill(skill)
         (skill / "tasks.py").write_text(RETIRABLE_WRAPPER)
         (bindir / "hc").write_text(OWNER_HC)
         (bindir / "hc").chmod(0o755)
