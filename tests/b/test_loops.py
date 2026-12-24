@@ -146,7 +146,7 @@ class RunTest(LoopsCase):
         self.at("17:00")
         self.cli("run")
         self.assertEqual(list((self.home / "stage").glob("runs/*/bodies")), [])
-        self.assertEqual(len(list((self.home / "stage").glob("runs/*/pages/*.json"))), 2)
+        self.assertEqual(len(list((self.home / "stage").glob("runs/*/pages/*.json"))), len(l1.reads(clock.now())))
 
     def test_the_session_gets_the_checked_permissions_an_empty_folder_and_its_number(self):
         self.on_the_timetable()
@@ -755,14 +755,116 @@ class FlushAfterRunTest(LoopsCase):
         self.assertIn("（今の状態は未確認）", out["lines"][1])
 
 
+def weekly(*days, texts=(), **kw):
+    """Meetings of one series, a day each, with the invitation text of `texts` in the same order."""
+    answer = calendar_answer(*((f"k{day}", "Kite 定例", day) for day in days), **kw)
+    for at, row in enumerate(answer["events"]):
+        row.update(recurringEventId="kite", description=texts[at] if texts else "進み具合")
+    return answer
+
+
+class PastDaysTest(LoopsCase):
+    """One event that may not be read hides its day. The run goes on without that day, unless it has to know it."""
+
+    LINE = "L1: 予定を読めなかった日があります: {}。その日より前の回とは比べていません"
+
+    def setUp(self):
+        super().setUp()
+        self.at("17:00")
+        (self.fake / "calendar.json").write_text(json.dumps(weekly("2027-01-06", "2027-01-13")))
+
+    def block(self, how="fails", *days):
+        (self.fake / "blocked.json").write_text(json.dumps({day: how for day in days}))
+
+    def run_loop(self, moment="17:00"):
+        self.at(moment)
+        code, out = self.cli("run", "L1")
+        self.assertEqual((code, out["ran"][0]["state"]), (0, "succeeded"))
+        doc = self.document("2027-01-13")
+        return doc["missing_days"], [(row["class"], row["why"]) for row in doc["triage"]]
+
+    @staticmethod
+    def lines():
+        return [q["line"] for q in notices.store.read_all("queue") if "line" in q]
+
+    def test_with_every_day_read_nothing_is_missing(self):
+        self.assertEqual(self.run_loop(), ([], [("no_brief", "unchanged_recurring")]))
+        self.assertEqual(self.lines(), [])
+
+    def test_a_missing_day_after_the_earlier_meeting_leaves_the_comparison_open(self):
+        for how in ("fails", "silent"):
+            with self.subTest(how):
+                self.block(how, "2027-01-08")
+                self.assertEqual(self.run_loop(), (["2027-01-08"], [("read_only", "unknown")]))
+        self.assertEqual(self.lines(), ["明日 10:00 Kite 定例: 読むだけ（前回と比べられない）", self.LINE.format("01/08")])
+
+    def test_a_missing_day_that_may_hold_the_earlier_meeting_leaves_the_comparison_open(self):
+        self.block("silent", "2027-01-06")
+        self.assertEqual(self.run_loop(), (["2027-01-06"], [("read_only", "unknown")]))
+
+    def test_a_missing_day_before_the_earlier_meeting_changes_no_comparison(self):
+        self.block("fails", "2027-01-05")
+        self.assertEqual(self.run_loop(), (["2027-01-05"], [("no_brief", "unchanged_recurring")]))
+        self.assertEqual(self.lines(), [self.LINE.format("01/05")])
+
+    def test_a_day_that_the_run_needs_may_not_be_missing(self):
+        for day in ("2027-01-12", "2027-01-13"):
+            for how in ("fails", "silent"):
+                with self.subTest(day=day, how=how):
+                    self.block(how, day)
+                    code, out = self.cli("run", "L1")
+                    self.assertEqual((code, out["ran"][0]["reason"]), (1, "no_result"))
+        self.assertEqual((self.lines(), (self.home / "briefs" / "2027-01-13").exists()), ([], False))
+
+    def test_the_owner_hears_once_of_each_set_of_missing_days(self):
+        (self.fake / "calendar.json").write_text(json.dumps(calendar_answer()))
+        shown = []
+        for moment, days in (("17:00", ["2027-01-04", "2027-01-08"]), ("17:10", ["2027-01-04", "2027-01-08"]),
+                             ("17:20", ["2027-01-08"]), ("17:30", ["2027-01-04", "2027-01-08"]), ("17:40", [])):
+            self.block("fails", *days)
+            self.run_loop(moment)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(digest_cmd.main(["flush"]), 0)
+            shown += json.loads(out.getvalue())["lines"][1:]
+        self.assertEqual(shown, [self.LINE.format("01/04、01/08"), self.LINE.format("01/08")])
+
+    def test_a_session_with_the_owner_is_told_too(self):
+        begun = self.cli("begin", "L1")[1]
+        self.read_calendar(begun, calendar_answer())  # only the read that the run needs
+        code, out = self.tick(begun)
+        self.assertEqual((code, len(out["missing_days"])), (0, 14))
+        told = io.StringIO()
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(begun["run"])}), contextlib.redirect_stdout(told):
+            self.assertEqual(l1_cmd.main(["notify"]), 0)
+        [notice] = json.loads(told.getvalue())["notices"]
+        self.assertIn("12/29、12/30", notice["line"])
+        self.assertEqual(self.tick(begun)[1]["planned_notices"], [])
+
+    def test_a_flush_does_not_compare_over_a_missing_day_either(self):
+        (self.fake / "calendar.json").write_text(json.dumps(weekly("2027-01-06", "2027-01-13", texts=("a", "b"))))
+        self.block("fails", "2027-01-08")
+        self.run_loop()
+        self.at("17:20")
+        begun = self.cli("begin", "L1")[1]
+        moved = weekly("2027-01-13", texts="b", hour=15)
+        moved["events"] += weekly("2027-01-06", texts="a")["events"]
+        self.read_calendar(begun, moved)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": str(begun["run"])}), contextlib.redirect_stdout(out):
+            self.assertEqual(digest_cmd.main(["flush"]), 0)
+        self.assertIn("明日 15:00 Kite 定例: 読むだけ（前回と比べられない）", json.loads(out.getvalue())["lines"])
+
+
 class ReadsTest(LoopsCase):
     """The reads that the sessions are told to do are enough for the harness connector to call them complete."""
 
     def test_the_reads_cover_what_the_tick_asks(self):
         self.state.at("2027-01-15T17:00:00+09:00")  # Friday: the next working day is Monday
-        reads = {r["tool"]: r["input"] for r in l1.reads(l1_cmd.clock.now())}
-        self.assertEqual(reads["mcp__claude_ai_Google_Calendar__list_events"],
-                         {"startTime": "2027-01-01T00:00:00+09:00", "endTime": "2027-01-19T00:00:00+09:00"})
+        needed, *past = [r["input"] for r in l1.reads(l1_cmd.clock.now()) if r["tool"].endswith("__list_events")]
+        self.assertEqual(needed, {"startTime": "2027-01-15T00:00:00+09:00", "endTime": "2027-01-19T00:00:00+09:00"})
+        self.assertEqual(sorted((r["startTime"][:10], r["endTime"][:10]) for r in past),
+                         [(f"2027-01-{day:02d}", f"2027-01-{day + 1:02d}") for day in range(1, 15)])
         (self.fake / "calendar.json").write_text(json.dumps(calendar_answer(("e1", "Kite 公開判断", "2027-01-18"))))
         code, out = self.cli("run", "L1")
         self.assertEqual((code, out["ran"][0]["state"]), (0, "succeeded"))

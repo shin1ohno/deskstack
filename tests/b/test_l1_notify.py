@@ -22,6 +22,22 @@ def views_at(records, moment, day):
     return views
 
 
+class UnknownComparisonTest(unittest.TestCase):
+    def test_a_told_meeting_is_not_told_again_because_a_day_became_unreadable(self):
+        now = clock.parse("2027-01-12T17:00:00+09:00")
+        records = [event("a", "2027-01-06T10:00:00+09:00", "2027-01-06T11:00:00+09:00", "定例", series="s-a"),
+                   event("b", "2027-01-13T10:00:00+09:00", "2027-01-13T11:00:00+09:00", "定例", series="s-a",
+                         description="新しい議題")]
+        with StateDir(now.isoformat()):
+            views = views_at(records, now.isoformat(), "2027-01-13")
+            l1.record_plan(l1.notify_plan(views, now), open_session=True)
+            told = {view["event_id"]: view["facts"] for view in views}
+            later = l1.classify_events(records, now, "2027-01-13", [now.date().replace(day=8)])
+            l1.triage(later)
+            self.assertEqual((views[0]["class"], later[0]["class"]), ("prepare", "read_only"))
+            self.assertEqual(l1.notify_plan(later, now, previous_facts=told), [])
+
+
 class NotifyPlanTest(unittest.TestCase):
     def test_tomorrow_is_told_only_in_the_evening_batch(self):
         with StateDir("2027-01-12T10:00:00+09:00"):
