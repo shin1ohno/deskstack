@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from tests.a import HomeTestCase
+from tests.a import HomeTestCase, fake_os
 from deskstack import board, connectors, journal, ledger, store
 from deskstack.commands import board as board_cmd
 from deskstack.commands import decide as decide_cmd
@@ -39,11 +39,13 @@ class RunNumberTest(HomeTestCase):
         registry = mock.patch.dict(connectors.REGISTRY, {"fake": "tests.a.stub_connector:StubConnector"})
         registry.start()
         self.addCleanup(registry.stop)
-        (Path(self.home) / "config.json").write_text(json.dumps({"connector": "fake", "cos": {"board_rb": "/nowhere/board.rb"}}))
+        (Path(self.home) / "config.json").write_text(json.dumps(
+            {"connector": "harness", "cos": {"board_rb": "/nowhere/board.rb"}}))
+        fake_os.replace_for(self)
         self.item = ledger.open_item("tracking", "追跡")
         ledger.close(self.item, "completed")
         self.assertEqual(self.cli(env_cmd, "probe")[0], 0)
-        self.assertEqual(self.cli(setup_cmd, "approve", "--loops", "L1", "--source-ref", "前の会話")[0], 0)
+        self.assertEqual(self.cli(setup_cmd, "approve", "--source-ref", "前の会話")[0], 0)
         entry = json.dumps(journal.begin("user", subject="調べもの"))
         self.writes = (
             (decide_cmd, "record", "--decision", "案Aで進める", "--reason", "早い", "--source-kind", "conversation",
@@ -51,8 +53,9 @@ class RunNumberTest(HomeTestCase):
             (journal_cmd, "end", "--entry", entry, "--lane", "direct"),
             (env_cmd, "probe"),
             (setup_cmd, "ask"),
-            (setup_cmd, "approve", "--loops", "L1", "--source-ref", "今の会話"),
+            (setup_cmd, "approve", "--source-ref", "今の会話"),
             (setup_cmd, "register"),
+            (setup_cmd, "unregister"),
             (board_cmd, "--fold", self.item),
             (board_cmd, "--format", "agent-board-html"),
         )

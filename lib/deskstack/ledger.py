@@ -30,7 +30,13 @@ Where the items live (contracts/board.md, "Item records"):
   (ledger_store.open_items: `<root>/items/events.jsonl` or the root's SQLite store, plus the item
   mirror when the Chief of Staff client config enables one for that root). New items open there.
   `ledger.jsonl` is still read, and an item that only `ledger.jsonl` holds keeps its events there.
-  The root must exist; it is never created here.
+  When both hold an item the unified record wins, and a change that only `ledger.jsonl` holds is an
+  error, never hidden. The root must exist; it is never created here.
+
+`migrate` moves the items from the first place to the second. `DESKSTACK_HOME/ledger-root.json` names
+one item that the unified ledger holds, so that a config.json without the root, or with another
+directory as root, is an error too. `migrate` writes that file, and so does the first command that finds
+an item of ledger.jsonl in the unified ledger.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -62,6 +69,9 @@ MUTABLE = model.ITEM_MUTABLE
 ROW_VERSION = 2
 ROW_KEYS = ("v", "record", "at", "op", "item_id", "seq")
 
+BINDING = "ledger-root.json"         # {"v": 1, "root": <path>, "item_id": <an item the unified ledger holds>}
+ARCHIVE = "ledger.jsonl.migrated"    # ledger.jsonl after `migrate`, byte for byte
+
 
 class LedgerError(ValueError):
     """The event breaks the ledger's rules. `gate` names the gate, when one applies."""
@@ -77,6 +87,10 @@ class UnknownItem(LedgerError):
 
 class ClosedItem(LedgerError):
     """The item was closed; a closed item takes no further event."""
+
+
+class _Moved(Exception):
+    """The unified ledger took the item over while this write waited for the lock of ledger.jsonl."""
 
 
 def _clean(fields: dict) -> dict:
@@ -137,17 +151,21 @@ def _check_row(row: dict) -> None:
 
 
 class _Rows:
-    """DESKSTACK_HOME/ledger.jsonl as the item store of an ItemLedger: lock, item_events, append."""
+    """DESKSTACK_HOME/ledger.jsonl as the item store of an ItemLedger: lock, item_events, append.
+
+    The store was chosen for `item_id` (None: a new item) before the lock was held, and `migrate` may have
+    held it since. So the choice is made again under the lock, and _Moved says that it changed.
+    """
+
+    def __init__(self, item_id: str | None):
+        self.item_id = item_id
 
     @contextmanager
     def lock(self):
-        import fcntl
-        fd = os.open(store.home() / "ledger.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+        with store.lock("ledger"):
+            if _unified_holder(self.item_id) is not None:
+                raise _Moved
             yield
-        finally:
-            os.close(fd)
 
     def item_events(self, item_id: str | None = None) -> list[dict]:
         events = row_events(store.read_all("ledger"))
@@ -162,55 +180,190 @@ class _Rows:
 
 # ------------------------------------------------------------------ the stores
 
-def unified_root() -> Path | None:
-    """The unified ledger root named by config.json `ledger.root` (resolved), or None (the default)."""
+def _config() -> dict:
     target = store.home() / "config.json"
     config = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
-    section = config.get("ledger") if isinstance(config, dict) else None
+    return config if isinstance(config, dict) else {}
+
+
+def _root_path(root, name: str) -> Path:
+    if not isinstance(root, str) or not Path(root).is_absolute():
+        raise LedgerError(f"{name} must be an absolute path")
+    if not Path(root).is_dir():
+        raise LedgerError(f"{name} {root} is not a directory; mount it, or name the directory of the unified ledger")
+    return Path(root).resolve()
+
+
+def _configured_root() -> Path | None:
+    section = _config().get("ledger")
     if section is None:
         return None
-    root = section.get("root") if isinstance(section, dict) else None
-    if not isinstance(root, str) or not Path(root).is_absolute():
-        raise LedgerError("config.json ledger.root must be an absolute path")
-    if not Path(root).is_dir():
-        raise LedgerError(f"config.json ledger.root {root} is not a directory")
-    return Path(root).resolve()
+    return _root_path(section.get("root") if isinstance(section, dict) else None, "config.json ledger.root")
+
+
+def _binding() -> dict | None:
+    """What ledger-root.json says, or None while no item of this state directory is known to be in a unified ledger."""
+    target = store.home() / BINDING
+    try:
+        held = json.loads(target.read_text(encoding="utf-8"))
+        return {"root": held["root"], "item_id": held["item_id"]}
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError):
+        raise LedgerError(f"{target} is not a ledger binding") from None
+
+
+def _bind(root: Path, item_id: str) -> None:
+    """Record that the unified ledger at root holds item_id. Item events are never deleted, so one item is enough."""
+    if _binding() is not None:
+        return
+    target = store.home() / BINDING
+    try:
+        _save_json(target, {"v": 1, "root": str(root), "item_id": item_id})
+    except OSError as exc:
+        raise LedgerError(f"cannot write {target}, which guards against a lost ledger.root: {exc}") from None
+
+
+def _bind_shared(root: Path, rows: dict[str, list[dict]], unified: dict[str, list[dict]]) -> None:
+    """Bind to root when it holds an item of ledger.jsonl: the import may have been made without `migrate`.
+
+    The same open event on both sides shows it. The same id alone does not: another ledger can have drawn it.
+    """
+    shared = next((item_id for item_id, mine in rows.items() if unified.get(item_id, [None])[0] == mine[0]), None)
+    if shared is not None:
+        _bind(root, shared)
+
+
+def _bind_written(root: Path, item_id: str) -> None:
+    """Bind to root for a write to item_id there, unless ledger.jsonl holds items: then only _bind_shared may.
+
+    A root that holds none of the items of ledger.jsonl may be the wrong one.
+    """
+    if not store.read_all("ledger"):
+        _bind(root, item_id)
+
+
+def _save_json(target: Path, value: dict) -> None:
+    """Replace a JSON file in one step, also across a power cut; its mode stays, and a new file gets 0600."""
+    target = target.resolve()  # a config.json that is a link stays one
+    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    fd, temp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if target.exists():
+                os.fchmod(handle.fileno(), target.stat().st_mode & 0o777)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, target)
+    except BaseException:
+        os.unlink(temp)
+        raise
+    folder = os.open(target.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def unified_root() -> Path | None:
+    """The unified ledger root named by config.json `ledger.root` (resolved), or None (the default).
+
+    LedgerError when config.json names none although a unified ledger holds items of this state directory:
+    what ledger.jsonl says about them is out of date.
+    """
+    held = _binding()  # before config.json: `migrate` writes it after config.json
+    root = _configured_root()
+    if root is None and held is not None:
+        raise LedgerError(f"config.json names no ledger.root, but the unified ledger at {held['root']} holds this "
+                          f"state directory's items; set ledger.root again. To start a new ledger instead, move "
+                          f"{store.home() / BINDING} away")
+    return root
+
+
+@contextmanager
+def _unified_errors(root: Path):
+    try:
+        yield
+    except LedgerError:
+        raise
+    except (model.LedgerError, ValueError, OSError) as exc:
+        raise LedgerError(f"unified ledger {root}: {exc}") from None
 
 
 def _unified_ledger(root: Path):
     import ledger_store
 
-    try:
+    with _unified_errors(root):
         return ledger_store.open_items(root)
-    except (ledger_store.ConfigError, OSError) as exc:
-        raise LedgerError(f"unified ledger {root}: {exc}") from None
 
 
-def _unified_items(root: Path) -> dict[str, dict]:
-    try:
-        return _unified_ledger(root).items()
-    except (model.LedgerError, ValueError, OSError) as exc:
-        if isinstance(exc, LedgerError):
-            raise
-        raise LedgerError(f"unified ledger {root}: {exc}") from None
+def _unified_events(root: Path) -> list[dict]:
+    """Every item event of the unified ledger at root; LedgerError when it is not the ledger that holds our items."""
+    held = _binding()  # before the events: a new item is bound after its event is written
+    with _unified_errors(root):
+        events = _unified_ledger(root).events()
+    if held is not None and all(event["item_id"] != held["item_id"] for event in events):
+        raise LedgerError(f"unified ledger {root} does not hold item {held['item_id']}, which this state directory's "
+                          f"ledger at {held['root']} holds: the root is wrong or not mounted. Mount it, or set "
+                          f"ledger.root in config.json to the ledger that holds the item. To start a new ledger "
+                          f"instead, move {store.home() / BINDING} away")
+    return events
 
 
-def _ledger_for(item_id: str | None):
-    """The ItemLedger that holds item_id (None: where a new item opens)."""
+def _by_item(events: list[dict]) -> dict[str, list[dict]]:
+    grouped: dict[str, list[dict]] = {}
+    for event in events:
+        grouped.setdefault(event["item_id"], []).append(event)
+    return grouped
+
+
+def _is_ahead(rows: list[dict], unified: list[dict]) -> bool:
+    """Whether ledger.jsonl's events of one item hold a change that the unified ledger's events lack.
+
+    Both sides start with the same open when the item was imported; every row must then be there. Two
+    different opens are two records under one id, and rows older than the unified open change nothing in it.
+    """
+    if rows[0] == unified[0]:
+        return unified[:len(rows)] != rows
+    opened = clock.parse(unified[0]["at"])
+    return any(clock.parse(row["at"]) >= opened for row in rows)
+
+
+def _unified_holder(item_id: str | None):
+    """The unified ItemLedger when it holds item_id (None: when new items open there), else None."""
+    root = unified_root()
+    if root is None:
+        return None
+    unified = _unified_ledger(root)
+    with _unified_errors(root):
+        return unified if item_id is None or unified.item(item_id) is not None else None
+
+
+def _write_to_holder(item_id: str | None, write):
     import ledger_core
 
-    root = unified_root()
-    if root is not None:
-        unified = _unified_ledger(root)
-        if item_id is None or unified.item(item_id) is not None:
-            return unified
-    return ledger_core.ItemLedger(_Rows())
+    unified = _unified_holder(item_id)
+    if unified is None:
+        try:
+            return write(ledger_core.ItemLedger(_Rows(item_id)))
+        except _Moved:
+            unified = _unified_holder(item_id)
+    root = unified.store.root
+    if item_id is not None:
+        # Before the write, so that a stop in between leaves no change without a binding. While ledger.jsonl
+        # holds items and the root none of them, there is no binding at all (contracts/board.md, "Lost root").
+        _bind_written(root, item_id)
+        return write(unified)
+    after = write(unified)
+    _bind_written(root, after["item_id"])  # after the write: the unified ledger must hold the item that is named
+    return after
 
 
 def _write(item_id: str | None, write):
     """Run one ItemLedger write; the kernel's refusals become this module's errors."""
     try:
-        return write(_ledger_for(item_id))
+        return _write_to_holder(item_id, write)
     except model.UnknownItem as exc:
         raise UnknownItem(str(exc)) from None
     except model.ClosedItem as exc:
@@ -223,6 +376,78 @@ def _write(item_id: str | None, write):
         if isinstance(exc, LedgerError):
             raise
         raise LedgerError(str(exc)) from None
+
+
+# ------------------------------------------------------------------ the switch to the unified ledger
+
+def migrate(root: str | None = None, keep_unified: list[str] | None = None) -> dict:
+    """Move the items of ledger.jsonl into the unified ledger at `root` and make config.json name it.
+
+    `root` may be left out when config.json names it already. The lock of ledger.jsonl and the unified
+    ledger's lock are held throughout, so a concurrent write lands before the move and moves along, or waits
+    and then goes to the unified ledger. Only what the unified ledger lacks is appended, and ledger.jsonl is
+    renamed (ARCHIVE) last, so a run that stopped anywhere is finished by the next one.
+
+    An item that changed on both sides after an earlier import stops the move before any item is written, and
+    so do two different items under one id. For the items in `keep_unified` the unified record stands; their
+    rows remain in the archive.
+    """
+    import ledger_import
+
+    source = store.path("ledger")
+    with store.lock("ledger"):
+        named = _configured_root()
+        target = named if root is None else _root_path(root, "the unified ledger root")
+        if target is None:
+            raise LedgerError("config.json names no ledger.root; name the unified ledger with --root")
+        if named not in (None, target):
+            raise LedgerError(f"config.json ledger.root is {named} already; items there would be left behind")
+        text = source.read_text(encoding="utf-8") if source.exists() else ""
+        try:
+            rows, skipped = ledger_import.secretary_item_events([line for line in text.split("\n") if line.strip()])
+        except model.LedgerError as exc:
+            raise LedgerError(f"ledger.jsonl: {exc}") from None
+        log = _unified_ledger(target).store
+        with _unified_errors(target), log.lock():
+            mine_by_item, unified = _by_item(rows), _by_item(_unified_events(target))
+            if named is not None:  # also when the move is refused below
+                _bind_shared(target, mine_by_item, unified)
+            kept, conflicts = [], []
+            for item_id, mine in mine_by_item.items():
+                held = unified.get(item_id, [])
+                if held[:len(mine)] == mine:
+                    continue
+                if held and item_id in (keep_unified or []):
+                    kept.append(item_id)
+                elif mine[:len(held)] != held:
+                    conflicts.append(item_id)
+            if conflicts:
+                raise LedgerError("changed both in ledger.jsonl and in the unified ledger, or two different items "
+                                  f"under one id: {', '.join(conflicts)}; nothing was moved. "
+                                  "To let the unified record stand, repeat with "
+                                  + " ".join(f"--keep-unified {item_id}" for item_id in conflicts))
+            missing = [row for row in rows
+                       if row["item_id"] not in kept and row["seq"] > len(unified.get(row["item_id"], []))]
+            for event in missing:
+                log.append_item_event(event, event["seq"] - 1)
+            if named is None:  # before the rename: without either, no place would hold the items
+                _save_json(store.home() / "config.json", {**_config(), "ledger": {"root": root}})
+            holds = [*unified, *(event["item_id"] for event in missing)]
+            if holds:
+                _bind(target, holds[0])
+            archive = _archive(source) if source.exists() else None
+    return {"root": str(target), "events": len(missing), "items": len({event["item_id"] for event in missing}),
+            "skipped": skipped, "kept_unified": kept, "archive": archive}
+
+
+def _archive(source: Path) -> str:
+    """Rename ledger.jsonl to the first free archive name; no line is changed or removed."""
+    target, number = source.with_name(ARCHIVE), 1
+    while target.exists():
+        number += 1
+        target = source.with_name(f"{ARCHIVE}-{number}")
+    os.rename(source, target)
+    return str(target)
 
 
 # ------------------------------------------------------------------ writes
@@ -242,10 +467,16 @@ def _fresh_id() -> str:
     Ids carry only 16 random bits per day, so a busy day can draw one twice;
     a reused id would merge two items in the fold.
     """
-    taken = {event["item_id"] for event in store.read_all("ledger")}
+    rows = store.read_all("ledger")
+    taken = {row["item_id"] for row in rows}
     root = unified_root()
     if root is not None:
-        taken.update(_unified_items(root))
+        unified = _by_item(_unified_events(root))
+        try:
+            _bind_shared(root, _by_item(row_events(rows)), unified)
+        except model.LedgerError as exc:  # a row whose fields the kernel refuses
+            raise LedgerError(f"ledger.jsonl: {exc}") from None
+        taken.update(unified)
     for _ in range(64):
         candidate = ids.new("it")
         if candidate not in taken:
@@ -347,19 +578,30 @@ def fold(events: list[dict] | None = None) -> dict[str, dict]:
     """Current state of every item: item_id -> fields plus opened_at, updated_at, closed.
 
     `events` are rows of ledger.jsonl (version 1 or 2); without them the ledger is read:
-    ledger.jsonl, then the unified ledger when config.json names one, whose items win.
+    ledger.jsonl, then the unified ledger when config.json names one, whose items win. LedgerError
+    names the items when ledger.jsonl holds a change to them that the unified ledger lacks.
     Rows the fold ignores (after a close, for unknown items) are skipped, so a
     hand-edited file is read safely.
     """
-    rows = store.read_all("ledger") if events is None else events
+    rows = store.read_all("ledger") if events is None else events  # before config.json: `migrate` renames it last
     try:
-        items = model.project_items(row_events(rows))
+        row_log = row_events(rows)
+        items = model.project_items(row_log)
     except model.LedgerError as exc:  # a row whose fields the kernel refuses
         raise LedgerError(f"ledger.jsonl: {exc}") from None
-    if events is None:
-        root = unified_root()
-        if root is not None:
-            items.update(_unified_items(root))
+    root = unified_root() if events is None else None
+    if root is None:
+        return items
+    unified_log = _unified_events(root)
+    mine_by_item, unified = _by_item(row_log), _by_item(unified_log)
+    _bind_shared(root, mine_by_item, unified)
+    ahead = [item_id for item_id, mine in mine_by_item.items()
+             if item_id in unified and _is_ahead(mine, unified[item_id])]
+    if ahead:
+        raise LedgerError(f"ledger.jsonl holds changes that the unified ledger lacks: {', '.join(ahead)}; "
+                          "move them with: deskstack ledger migrate")
+    with _unified_errors(root):
+        items.update(model.project_items(unified_log))
     return items
 
 

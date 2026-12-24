@@ -19,7 +19,7 @@ import sys
 from functools import lru_cache
 
 from deskstack import clock, contracts, store
-from deskstack.connectors import CONFIGURE, STORES, ConnectorUnavailable, open_connector
+from deskstack.connectors import CONFIGURE, STORES, ConnectorUnavailable, harness, open_connector
 from deskstack.contracts import REPO_ROOT
 
 EXTRA_SOURCES = ("minutes", "team_share")
@@ -68,19 +68,28 @@ def loop_candidates(sources: dict[str, bool]) -> list[dict]:
     return result
 
 
+def _available(store_name: str, conn: dict) -> bool:
+    """Whether a run can read this store.
+
+    The harness connector holds records only while a run is open, so here it counts what the connector can
+    serve. Each run checks the connection itself when it starts (`not_connected`).
+    """
+    if conn["connector"] == "harness":
+        return store_name in conn["sources"] and any(store_name == served for served, _ in harness.TOOLS.values())
+    try:
+        open_connector(store_name, conn)
+    except ConnectorUnavailable:
+        return False
+    return True
+
+
 def probe(config: dict | None = None) -> dict:
     """A fresh env record. Keeps the approval and watch period of the last one."""
     config = user_config() if config is None else config
     conn = connector_config(config)
     if conn["connector"] is None:
         print(f"deskstack: {CONFIGURE}", file=sys.stderr)
-    sources: dict[str, bool] = {}
-    for name in STORES:
-        try:
-            open_connector(name, conn)
-            sources[name] = True
-        except ConnectorUnavailable:
-            sources[name] = False
+    sources = {name: _available(name, conn) for name in STORES}
     for name in EXTRA_SOURCES:
         sources[name] = name in config.get("extra_sources", [])
     env = {

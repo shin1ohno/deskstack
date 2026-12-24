@@ -2,19 +2,29 @@
 
 初めての `/secretary`（`DESKSTACK_HOME/env.json` がないとき）、または `/secretary setup` で行います。
 
-1. `deskstack loops begin L1` で run を始め、返ってきた `run` の番号を控える。手順4まで、`deskstack` コマンドの前に `DESKSTACK_RUN=<run>` を付ける。終了コード3なら L1 の別の run が動いているので、そう1行伝えて止まる。`reads` が空なら手順3へ進む。
-2. カレンダーを読んで保存する。`setup ask` は、開いている run がカレンダーの読み取りを保存しているあいだだけ L1 を勧める。
-   - `reads` のうちカレンダーの呼び出しを、書かれた `input` のまま行う。答えに次のページがあれば、同じ `input` に `pageToken` を足して読む。
-   - 答えごとに `{"tool_name": "<reads の tool>", "tool_input": <使った input>, "tool_response": <ツールの答え>}` を自分だけが読めるファイルに書き、`deskstack ingest save < <ファイル>` で保存する。保存したらファイルを消す。
-   - ツールがないか読めないときは、`deskstack ingest fail --store calendar --reason not_connected`（エラーなら `tool_error`）を呼び、カレンダーを読めなかったと1行で伝えて手順3へ進む。
-3. `deskstack setup ask` を呼ぶ。環境（使える情報源、承認済みのモデル、ハーネスのモデル）を調べて `env.json` に書き、問いを1つ返す。
-4. 問いを出す前に `deskstack loops end L1 --failed` で run を終える。読んだ本文が消え、返事を待つあいだ L1 をふさがない。L1 の仕事はしていないので `--failed` を付ける。
-5. 返ってきた `question` と `options` を、ハーネスの質問ツールでそのまま出す。`missing` があれば、どのループが何の情報源がなくて使えないかを1行ずつ添える。`configure` があれば、情報源がまだ設定されていないので、その文を問いの前にそのまま伝える。利用者が設定したら手順1からやり直す。
-6. 利用者が L1 を始める案を選んだら `deskstack setup approve --loops L1 --source-ref "<この会話のどこか>"` で承認を記録する。判断ログに残り、2週間の見守り期間が始まる。
-7. `deskstack setup register` でループの登録コマンドを下書きにする。登録は利用者が行う。secretary は `/loop` もスケジュールも自分で登録しない。
-8. ガードレールの設定は `deskstack setup settings` が出す。利用者の設定ファイルには書かず、出力を見せて、適用するかを利用者に任せる。
+1. `deskstack setup ask` を呼ぶ。環境（使える情報源、承認済みのモデル、ハーネスのモデル）を調べて `env.json` に書き、問いを1つ返す。
+   `config.json` の `connector` が `harness` でなければ、本物の予定は読めない。先に、`DESKSTACK_HOME/config.json` に `"connector": "harness"` を書くよう利用者に伝える。
+2. 返ってきた `question` と `options` を、ハーネスの質問ツールでそのまま出す。`missing` があれば、どのループが何の情報源がなくて使えないかを1行ずつ添える。`configure` があれば、情報源がまだ設定されていないので、その文を問いの前にそのまま伝える。利用者が設定したら手順1からやり直す。
+   ほかの PC で定期実行が動いているかは、deskstack からは調べられない。A の「この PC だけ」を必ず読める形で出し、別の PC で登録した覚えがないかを利用者に確かめてもらう。
+3. 利用者が A を選んだら `deskstack setup approve --source-ref "<この会話のどこか>"` で承認を記録する。判断ログに残り、2週間の見守り期間が始まる。A 以外（B、keep）を選んだら `deskstack setup decline --source-ref "<この会話のどこか>"` を呼び、手順6へ進む。前の承認があれば取り消され、この PC の定期実行も外れる。
+4. 続けて `deskstack setup register` を呼ぶ。この PC に定期実行が1つ登録される。10分ごとに時刻を確かめ、時刻の来たループだけを動かす。利用者がすることはない。返ってきた `notes` は1行ずつそのまま伝える。
+5. 古い `/loop` を探す。ハーネスに予定の一覧を出すツールがあれば、`/secretary loop` を回す予定がこのセッションに残っていないかを見る。残っていれば利用者に知らせ、止めるかを任せる。secretary は `/loop` を登録しない。
+6. ガードレールの設定は `deskstack setup settings` が出す。利用者の設定ファイルには書かず、出力を見せて、適用するかを利用者に任せる。
 
-承認の前の `deskstack setup register` は終了コード3で止まり、何も作りません。
+承認の前や `decline` の後の `deskstack setup register` は終了コード3で止まり、何も登録しません。
+
+## 承認の範囲
+
+承認は一度だけです。範囲は「実装済みで、情報源がそろい、読み取りと下書きまで。今後増えるものも含む」です。新しいループが条件を満たすと、次の定期実行から自動で加わります。1本だけ止めるときは `deskstack loops off L1`、戻すときは `deskstack loops on L1` です。
+
+## 動かす PC は1台
+
+- 台帳は PC ごとにあるので、定期実行は1台だけに登録します。記録（`DESKSTACK_HOME/schedule.json`）も PC ごとなので、**別の PC に登録があっても `register` は止まりません**。1台だけかを確かめられるのは利用者だけです。
+- `register` が止まる（終了コード3）のは、同じ `DESKSTACK_HOME` を別の PC が登録していたときと、この PC の定期実行が別の `DESKSTACK_HOME` のものだったときです。PC の名前を変えただけなら止まりません。
+- PC を替えるときは、前の PC で `deskstack setup unregister` を実行してから、新しい PC で `register` します。`DESKSTACK_HOME` を引き継ぎ、前の PC がもうないときは `deskstack setup register --take-over` を使います。
+- `register` は何度実行しても定期実行は1つのままです。プラグインの更新で場所が変わると、状況ボードに「別の場所の deskstack を使っています」と出ます。更新によるものなら `register` をもう一度実行します。`claude` の場所が変わったときも同じです。
+- PC がスリープしている間は動きません。起きた後に1回だけ動きます。
+- 勤務時間中に、PC が起きているのに30分を超えて成功していなければ、状況ボードの「利用者がやること」に1行出ます。定期実行が動いていないときと、ループが失敗し続けているときの両方です。行に書かれたコマンドを実行します。
 
 ## 見守り期間
 

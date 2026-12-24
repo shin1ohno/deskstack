@@ -77,8 +77,8 @@ def lock(name: str):
 
 def read_all(name: str) -> list[dict]:
     """Every line of the file in order; a missing file reads as empty."""
-    target = path(name)
-    if not target.exists():
+    try:
+        with path(name).open(encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+    except FileNotFoundError:  # not checked beforehand: `deskstack ledger migrate` may rename the file in between
         return []
-    with target.open(encoding="utf-8") as handle:
-        return [json.loads(line) for line in handle if line.strip()]
