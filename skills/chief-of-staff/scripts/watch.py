@@ -608,6 +608,12 @@ def wait(args):
         if store.read_watcher(record, {}).get("pid") == pid:
             store.remove_watcher(record)
 
+    def superseded():
+        newer = successor(store, owner) if written is not None else None
+        if newer is not None:
+            print("superseded: watcher %d now watches for %s" % (newer, owner))
+        return newer is not None
+
     def terminate(signum, _frame):
         raise SystemExit(128 + signum)
 
@@ -620,9 +626,7 @@ def wait(args):
     next_read = None   # None: items were read just now
     try:
         while True:
-            newer = successor(store, owner) if written is not None else None
-            if newer is not None:
-                print("superseded: watcher %d now watches for %s" % (newer, owner))
+            if superseded():
                 return None
             if next_read is not None:
                 now = time.monotonic()
@@ -643,6 +647,8 @@ def wait(args):
             renew_ledger_credentials(items, renew_retry)
             tasks = [public(item) for item in items]
             if tasks != written:
+                if superseded():   # one that started during the ledger read above, which can take seconds
+                    return None
                 store.write_watcher(record, {"owner": owner, "pid": pid, "started_at": iso(started),
                                     "expires_at": iso(started + timedelta(seconds=args.max_seconds)),
                                     "tasks": tasks})

@@ -23,8 +23,18 @@ import unicodedata
 import uuid
 from datetime import datetime, timezone
 
-import ledger_store
 import procid
+
+try:
+    import ledger_store
+except ModuleNotFoundError as error:  # loaded by path (worker-profile of the setup repository): the module beside this file
+    if error.name != "ledger_store":
+        raise
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ledger_store", Path(__file__).with_name("ledger_store.py"))
+    ledger_store = importlib.util.module_from_spec(spec)
+    sys.modules["ledger_store"] = ledger_store
+    spec.loader.exec_module(ledger_store)
 
 try:
     import tomllib
