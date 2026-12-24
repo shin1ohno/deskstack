@@ -1,6 +1,5 @@
 """Test package. Puts lib/ on sys.path the same way bin/deskstack does."""
 
-import fnmatch
 import importlib.util
 import json
 import os
@@ -34,9 +33,6 @@ def run_hook(event, **env):
         if not re.fullmatch(group.get("matcher", ".*"), event.get("tool_name", "")):
             continue
         for hook in group["hooks"]:
-            rule = re.fullmatch(r"Bash\((.*)\)", hook.get("if", "Bash(*)")).group(1)
-            if event.get("tool_name") == "Bash" and not fnmatch.fnmatchcase(event["tool_input"]["command"], rule):
-                continue
             assert hook["command"] == "python3", hook
             args = [arg.replace("${CLAUDE_PLUGIN_ROOT}", str(REPO_ROOT)) for arg in hook["args"]]
             done = subprocess.run([sys.executable, *args], input=json.dumps(event).encode(), env=full,
@@ -48,9 +44,9 @@ def run_hook(event, **env):
     return codes, outputs, errors
 
 
-def begin_event(session, begun, command="deskstack loops begin L1"):
-    """The PostToolUse event of a session that ran `deskstack loops begin` itself."""
-    return {"hook_event_name": "PostToolUse", "session_id": session, "tool_name": "Bash",
-            "tool_input": {"command": command},
-            "tool_response": {"stdout": json.dumps(begun, ensure_ascii=False, indent=2), "stderr": "",
-                              "interrupted": False}}
+def begin_loop(session, loop="L1"):
+    """Take the turn as a session does: `deskstack loops begin` in its Bash tool. Returns the run number."""
+    done = subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "deskstack"), "loops", "begin", loop],
+                          env={**os.environ, "CLAUDE_CODE_SESSION_ID": session}, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)["run"]

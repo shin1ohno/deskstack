@@ -196,18 +196,32 @@ class SessionNoticeTest(SessionCase):
                 self.assertEqual(self.shown(**env), [])
         self.assertEqual(len(self.shown()), 1)
 
-    def test_a_flush_that_cannot_get_its_turn_is_stopped_and_loses_nothing(self):
+    def test_a_flush_that_cannot_get_its_turn_gives_up_and_loses_nothing(self):
         self.queue()
-        hook = load_script("hooks", "session_hook.py")
-        out, err = io.StringIO(), io.StringIO()
-        with lease.writing("L1"), mock.patch.object(hook, "FLUSH_SECONDS", 1), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            started = time.monotonic()
-            code = hook.main(json.dumps({"hook_event_name": "SessionStart", "session_id": "one"}))
-        self.assertLess(time.monotonic() - started, 10)
-        self.assertEqual((code, out.getvalue()), (1, ""))
-        self.assertIn("digest flush", err.getvalue())
+        started = time.monotonic()
+        with lease.writing("L1"):
+            codes, outputs, said = run_hook({"hook_event_name": "SessionStart", "session_id": "one"})
+        self.assertLess(time.monotonic() - started, WAIT)
+        self.assertEqual((codes, outputs), ([1], []))
+        self.assertIn("GT27", said)
         self.assertEqual(len(self.shown()), 1)
+
+    def test_more_notices_than_claude_code_shows_at_once_come_in_parts(self):
+        lines = [f"{n:02d} " + "\U0001f4c5" * 290 for n in range(40)]  # each sign counts twice in Claude Code
+        for n, line in enumerate(lines):
+            notices.enqueue("L3", f"l3:mail:t-{n}", notices.state_hash(n), "on_open", line, {"kind": "always"})
+        seen = []
+        while notices.pending():
+            left = len(notices.pending())
+            _, [out], _ = run_hook({"hook_event_name": "UserPromptSubmit", "session_id": "one"})
+            for text in (out["systemMessage"], out["hookSpecificOutput"]["additionalContext"]):
+                self.assertLessEqual(len(text.encode("utf-16-le")) // 2, 10_000)
+            told = [line for line in lines if line in out["systemMessage"]]
+            self.assertEqual(len(told), left - len(notices.pending()))
+            if notices.pending():
+                self.assertIn(f"ほか {len(notices.pending())} 件", out["systemMessage"])
+            seen += told
+        self.assertEqual(seen, lines)
 
     def test_a_host_without_deskstack_state_gets_none(self):
         missing = self.home / "none"

@@ -277,6 +277,23 @@ own `Board.page` and writes `DESKSTACK_HOME/board.html` with mode 0600.
 sources and prints how many items changed column, state or title since the
 given board (measurement M-s4). It exits 1 when any item differs.
 
+## Hooks and monitor
+
+`hooks/hooks.json` registers one script, `hooks/session_hook.py`, for every
+session of a user who installed the plugin. Its docstring has the table of
+events. In short:
+
+- The session that holds the turn of a loop keeps what it reads from the
+  calendar, mail and issues (`deskstack ingest save`), and every connector
+  tool that `settings/guardrails.json` does not list as a read is denied.
+- `deskstack loops begin` binds the run to its session. The binding holds
+  until `loops end` or a newer run, also past the deadline of the run.
+- Any other session with the owner shows the queued notices when it opens and
+  at each prompt, as many at a time as Claude Code can show.
+
+`monitors/due_today.py` starts with the secretary skill and tells an open
+session which ledger items are due today.
+
 ## A4 helpers and eval drivers
 
 Product helpers the drivers use (each one is what the secretary skill calls):

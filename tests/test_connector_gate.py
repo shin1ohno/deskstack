@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from tests import REPO_ROOT, begin_event, run_hook
+from tests import REPO_ROOT, begin_loop, run_hook
 from deskstack import clock, connectors, contracts, digest, notices
 from deskstack.commands import ingest
 from deskstack.loops import lease
@@ -1109,85 +1109,54 @@ class HookTest(IngestCase):
         super().setUp()
         self.home.mkdir(mode=0o700)
         (self.home / "config.json").write_text(json.dumps(self.CONFIG))
-        self.begun = self.start()
-
-    def start(self):
-        run = lease.acquire("L1", 60)
-        self.begin(run["run"], 60)
-        return {"loop": "L1", "run": run["run"], "expires_at": run["expires_at"], "reads": []}
+        self.run_ = begin_loop("owner")
 
     def read(self, session="owner", run=None, **changes):
         event = {"hook_event_name": "PostToolUse", "session_id": session, "tool_name": CALENDAR, "tool_input": {},
                  "tool_response": json.dumps(calendar_answer()), **changes}
         return run_hook(event, DESKSTACK_RUN=run and str(run))
 
-    def kept(self):
-        return self.batch("calendar", self.begun["run"])
+    def kept(self, run=None):
+        return self.batch("calendar", run or self.run_)
 
-    def test_a_session_without_the_turn_keeps_nothing(self):
-        self.assertEqual(self.read(), ([0], [], ""))
-        self.assertIsNone(self.kept())
-        self.assertEqual(self.read(run=self.begun["run"])[0], [0])
-        self.assertEqual(self.kept()["status"], "complete")
-
-    def test_the_session_that_began_the_run_itself_keeps_its_reads(self):
-        run_hook(begin_event("owner", self.begun))
-        self.read("other")
+    def test_only_the_session_that_began_the_run_keeps_its_reads(self):
+        self.assertEqual(self.read("other"), ([0], [], ""))
         self.assertIsNone(self.kept())
         self.assertEqual(self.read("owner"), ([0], [], ""))
         self.assertEqual(self.kept()["status"], "complete")
 
-    def test_another_session_that_shows_the_same_run_does_not_get_the_turn(self):
-        run_hook(begin_event("owner", self.begun))
-        run_hook(begin_event("other", self.begun))
+    def test_an_unattended_run_keeps_the_reads_of_its_own_session_only(self):
+        lease.finish("L1", self.run_, "succeeded")
+        run = lease.acquire("L1", 15)["run"]
+        self.begin(run, 15)
+        self.read("owner")
+        self.assertIsNone(self.kept(run))
+        self.assertEqual(self.read("timer", run=run), ([0], [], ""))
+        self.assertEqual(self.kept(run)["status"], "complete")
+
+    def test_what_a_session_prints_gives_it_no_turn(self):
+        shown = {"loop": "L1", "run": self.run_, "expires_at": "2099-01-01T00:00:00+09:00"}
+        run_hook({"hook_event_name": "PostToolUse", "session_id": "other", "tool_name": "Bash",
+                  "tool_input": {"command": "deskstack loops begin L1"},
+                  "tool_response": {"stdout": json.dumps(shown, indent=2), "stderr": "", "interrupted": False}})
         self.read("other")
         self.assertIsNone(self.kept())
-
-    def test_a_number_that_no_run_has_yet_cannot_be_taken_in_advance(self):
-        run_hook(begin_event("other", {**self.begun, "run": self.begun["run"] + 1}))
-        lease.finish("L1", self.begun["run"], "succeeded")
-        self.begun = self.start()
-        run_hook(begin_event("owner", self.begun))
-        self.read("other")
-        self.assertIsNone(self.kept())
-        self.read("owner")
-        self.assertEqual(self.kept()["status"], "complete")
-
-    def test_only_the_begin_command_gives_the_turn(self):
-        for command in ("deskstack loops list", "cat begun.json", "echo 'loops begin'"):
-            run_hook(begin_event("owner", self.begun, command))
-        for wrong in ({**self.begun, "run": self.begun["run"] + 1}, {**self.begun, "loop": "../L1"}, {"error": "busy"}):
-            run_hook(begin_event("owner", wrong))
-        self.read("owner")
-        self.assertIsNone(self.kept())
-
-    def test_the_begin_command_is_known_in_the_forms_the_procedure_uses(self):
-        for command in ('"/opt/desk/bin/deskstack" loops begin L1', "deskstack loops begin L1 --date 2027-01-13",
-                        "cd /tmp && /opt/desk/bin/deskstack loops begin L1"):
-            with self.subTest(command=command):
-                run_hook(begin_event("owner", self.begun, command))
-                self.assertIsNone(self.kept())
-                self.read("owner")
-                self.assertEqual(self.kept()["status"], "complete")
-                lease.finish("L1", self.begun["run"], "succeeded")
-                self.begun = self.start()
 
     def test_a_run_that_ended_or_was_replaced_keeps_nothing_more(self):
-        old = self.begun["run"]
-        run_hook(begin_event("owner", self.begun))
+        old = self.run_
         lease.finish("L1", old, "succeeded")
         for replaced in (False, True):
             if replaced:
-                self.start()
+                begin_loop("next")
             with self.subTest(replaced=replaced):
                 codes, _, said = self.read(run=old)
                 self.assertEqual((codes, "GT27" in said), ([1], True))
                 self.assertEqual(self.read("owner"), ([0], [], ""))
-                self.assertIsNone(self.kept())
+                self.assertIsNone(self.kept(old))
 
     def test_a_failed_call_is_a_failed_read(self):
         event = {"hook_event_name": "PostToolUseFailure", "error": "SECRET"}
-        codes, _, said = self.read(run=self.begun["run"], **event)
+        codes, _, said = self.read(**event)
         self.assertEqual((codes, self.kept()["reason"]), ([1], "tool_error"))
         self.assertNotIn("SECRET", said)
 

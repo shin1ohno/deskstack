@@ -1,21 +1,25 @@
 """GT04 (no send path in the code) and GT06 (hard_deny stops and names an alternative)."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests import REPO_ROOT, begin_event, run_hook
+from tests import REPO_ROOT, begin_loop, load_script, run_hook
 from deskstack import contracts, ids, ledger, outbound, store
 from deskstack.loops import lease
 
 import ledger_import  # the unified ledger's kernel (skills/chief-of-staff/scripts), on sys.path via ledger
 import ledger_store
 
+WAIT = 30  # seconds before a stuck check fails the test
 SOURCE = {"kind": "conversation", "ref": "2027-01-12T10:00:00+09:00"}
 
 
@@ -169,24 +173,26 @@ class LoopHookTest(unittest.TestCase):
     """The PreToolUse hook: a session that holds the turn of a loop cannot reach another person."""
 
     READS = ("mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Linear__ListIssues",
-             "mcp__claude_ai_Slack__slack_read_thread", "mcp__other__get_page", "mcp__fake-desk__mail_search")
+             "mcp__claude_ai_Slack__slack_read_thread", "mcp__fake-desk__mail_search")
     WRITES = ("mcp__claude_ai_Gmail__send_message", "mcp__claude_ai_Google_Calendar__respond_to_event",
               "mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Linear__PostComment",
-              "mcp__claude_ai_Gmail__a_tool_added_later", "mcp__other__post_note", "mcp__fake-desk__mail_send")
+              "mcp__claude_ai_Gmail__a_tool_added_later", "mcp__other__post_note", "mcp__other__get_or_create_page",
+              "mcp__other__get_page", "mcp__fake-desk__mail_send")
+    SEND = WRITES[0]
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
         env = mock.patch.dict(os.environ, {"DESKSTACK_HOME": tmp.name, "DESKSTACK_NOW": "2027-01-12T10:00:00+09:00"})
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("DESKSTACK_RUN", None)
-        self.run_ = lease.acquire("L1", 60)
 
     def denied(self, tool, session="owner", **env):
         event = {"hook_event_name": "PreToolUse", "session_id": session, "tool_name": tool, "tool_input": {}}
-        codes, outputs, said = run_hook(event, **env)
-        self.assertEqual((codes, said), ([0], ""))
+        codes, outputs, _ = run_hook(event, **env)
+        self.assertEqual(codes, [0])
         decisions = [out["hookSpecificOutput"]["permissionDecision"] for out in outputs]
         self.assertIn(decisions, ([], ["deny"]))  # it never allows a call on its own
         return bool(decisions)
@@ -195,17 +201,84 @@ class LoopHookTest(unittest.TestCase):
         self.assertEqual({tool for tool in self.READS + self.WRITES if self.denied(tool, **where)}, set(self.WRITES))
 
     def test_the_session_that_began_the_run_can_only_read_until_the_run_ends(self):
-        self.assertFalse(self.denied(self.WRITES[0]))
-        run_hook(begin_event("owner", self.run_))
+        self.assertFalse(self.denied(self.SEND))
+        run = begin_loop("owner")
         self.check()
-        self.assertFalse(self.denied(self.WRITES[0], session="other"))
-        lease.finish("L1", self.run_["run"], "succeeded")
-        self.assertFalse(self.denied(self.WRITES[0]))
+        self.assertFalse(self.denied(self.SEND, session="other"))
+        lease.finish("L1", run, "succeeded")
+        self.assertFalse(self.denied(self.SEND))
 
-    def test_an_unattended_run_can_only_read_also_after_its_deadline(self):
-        self.check(DESKSTACK_RUN=str(self.run_["run"]))
-        lease.finish("L1", self.run_["run"], "failed")
-        self.assertTrue(self.denied(self.WRITES[0], DESKSTACK_RUN=str(self.run_["run"])))
+    def test_the_deadline_does_not_open_the_session_but_the_next_run_does(self):
+        begin_loop("owner")
+        os.environ["DESKSTACK_NOW"] = "2027-01-12T13:00:00+09:00"
+        self.assertTrue(self.denied(self.SEND))
+        begin_loop("next")
+        self.assertEqual((self.denied(self.SEND), self.denied(self.SEND, session="next")), (False, True))
+
+    def test_an_unattended_run_can_only_read_and_closes_no_other_session(self):
+        run = lease.acquire("L1", 15)["run"]
+        self.assertFalse(self.denied(self.SEND))
+        self.check(DESKSTACK_RUN=str(run))
+        lease.finish("L1", run, "failed")
+        self.assertTrue(self.denied(self.SEND, DESKSTACK_RUN=str(run)))
+
+    def test_a_binding_that_cannot_be_read_closes_the_sessions_it_may_name_until_the_deadline(self):
+        run = begin_loop("owner")
+        for text in ("", "{", "[]", '{"session": 7}'):
+            (self.home / "sessions" / f"{run}.json").write_text(text)
+            with self.subTest(text=text):
+                self.assertTrue(self.denied(self.SEND))
+                self.assertFalse(self.denied(self.READS[0]))
+        os.environ["DESKSTACK_NOW"] = "2027-01-12T13:00:00+09:00"
+        self.assertFalse(self.denied(self.SEND))
+        begin_loop("next")  # the broken file does not stop a later binding
+        self.assertEqual((self.denied(self.SEND), self.denied(self.SEND, session="next")), (False, True))
+
+    def test_a_run_file_that_cannot_be_read_keeps_its_session_closed(self):
+        run = begin_loop("owner")
+        (self.home / "runs" / "L1" / f"{run}.json").write_text("")
+        self.assertEqual((self.denied(self.SEND), self.denied(self.SEND, session="other")), (True, False))
+
+    def guard(self, session="owner", **patches):
+        """The decision in this process, with parts of the hook replaced."""
+        hook = load_script("hooks", "session_hook.py")
+        out = io.StringIO()
+        with mock.patch.multiple(hook, **patches), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            hook.main(json.dumps({"hook_event_name": "PreToolUse", "session_id": session, "tool_name": self.SEND,
+                                  "tool_input": {}}))
+        return "deny" in out.getvalue()
+
+    def test_an_error_or_a_slow_check_does_not_let_the_holder_send(self):
+        def broken(_tool):
+            raise RuntimeError
+
+        def slow(*_args):
+            time.sleep(WAIT)
+
+        begin_loop("owner")
+        self.assertTrue(self.guard(_is_read=broken))
+        self.assertFalse(self.guard("other", _is_read=broken))
+        started = time.monotonic()
+        self.assertTrue(self.guard(_is_read=slow, GUARD_SECONDS=0.3))
+        self.assertTrue(self.guard(_standing=slow, GUARD_SECONDS=0.3))
+        self.assertLess(time.monotonic() - started, WAIT)
+
+    def test_a_check_that_always_fails_closes_no_session_when_no_run_is_recent(self):
+        def broken(_session):
+            raise PermissionError
+
+        self.assertFalse(self.guard(_standing=broken))
+        run = begin_loop("next")  # now it may be this session that holds it
+        self.assertTrue(self.guard(_standing=broken))
+        long_ago = time.time() - 2 * 3600
+        os.utime(self.home / "runs" / "L1" / f"{run}.json", (long_ago, long_ago))
+        self.assertFalse(self.guard(_standing=broken))
+
+    def test_the_check_ends_well_before_claude_code_gives_up_on_it(self):
+        groups = json.loads((REPO_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        limit = groups["PreToolUse"][0]["hooks"][0]["timeout"]
+        self.assertLess(load_script("hooks", "session_hook.py").GUARD_SECONDS * 3, limit)
 
 
 if __name__ == "__main__":

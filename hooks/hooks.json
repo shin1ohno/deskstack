@@ -4,14 +4,14 @@
     "SessionStart": [
       {
         "hooks": [
-          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 15}
+          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 60}
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 15}
+          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 60}
         ]
       }
     ],
@@ -19,17 +19,11 @@
       {
         "matcher": "mcp__.*",
         "hooks": [
-          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 10}
+          {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 30}
         ]
       }
     ],
     "PostToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {"type": "command", "if": "Bash(*deskstack* loops begin *)", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session_hook.py"], "timeout": 10}
-        ]
-      },
       {
         "matcher": "mcp__claude_ai_(Google_Calendar__list_events|Gmail__search_threads|Gmail__get_thread|Linear__ListIssues)",
         "hooks": [
