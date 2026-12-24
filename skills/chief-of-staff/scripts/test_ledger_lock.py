@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -112,6 +113,13 @@ class LedgerLockTest(unittest.TestCase):
         done = self.waiter(*self.journal("accepted"))   # the control: the same command once the lock is free
         self.assertEqual((done.communicate(timeout=TIMEOUT)[1], done.returncode), ("", 0))
         self.assertIn("accepted", self.journal_text())
+
+    def test_a_free_lock_needs_no_thread(self):
+        store = ledger_store.FileStore(self.root)
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            for kind in (store.lock, store.shared_lock):
+                with kind():
+                    pass
 
     def test_a_waiter_gets_the_lock_when_it_is_released_in_time(self):
         holder = self.hold()

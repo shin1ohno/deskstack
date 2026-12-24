@@ -503,7 +503,7 @@ else: sys.exit(17)
             with patch.object(tasks.fcntl,'flock',wraps=fcntl.flock) as flock:
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(tasks.main(argv),0)
-                self.assertEqual(flock.call_args.args[1],fcntl.LOCK_SH)
+                self.assertEqual(flock.call_args.args[1] & ~tasks.fcntl.LOCK_NB,fcntl.LOCK_SH)
             self.assertEqual(len(json.loads(output.getvalue())['candidates']),1)
             after=lock.stat()
             self.assertEqual((before.st_mode,before.st_mtime_ns,before.st_ctime_ns),

@@ -689,10 +689,16 @@ def lock_holder(descriptor):
 def take_lock(stream, kind, path):
     """flock(stream, kind) for the lock file at path, or LockBusy after LOCK_SECONDS.
 
-    A thread waits in flock itself. A loop over LOCK_NB would not queue: it could miss every moment the lock is free
-    until its time is up. The thread locks a duplicate of the descriptor, and the two share one lock. A caller that
-    gives up closes its own, so a lock that comes later goes when the thread closes the last one."""
+    A free lock is taken at once. For a busy one a thread waits in flock itself. A loop over LOCK_NB would not queue:
+    it could miss every moment the lock is free until its time is up. The thread locks a duplicate of the descriptor,
+    and the two share one lock. A caller that gives up closes its own, so a lock that comes later goes when the thread
+    closes the last one."""
     import fcntl
+    try:
+        fcntl.flock(stream, kind | fcntl.LOCK_NB)
+        return
+    except BlockingIOError:
+        pass
     import threading
     duplicate, failed = os.dup(stream.fileno()), []
 
