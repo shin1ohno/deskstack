@@ -8,8 +8,9 @@ from pathlib import Path
 from unittest import mock
 
 from tests.a import HomeTestCase
-from deskstack import connectors, envprobe, outbound, questions, setup_flow, store
+from deskstack import clock, connectors, envprobe, outbound, questions, setup_flow, store
 from deskstack.commands import setup as setup_cmd
+from deskstack.loops import schedule
 
 STUB = {"fake": "tests.a.stub_connector:StubConnector"}
 
@@ -78,6 +79,24 @@ class SetupTest(HomeTestCase):
         pending = [e for e in store.read_all("ledger") if e.get("kind") == "draft_pending"]
         self.assertEqual(len(pending), 1)
         self.assertEqual(store.read_all("decisions")[0]["source"]["kind"], "conversation")
+
+    def test_a_store_that_the_harness_can_read_is_a_source_before_any_run(self):
+        (Path(self.home) / "config.json").write_text(json.dumps(
+            {"connector": "harness", "sources": ["calendar", "chat"]}))
+        env = envprobe.probe()
+        self.assertEqual({name for name in connectors.STORES if env["sources"][name]}, {"calendar"})
+        self.assertEqual(setup_flow.offerable(env), ["L1"])
+
+    def test_the_committed_timetable_is_the_owners(self):
+        entries = {e["loop"]: e for e in envprobe.loops_config()["loops"]}
+        self.assertEqual([l for l in entries if l != "L5"], ["L1", "L2", "L3", "L4", "L6", "L7"])  # the order of a run
+        friday, sunday = clock.parse("2027-01-15T16:50:00+09:00"), clock.parse("2027-01-17T12:00:00+09:00")
+        for loop, now, expected in (("L1", friday, "15T17:00"), ("L2", friday, "15T17:00"), ("L3", friday, "15T17:00"),
+                                    ("L4", friday, "15T17:30"), ("L4", sunday, "18T08:30"), ("L6", friday, "15T17:30"),
+                                    ("L6", sunday, "22T17:30"), ("L7", friday, "18T09:00")):
+            with self.subTest(loop=loop, now=now):
+                following = schedule.following(schedule.timetable(entries[loop]), now)
+                self.assertEqual(clock.stamp(following), f"2027-01-{expected}:00+09:00")
 
     def test_approving_a_loop_that_is_not_offered_fails(self):
         with mock.patch.dict(os.environ, {"DESKSTACK_SOURCES": "mail"}):
