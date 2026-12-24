@@ -22,11 +22,14 @@ say so in one line and do nothing else with it.
    get the turn: say the `error` in one line and stop. Otherwise keep the
    `run` number and put `DESKSTACK_RUN=<run>` before every `deskstack` command
    below. Make each call under `reads` with exactly the given `input`, and
-   follow its next pages. Then run `deskstack l1 tick`. For a manual request
+   follow its next pages. When a call fails, make it once more at most and go
+   on with the next one. The first call is the one that the tick needs. Each
+   call for a single past day is useful without the others. Then run `deskstack l1 tick`. For a manual request
    about one day, run `deskstack l1 tick --date YYYY-MM-DD --trigger manual`,
    and give `deskstack l1 notify` in step 7 the same `--date`.
 3. If the tick exits 1 with `missing_sources: ["calendar"]`, tell the owner
-   in one line that the calendar could not be read in full. If it exits 1
+   in one line that the calendar could not be read in full from today to the
+   end of the prepared day. If it exits 1
    with `configure` instead, no connector is configured: show that text as it
    is. In both cases run `deskstack loops end L1 --failed` and stop.
 4. If `question` is not null, ask it once with the harness question tool.
@@ -47,7 +50,8 @@ say so in one line and do nothing else with it.
    not null, show the brief: the points to decide (mark each 事実 or 推定 and
    give its sources), the decider, the missing numbers, the reversibility,
    the reads as links, and the owner's commitments. Add the time the sources
-   were read, from `seen`.
+   were read, from `seen`. A line about days that could not be read has no
+   brief. Show it as it is, and do not look for the reason in the calendar.
 8. When the notify output is empty and nothing else happened, say nothing,
    unless the output holds the single line `L1: 変化なし`. Show that line.
 9. Run `deskstack loops end L1`. When an earlier step failed, add `--failed`.
