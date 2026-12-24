@@ -6,6 +6,8 @@ import json
 import multiprocessing
 import os
 import signal
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -14,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests import REPO_ROOT, load_script, run_hook
-from deskstack import notices, store
+from deskstack import ledger, notices, store
 from deskstack.loops import lease
 
 FORK = multiprocessing.get_context("fork")
@@ -211,6 +213,96 @@ class SessionNoticeTest(SessionCase):
         missing = self.home / "none"
         self.assertEqual(self.shown(DESKSTACK_HOME=str(missing)), [])
         self.assertFalse(missing.exists())
+
+
+class DueTodayTest(SessionCase):
+    """The monitor tells a session that the owner left open what is due today."""
+
+    def setUp(self):
+        super().setUp()
+        [self.entry] = json.loads((REPO_ROOT / "monitors" / "monitors.json").read_text(encoding="utf-8"))
+        self.module = load_script("monitors", "due_today.py")
+
+    def item(self, title, due, **fields):
+        return ledger.open_item("commitment", title, due=due, **fields)
+
+    def told(self):
+        return self.module.due_today()
+
+    def test_it_starts_with_the_secretary_skill_under_the_name_claude_code_gives_it(self):
+        # A skill of a plugin is invoked as <plugin>:<skill>. The bare name never starts the monitor.
+        plugin = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"]
+        self.assertTrue((REPO_ROOT / "skills" / "secretary" / "SKILL.md").is_file())
+        self.assertEqual(self.entry["when"], f"on-skill-invoke:{plugin}:secretary")
+
+    def test_only_what_is_due_today_and_still_open_is_told(self):
+        self.item("見積りの返事", "2027-01-12T15:00:00+09:00")
+        self.item("朝の確認", "2027-01-11T22:00:00+00:00")  # 07:00 today for the owner
+        self.item("明日の資料", "2027-01-13T09:00:00+09:00")
+        self.item("昨日の資料", "2027-01-11T18:00:00+09:00")
+        ledger.close(self.item("済んだ返事", "2027-01-12T16:00:00+09:00"), "completed")
+        lines = self.told()
+        self.assertEqual(len(lines), 2)
+        for line, title, due in zip(lines, ("見積りの返事", "朝の確認"), ("15:00", "07:00")):
+            for part in ("今日が期限", title, due, "10:00 時点"):
+                self.assertIn(part, line)
+        self.assertEqual(self.told(), [])
+
+    def test_a_due_date_that_moved_to_another_time_today_is_told_again(self):
+        item = self.item("見積りの返事", "2027-01-12T15:00:00+09:00")
+        self.assertEqual(len(self.told()), 1)
+        ledger.update(item, due="2027-01-12T17:00:00+09:00")
+        self.assertIn("17:00", self.told()[0])
+
+    def test_a_title_with_line_breaks_stays_one_notification(self):
+        self.item("一行目\n二行目", "2027-01-12T15:00:00+09:00")
+        self.assertNotIn("\n", self.told()[0])
+
+    def test_two_sessions_tell_it_once_and_an_item_added_later_too(self):
+        self.item("見積りの返事", "2027-01-12T15:00:00+09:00")
+        command = self.entry["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(REPO_ROOT))
+        self.assertIn("python3 ", command)
+        command = command.replace("python3 ", f"exec {sys.executable} ", 1)
+        with tempfile.TemporaryFile() as out:
+            monitors = [subprocess.Popen(command, shell=True, stdout=out, env={**os.environ,
+                                         "DESKSTACK_MONITOR_SECONDS": "0.2"}) for _ in range(2)]
+            try:
+                for count, title in enumerate(("見積りの返事", "資料の確認"), start=1):
+                    if count == 2:
+                        self.item(title, "2027-01-12T18:00:00+09:00")
+                    deadline = time.monotonic() + WAIT
+                    while os.fstat(out.fileno()).st_size == 0 or title not in self.text(out):
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.1)
+                time.sleep(0.6)  # both have looked again
+                self.assertEqual([m.poll() for m in monitors], [None, None])
+                self.assertEqual(len(self.text(out).splitlines()), 2)
+            finally:
+                for monitor in monitors:
+                    monitor.kill()
+                    monitor.wait()
+
+    @staticmethod
+    def text(out):
+        return os.pread(out.fileno(), 1 << 16, 0).decode("utf-8")
+
+    def test_a_round_that_fails_does_not_end_the_watch(self):
+        rounds = []
+
+        def sleep(_seconds):
+            rounds.append(1)
+            if len(rounds) == 1:
+                (self.home / "ledger.jsonl").unlink()
+                self.item("見積りの返事", "2027-01-12T15:00:00+09:00")
+            else:
+                raise KeyboardInterrupt
+
+        (self.home / "ledger.jsonl").write_text("{broken\n")
+        out = io.StringIO()
+        with mock.patch.object(time, "sleep", sleep), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            self.module.main()
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
 
 
 if __name__ == "__main__":
