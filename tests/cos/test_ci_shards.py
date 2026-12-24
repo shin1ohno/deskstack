@@ -82,6 +82,16 @@ class MutationShards(unittest.TestCase):
             # The runner compares the names of its own shard only.
             self.assertEqual(len({row[key] for row in rows}), len(rows), f"{gate}: two mutants share a name")
 
+    def test_python_39_leaves_out_only_the_mutants_that_setups_scripts_cannot_test_there(self):
+        expected = {"placement": ["G19-brief"],
+                    "quota-agy": ["l15_project_only_mode", "l15_profile_append", "l15_worker_home_append",
+                                  "l15_shared_main_emitter"]}
+        for gate, (name, attribute, _) in GATES.items():
+            module = load(name)
+            rows = getattr(module, attribute)
+            self.assertEqual(module.left_out(rows, (3, 9, 6)), expected[gate])
+            self.assertEqual(module.left_out(rows, (3, 12, 0)), [])
+
     def test_a_shard_outside_the_range_is_refused(self):
         for name, _, _ in GATES.values():
             module = load(name)

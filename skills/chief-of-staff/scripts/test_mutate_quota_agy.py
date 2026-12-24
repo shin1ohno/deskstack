@@ -907,6 +907,17 @@ def shard(text):
     return slice(index - 1, None, count)
 
 
+# Scripts of the setup repository that import tomllib, which Python has since 3.11. The mutants they test change files
+# that only setup has.
+NEEDS_PYTHON = {'script:bin/test-worker-profiles-recipe:': (3, 11)}
+
+
+def left_out(rows, version=sys.version_info):
+    """The names of the rows whose test needs a later Python than version."""
+    return [row[0] for row in rows for target, needed in NEEDS_PYTHON.items()
+            if row[4].startswith(target) and tuple(version[:2]) < needed]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
@@ -924,6 +935,10 @@ def main():
             raise ValueError('unknown mutation: ' + ', '.join(unknown))
         rows = [row for row in MUTATIONS if row[0] in args.only]
     rows = rows[args.shard]
+    skipped = left_out(rows)
+    if skipped:
+        print('left out, they need a later Python:', *skipped, flush=True)
+    rows = [row for row in rows if row[0] not in skipped]
     if not rows:
         raise ValueError('no mutants in this shard')
     summary = run(args.output, rows, args.jobs)
