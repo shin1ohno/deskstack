@@ -28,7 +28,10 @@
 - `DESKSTACK_HOME` (default `~/.local/state/deskstack`, created 0700) holds all
   product state: `ledger.jsonl`, `decisions.jsonl`, `journal.jsonl`,
   `notices.jsonl`, `queue.jsonl`, `drafts/`, `briefs/`, `env.json`,
-  `config.json`. Tests always set `DESKSTACK_HOME` to a temporary directory.
+  `config.json`, `ledger-root.json`, `ledger.jsonl.migrated`. The last two
+  come with the switch to the unified ledger (`board.md`, "Lost root" and
+  "Switch to the unified ledger"). Tests always set `DESKSTACK_HOME` to a
+  temporary directory.
 - Append-only files are only ever appended to through `deskstack.store`
   (validate against the schema, then one `write` of one line with `O_APPEND`).
   Nothing rewrites or deletes a line. Current state is a fold over the events.
