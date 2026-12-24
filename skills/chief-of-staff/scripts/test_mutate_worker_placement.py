@@ -619,7 +619,8 @@ def mutate(source,row):
     try: target=ast.parse(row['expression'],mode='eval').body
     except SyntaxError:target=ast.parse(row['expression']).body[0]
     target_dump=ast.dump(target,include_attributes=False)
-    matches=[n for n in ast.walk(scope) if ast.dump(n,include_attributes=False)==target_dump]
+    matches=[n for n in ast.walk(scope) if type(n) is type(target)   # a cheap first test: dumping every node is slow
+             and ast.dump(n,include_attributes=False)==target_dump]
     if len(matches)!=1:raise ValueError(f"{row['id']}: expected one guard, found {len(matches)}")
     match=matches[0];lines=source.splitlines(keepends=True)
     start=sum(len(line) for line in lines[:match.lineno-1])+match.col_offset

@@ -489,8 +489,8 @@ MUTATIONS = [
     ('l02_launch_ready', 'bin/worker-profile', 'native_route_supported=True, launch_ready=False,', 'native_route_supported=True, launch_ready=True,', 'script:bin/test-worker-profiles:ProfileTest.test_agy_has_no_unverified_profile_or_credential_home'),
     ('l02_profile_home', 'bin/worker-profile', 'profile_isolated=False, profile_file=None, instruction_bytes=None,', "profile_isolated=False, profile_file=str(Path.home() / '.agents/profiles/agy.md'), instruction_bytes=None,", 'script:bin/test-worker-profiles:ProfileTest.test_agy_has_no_unverified_profile_or_credential_home'),
     ('l06_updater_knob', 'bin/worker-profile', "env_set={'AGY_CLI_DISABLE_AUTO_UPDATE': 'true'}, env_unset=['CLAUDE_CODE_EFFORT_LEVEL'],", "env_set={}, env_unset=['CLAUDE_CODE_EFFORT_LEVEL'],", 'script:bin/test-worker-profiles:ProfileTest.test_agy_launch_disables_builtin_updater_without_config_write'),
-    ('l06_binary_hash', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/agy.py', "    if binary_stat != doc['executable_stat']:", '    if False:', 'script:bin/test-worker-profiles:ProfileTest.test_agy_launch_disables_builtin_updater_without_config_write'),
-    ('l06_frozen_knob', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/agy.py', "                'env_set': {'AGY_CLI_DISABLE_AUTO_UPDATE': 'true'},\n", '', 'script:bin/test-worker-profiles:ProfileTest.test_agy_launch_disables_builtin_updater_without_config_write'),
+    ('l06_binary_hash', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/agy.py', "    if binary_stat != doc['executable_stat']:", '    if False:', 'test_policy_guards.AgyLaunchTest.test_an_executable_that_changed_since_the_catalog_is_refused'),
+    ('l06_frozen_knob', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/agy.py', "                'env_set': {'AGY_CLI_DISABLE_AUTO_UPDATE': 'true'},\n", '', 'test_policy_guards.AgyLaunchTest.test_a_frozen_plan_must_disable_the_updater'),
     ('l06_config_write', 'bin/worker-profile', "    args.directory.mkdir(mode=0o700)\n    if kit_text is not None:\n", "    args.directory.mkdir(mode=0o700)\n    (Path.home() / '.gemini/antigravity-cli/settings.json').write_text('{}')\n    if kit_text is not None:\n", 'script:bin/test-worker-profiles:ProfileTest.test_agy_launch_disables_builtin_updater_without_config_write'),
     ('l03_interactive_flag', 'agy.py', "                 '--prompt-interactive', prompt])", '                 prompt])', 'test_agy_dispatch.AgyDispatchTest.test_agy_prompt_and_resume_use_native_flags_once'),
     ('l03_conversation_flag', 'agy.py', "        argv.extend(['--conversation', session])", "        argv.extend(['resume', session])", 'test_agy_dispatch.AgyDispatchTest.test_agy_prompt_and_resume_use_native_flags_once'),
@@ -550,13 +550,13 @@ MUTATIONS = [
     ('q14_ingress_lease', 'tasks_impl.py', "            or not old['issued_at'] <= at < old['expires_at'] or old['expires_at'] > old['issued_at'] + 60):", "            or old['expires_at'] > old['issued_at'] + 60):", 'test_worker_placement.PlacementTest.test_launch_revalidates_quota_before_any_native_creation'),
     ('q14_reservation_bind', 'placement.py', "    if reservation != {'attempt': attempt.get('number'), 'nonce': attempt.get('nonce')}:\n        raise ValueError('quota selection is not bound to this attempt and nonce')", "    if False:\n        raise ValueError('quota selection is not bound to this attempt and nonce')", 'test_worker_placement.PlacementTest.test_launch_revalidates_quota_before_any_native_creation'),
     ('q19_final_recheck', 'placement.py', '    recheck_dispatch(root, task, attempt, args)\n    ticks = int(', '    ticks = int(', 'test_worker_placement.PlacementTest.test_native_start_rechecks_after_shell_wait_and_each_retry'),
-    ('l18_subset', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', 'if not trusted(profile).issubset(trusted(main)):', 'if False:', 'script:bin/test-worker-profiles:ProfileTest.test_codex_runtime_subset_and_effective_trust_without_global_drift_block'),
-    ('l18_main_effective', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', "if main.get(main_key, {}).get('trust_level') != 'trusted':", 'if False:', 'script:bin/test-worker-profiles:ProfileTest.test_codex_runtime_subset_and_effective_trust_without_global_drift_block'),
-    ('l18_profile_effective', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', "if profile.get(profile_key, {}).get('trust_level') != 'trusted':", 'if False:', 'script:bin/test-worker-profiles:ProfileTest.test_codex_runtime_subset_and_effective_trust_without_global_drift_block'),
-    ('l18_main_exact', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', "main_key = str(cwd) if str(cwd) in main else facts['main_root']", "main_key = facts['main_root']", 'script:bin/test-worker-profiles:ProfileTest.test_codex_runtime_subset_and_effective_trust_without_global_drift_block'),
-    ('l18_profile_exact', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', "profile_key = str(cwd) if str(cwd) in profile else facts['main_root']", "profile_key = facts['main_root']", 'script:bin/test-worker-profiles:ProfileTest.test_codex_runtime_subset_and_effective_trust_without_global_drift_block'),
-    ('l17_managed_root', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', 'or not common.is_dir() or main.parent != managed', 'or not common.is_dir() or False', 'script:bin/test-worker-profiles:ProfileTest.test_codex_cwd_is_trusted_repo_or_validated_worktree'),
-    ('l17_backlink', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', 'or Path(backlink).resolve(strict=True) != marker', 'or False', 'script:bin/test-worker-profiles:ProfileTest.test_codex_cwd_is_trusted_repo_or_validated_worktree'),
+    ('l18_subset', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', 'if not trusted(profile).issubset(trusted(main)):', 'if False:', 'test_policy_guards.CodexTrustTest.test_a_profile_may_trust_only_what_the_main_config_trusts'),
+    ('l18_main_effective', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', "if main.get(main_key, {}).get('trust_level') != 'trusted':", 'if False:', 'test_policy_guards.CodexTrustTest.test_the_main_config_must_trust_the_repository'),
+    ('l18_profile_effective', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', "if profile.get(profile_key, {}).get('trust_level') != 'trusted':", 'if False:', 'test_policy_guards.CodexTrustTest.test_the_profile_must_trust_the_repository'),
+    ('l18_main_exact', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', "main_key = str(cwd) if str(cwd) in main else facts['main_root']", "main_key = facts['main_root']", 'test_policy_guards.CodexTrustTest.test_an_entry_for_the_directory_itself_wins_over_the_repository'),
+    ('l18_profile_exact', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', "profile_key = str(cwd) if str(cwd) in profile else facts['main_root']", "profile_key = facts['main_root']", 'test_policy_guards.CodexTrustTest.test_an_entry_for_the_directory_itself_wins_over_the_repository'),
+    ('l17_managed_root', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', 'or not common.is_dir() or main.parent != managed', 'or not common.is_dir() or False', 'test_policy_guards.CodexRepositoryTest.test_a_repository_outside_the_repository_root_is_refused'),
+    ('l17_backlink', 'cookbooks/claude-code/files/skills/chief-of-staff/scripts/placement.py', 'or Path(backlink).resolve(strict=True) != marker', 'or False', 'test_policy_guards.CodexRepositoryTest.test_a_worktree_whose_backlink_names_another_checkout_is_refused'),
     ('l07_inline_trust', 'bin/worker-profile', '"-c", "project_doc_max_bytes=0"]', '"-c", "project_doc_max_bytes=0", "-c", "projects={}"]', 'script:bin/test-worker-profiles:ProfileTest.test_codex_keeps_existing_argv_except_generated_trust_override'),
     ('l19_emitter_blank_line', 'cookbooks/codex-cli/files/generate_config.sh', '  printf \'[projects."%s"]\\n\' "$(toml_project_key "$HOME_DIR")"\n  echo \'trust_level = "trusted"\'\n  echo ""\n', '  printf \'[projects."%s"]\\n\' "$(toml_project_key "$HOME_DIR")"\n  echo \'trust_level = "trusted"\'\n', 'script:bin/test-worker-profiles:ProfileTest.test_full_main_config_output_keeps_current_fixture_bytes'),
     ('l19_main_line', 'cookbooks/codex-cli/files/generate_config.sh', '  # Add trusted projects from the same source used by worker profiles.\n  emit_project_trust\n', "  # Add trusted projects from the same source used by worker profiles.\n  echo '# trust'\n  emit_project_trust\n", 'script:bin/test-worker-profiles:ProfileTest.test_full_main_config_output_keeps_current_fixture_bytes'),
@@ -907,6 +907,9 @@ def shard(text):
     return slice(index - 1, None, count)
 
 
+# setup's own test of its bin/worker-profile and generate_config.sh. Its baseline passes only in setup's checkout, so
+# this repository's CI leaves out the mutants that it kills, and setup's CI runs them on its copy of the skill.
+WORKER_PROFILES = 'script:bin/test-worker-profiles:'
 # Scripts of the setup repository that import tomllib, which Python has since 3.11. The mutants they test change files
 # that only setup has.
 NEEDS_PYTHON = {'script:bin/test-worker-profiles-recipe:': (3, 11)}
@@ -924,6 +927,8 @@ def main():
     parser.add_argument('--jobs', type=int, default=min(8, os.cpu_count() or 1))
     parser.add_argument('--only', action='append', default=[],
                         help='run only the named mutants (development aid; CI runs all)')
+    parser.add_argument('--skip-worker-profiles', action='store_true',
+                        help="leave out the mutants whose test is setup's bin/test-worker-profiles")
     parser.add_argument('--shard', type=shard, default='1/1', help='run part K of N of the mutants, as K/N')
     args = parser.parse_args()
     from test_mutate_worker_placement import setup_root  # here: CI loads this file by path, without its directory
@@ -936,6 +941,10 @@ def main():
         if unknown:
             raise ValueError('unknown mutation: ' + ', '.join(unknown))
         rows = [row for row in MUTATIONS if row[0] in args.only]
+    if args.skip_worker_profiles:
+        print("left out, setup's CI runs them:",
+              *(row[0] for row in rows if row[4].startswith(WORKER_PROFILES)), flush=True)
+        rows = [row for row in rows if not row[4].startswith(WORKER_PROFILES)]
     rows = rows[args.shard]
     skipped = left_out(rows)
     if skipped:

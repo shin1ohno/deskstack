@@ -1,29 +1,30 @@
 #!/usr/bin/env python3
-"""Remove one lifecycle guard at a time; require the full CI suite to fail.
+"""Remove one lifecycle guard at a time; require its named test to fail on an assertion.
 
-Usage: python3 test_mutate_pane_lifecycle.py --output /absolute/private/evidence
-Copies the whole skill and runs the same unittest discovery as CI for every mutant.
-Set TMPDIR to a short writable directory for AF_UNIX tests.
+Usage: python3 test_mutate_pane_lifecycle.py --output /absolute/private/evidence [--jobs 3]
+Gives every mutant a copy of cookbooks/claude-code and runs the one test of test_pane_lifecycle.py that its row names.
 Never operates on a real ledger or Herdr server.
 """
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 import difflib
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
-from threading import Lock
 
-from test_mutate_worker_placement import setup_root
+from test_mutate_ledger_invariants import killed
+from test_mutate_worker_placement import _link_or_copy, setup_root
 
-# (review gate, function, expression to disable, focused regression test)
+SCRIPTS = 'cookbooks/claude-code/files/skills/chief-of-staff/scripts'
+CASE = 'test_pane_lifecycle.LifecycleTest.'
+GUARDS = 'test_policy_guards.LifecycleGuardTest.'
+
+# (review gate, function, expression to disable, its test: a method of CASE or a full name). A name in front of
+# the function is its module, tasks_impl when there is none.
 GATES = [
     ('M01', 'closable', 'task.get("owner", "").rpartition("#")[0] != socket', 'test_each_independent_inventory_gate'),
     ('M02', 'closable', 'pane_id in controllers', 'test_each_independent_inventory_gate'),
@@ -34,10 +35,10 @@ GATES = [
     ('M07', 'closable', 'not re.fullmatch(pane_pattern, owner.rpartition("#")[2])', 'test_positive_and_each_gate_mutation'),
     ('M08', 'closable', 'pane["pane_id"] in panes', 'test_each_independent_inventory_gate'),
     ('M09', 'run', 'attempt.get("resume_session") and attempt["resume_session"] != session', 'test_resume_snapshot_new_pane_and_identity_guards'),
-    ('M10', 'run', 'args.launch_options is not None and options != previous.get("launch_options", [])', 'test_hc_path_resume_guards_and_unknown_profile'),
+    ('M10', 'run', 'args.launch_options is not None and options != previous.get("launch_options", [])', GUARDS + 'test_a_resumed_worker_keeps_its_recorded_launch_options'),
     ('M11', 'run', 'previous_profile is not None and previous_profile != args.profile', 'test_resume_snapshot_new_pane_and_identity_guards'),
     ('M12', 'run', 'model_matches(args.model, previous.get("observed_model")) and previous.get("observed_effort") == args.effort', 'test_hc_path_resume_guards_and_unknown_profile'),
-    ('M13', 'run', 'not session or not re.fullmatch(UUID, session)', 'test_hc_path_resume_guards_and_unknown_profile'),
+    ('M13', 'run', 'task["state"] == "needs-user" and not re.fullmatch(UUID, session or "")', 'test_hc_path_resume_guards_and_unknown_profile'),
     ('M14', 'run', 'args.pane == task["owner"].rpartition("#")[2] or args.pane == attempt.get("pane")', 'test_helper_cannot_claim_existing_pane_or_controller'),
     ('M15-terminal', 'closable', 'pane.get("terminal_id") != terminal_id', 'test_each_independent_inventory_gate'),
     ('M15-status', 'closable', 'pane.get("agent_status") not in {"idle", "done"}', 'test_each_independent_inventory_gate'),
@@ -55,18 +56,18 @@ GATES = [
     ('M24', 'closable', 'record is not attempt and not record.get("creation_receipt")', 'test_helper_cannot_claim_existing_pane_or_controller'),
     ('M25', 'run', 'not helper or not helper.get("creation_receipt") or helper["terminal_id"] != args.terminal_id', 'test_helper_cannot_claim_existing_pane_or_controller'),
     ('M26', 'run', 'attempt.get("route") == "hc"', 'test_hc_path_resume_guards_and_unknown_profile'),
-    ('X12-terminal-missing', 'closable', 'not terminal_id', 'full discovery'),
-    ('X15-needsuser-reset', 'run', 'args.state == "needs-user"', 'full discovery'),
-    ('X18-helperopen-socket', 'placement:native_identity', '("socket: " + target["socket_or_core"]) not in status.splitlines()', 'full discovery'),
-    ('X19-helperopen-state', 'placement:current_attempt', 'task["state"] not in {"starting", "running"}', 'full discovery'),
-    ('X22-settle-state', 'run', 'task["state"] not in {"needs-user", "cancelled"}', 'full discovery'),
-    ('X23-launch-harness', 'run', 'plan.get("harness") != attempt["kind"]', 'full discovery'),
-    ('X24-launch-ready', 'run', 'not plan.get("launch_ready")', 'full discovery'),
-    ('X16-attempt-pop-settled', 'run', 'task.pop("worker_settled", None)', 'full discovery'),
-    ('E03-read-only-lock', 'main', 'args.command == "closable" and not args.adopt', 'full discovery'),
-    ('N1-budget-reset', 'run', 'args.state == "retry" and len(task["attempts"]) >= task["max_attempts"]', 'full discovery'),
-    ('N3-plan-harness', 'run', 'launch.get("harness") != args.kind', 'full discovery'),
-    ('N3-plan-ready', 'run', 'not launch.get("launch_ready")', 'full discovery'),
+    ('X12-terminal-missing', 'closable', 'not terminal_id', 'test_missing_live_terminal_cannot_be_adopted'),
+    ('X15-needsuser-reset', 'run', 'args.state == "needs-user"', 'test_every_needs_user_entry_requires_fresh_settle'),
+    ('X18-helperopen-socket', 'placement:native_identity', '("socket: " + target["socket_or_core"]) not in status.splitlines()', GUARDS + 'test_the_identity_of_a_worker_is_read_from_the_recorded_server_only'),
+    ('X19-helperopen-state', 'run', 'not args.owner or task["state"] not in {"starting", "running"} or not task["attempts"]', 'test_helper_open_and_settle_require_correct_state_and_socket'),
+    ('X22-settle-state', 'run', 'task["state"] not in {"needs-user", "cancelled"}', 'test_helper_open_and_settle_require_correct_state_and_socket'),
+    ('X23-launch-harness', 'run', 'plan.get("harness") != attempt["kind"]', 'test_plan_validation_at_reservation_and_launch'),
+    ('X24-launch-ready', 'run', 'not plan.get("launch_ready")', 'test_plan_validation_at_reservation_and_launch'),
+    ('X16-attempt-pop-settled', 'run', 'task.pop("worker_settled", None)', 'test_new_attempt_discards_previous_settle'),
+    ('E03-read-only-lock', 'main', 'args.command == "closable" and not args.adopt', 'test_read_only_cli_never_creates_or_changes_lock'),
+    ('N1-budget-reset', 'run', 'args.state == "retry" and lineage_snapshot(root, task)["spent"] >= task["max_attempts"]', 'test_every_needs_user_entry_requires_fresh_settle'),
+    ('N3-plan-harness', 'run', 'launch.get("harness") != args.kind', 'test_plan_validation_at_reservation_and_launch'),
+    ('N3-plan-ready', 'run', 'not launch.get("launch_ready")', 'test_plan_validation_at_reservation_and_launch'),
 ]
 
 
@@ -74,7 +75,8 @@ def mutated(source, gate):
     name, function, expression, _ = gate
     function=function.rsplit(':',1)[-1]
     tree = ast.parse(source)
-    target = ast.dump(ast.parse(expression, mode='eval').body, include_attributes=False)
+    wanted = ast.parse(expression, mode='eval').body
+    target = ast.dump(wanted, include_attributes=False)
     count = 0
     class Replace(ast.NodeTransformer):
         def visit_Expr(self, node):
@@ -95,18 +97,29 @@ def mutated(source, gate):
                     node.value = ast.parse('json.loads(Path(previous["plan"]).read_text())', mode='eval').body
                     return node
                 return super().visit(node)
-            if name != 'X16-attempt-pop-settled' and ast.dump(node, include_attributes=False) == target:
+            if (name != 'X16-attempt-pop-settled' and type(node) is type(wanted)   # dumping every node is slow
+                    and ast.dump(node, include_attributes=False) == target):
                 count += 1
+                if name == 'M26' and count == 1:
+                    return node   # the agy branch, which test_mutate_quota_agy.py mutates (agy_hc_launch_path)
                 replacement = ast.Constant(name == 'M12')
                 return ast.copy_location(replacement, node)
             return super().visit(node)
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name == function:
             Replace().visit(node)
-    expected = 1
+    expected = 2 if name == 'M26' else 1
     if count != expected:
         raise ValueError(f'{name}: expected {expected} expression matches, found {count}')
     return ast.unparse(ast.fix_missing_locations(tree))+'\n'
+
+
+def test_of(gate):
+    return gate[3] if '.' in gate[3] else CASE + gate[3]
+
+
+def module_of(gate):
+    return 'placement.py' if gate[1].startswith('placement:') else 'tasks_impl.py'
 
 
 def main():
@@ -115,50 +128,40 @@ def main():
     cli.add_argument('--jobs', type=int, choices=range(1,4), default=1)
     args=cli.parse_args()
     repo=setup_root(__file__)
-    args.output.mkdir(parents=True, exist_ok=False)
-    source=Path(__file__).with_name('tasks_impl.py').read_text()
-    def execute(name, code, test=None, module='tasks_impl.py'):
+    args.output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    template=args.output/'_template'
+    shutil.copytree(repo/'cookbooks/claude-code', template/'cookbooks/claude-code',
+                    ignore=shutil.ignore_patterns('__pycache__'))
+    def execute(name, tests, gate=None):
+        """(exit status, output) of these tests in a copy of the template, with the gate removed."""
         directory=args.output/name
-        copied=directory/'repo'
-        shutil.copytree(repo,copied,ignore=shutil.ignore_patterns('.git','__pycache__'))
-        scripts=copied/'cookbooks/claude-code/files/skills/chief-of-staff/scripts'
-        (scripts/module).write_text(code)
-        original=Path(__file__).with_name(module).read_text()
-        (directory/'mutation.diff').write_text(''.join(difflib.unified_diff(original.splitlines(True),code.splitlines(True),fromfile=module,tofile=name)))
-        private_tmp=Path(tempfile.mkdtemp(prefix='l',dir=os.environ.get('TMPDIR')))
-        state=directory/'unused-state';state.mkdir(mode=0o700)
-        env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',TMPDIR=str(private_tmp),COS_STATE_DIR=str(state))
-        command=[sys.executable,'-m','unittest','discover','-v','-s',str(scripts),'-p','test_*.py']
-        log=args.output/(name+'.txt')
-        execution=dict(source_root=str(copied),TMPDIR=str(private_tmp),COS_STATE_DIR=str(state),
-                       PYTHONDONTWRITEBYTECODE='1',started_at=datetime.now(timezone.utc).isoformat())
-        metadata=directory/'execution.json'
-        metadata.write_text(json.dumps(execution,indent=2)+'\n');metadata.chmod(0o600)
-        with log.open('w') as stream:
-            result=subprocess.run(command,cwd=directory,env=env,text=True,stdout=stream,
-                                  stderr=subprocess.STDOUT,timeout=1500)
-        execution.update(ended_at=datetime.now(timezone.utc).isoformat(),exit_code=result.returncode)
-        metadata.write_text(json.dumps(execution,indent=2)+'\n')
-        output=log.read_text()
+        shutil.copytree(template,directory/'repo',copy_function=_link_or_copy)
+        scripts=directory/'repo'/SCRIPTS
+        if gate:
+            target=scripts/module_of(gate)
+            original=target.read_text()
+            code=mutated(original,gate)
+            target.unlink()   # a hard link to the template: replace it, never write through it
+            target.write_text(code)
+            (directory/'mutation.diff').write_text(''.join(difflib.unified_diff(
+                original.splitlines(True),code.splitlines(True),fromfile=target.name,tofile=name)))
+        env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',COS_STATE_DIR=str(directory/'unused-state'))
+        result=subprocess.run([sys.executable,'-m','unittest','-v',*tests],cwd=scripts,env=env,
+                              capture_output=True,text=True,timeout=600)
+        output=result.stdout+result.stderr
+        (directory/'output.txt').write_text(output)
         return result.returncode, output
-    code, output=execute('baseline',source)
-    if code: raise RuntimeError('baseline failed; mutations cannot be interpreted')
-    progress=Lock()
+    code, _=execute('baseline',sorted({test_of(gate) for gate in GATES}))
+    if code: raise RuntimeError('baseline failed; see %s' % (args.output/'baseline/output.txt'))
     def check(gate):
-        with progress: print(gate[0], 'START',flush=True)
-        module='placement.py' if gate[1].startswith('placement:') else 'tasks_impl.py'
-        original=Path(__file__).with_name(module).read_text()
-        code, output=execute(gate[0],mutated(original,gate),gate[3],module)
-        assertions=re.findall(r'^FAIL: (\w+)',output,re.M)
-        killed=code!=0 and bool(assertions) and 'AssertionError:' in output and not any(
-            text in output for text in ('ImportError:', 'SyntaxError:', 'ModuleNotFoundError:', 'FileNotFoundError:', 'TimeoutExpired:'))
-        return dict(gate=gate[0],suite='unittest discover -p test_*.py',killed=killed,exit_code=code,assertions=assertions)
-    results=[]
+        test=test_of(gate)
+        try:
+            code, output=execute(gate[0],[test],gate)
+        except (ValueError,subprocess.TimeoutExpired) as error:
+            return dict(gate=gate[0],test=test,killed=False,invalid=str(error))
+        return dict(gate=gate[0],test=test,killed=killed(code,output,[test]),exit_code=code)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for result in pool.map(check,GATES):
-            results.append(result)
-            (args.output/'summary.json').write_text(json.dumps(results,indent=2)+'\n')
-            with progress: print(result['gate'], 'KILLED' if result['killed'] else 'SURVIVED/INVALID',flush=True)
+        results=list(pool.map(check,GATES))
     (args.output/'summary.json').write_text(json.dumps(results,indent=2)+'\n')
     for result in results: print(result['gate'], 'KILLED' if result['killed'] else 'SURVIVED/INVALID')
     return 0 if all(result['killed'] for result in results) else 1
