@@ -49,6 +49,24 @@ state directory (`DESKSTACK_HOME`, default `~/.local/state/deskstack`):
 Until `connector` is set, `/secretary setup` offers no loop, and
 `deskstack l1 tick` stops and says what to write.
 
+With `harness`, setup offers loop L1 only while an open run holds a calendar
+read. `/secretary setup` follows this order:
+
+```
+deskstack loops begin L1            # prints the run number and the calls to make
+export DESKSTACK_RUN=<run>
+deskstack ingest save < event.json  # the calendar call and its answer
+deskstack setup ask                 # offers L1
+deskstack loops end L1 --failed     # the run did not do the work of L1
+unset DESKSTACK_RUN
+deskstack setup approve --loops L1 --source-ref "<where you agreed>"
+deskstack setup register            # writes a draft of the /loop line
+```
+
+`event.json` holds `tool_name`, `tool_input` and `tool_response`: the `tool` and
+`input` of the calendar call under `reads`, and what the tool answered. Delete
+the file after the save.
+
 ## Status board
 
 The status board reads the Chief of Staff task records only through the Agent

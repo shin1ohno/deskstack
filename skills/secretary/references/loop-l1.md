@@ -25,8 +25,9 @@ say so in one line and do nothing else with it.
    run `deskstack l1 tick --date YYYY-MM-DD --trigger manual`, and give
    `deskstack l1 notify` in step 7 the same `--date`.
 3. If the tick exits 1 with `missing_sources: ["calendar"]`, tell the owner
-   in one line that the calendar could not be read in full. Run
-   `deskstack loops end L1 --failed` and stop.
+   in one line that the calendar could not be read in full. If it exits 1
+   with `configure` instead, no connector is configured: show that text as it
+   is. In both cases run `deskstack loops end L1 --failed` and stop.
 4. If `question` is not null, ask it once with the harness question tool.
    Use the options exactly as given, with A marked as recommended. Then go on
    without waiting. When the answer comes, run
