@@ -26,6 +26,17 @@ from datetime import datetime, timezone
 import procid
 
 try:
+    import ledger_store
+except ModuleNotFoundError as error:  # loaded by path (worker-profile of the setup repository): the module beside this file
+    if error.name != "ledger_store":
+        raise
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ledger_store", Path(__file__).with_name("ledger_store.py"))
+    ledger_store = importlib.util.module_from_spec(spec)
+    sys.modules["ledger_store"] = ledger_store
+    spec.loader.exec_module(ledger_store)
+
+try:
     import tomllib
 except ModuleNotFoundError:   # before Python 3.11: tomli/ beside this file is tomllib's origin, unmodified
     if str(Path(__file__).resolve().parent) not in sys.path:
@@ -968,10 +979,44 @@ def local_owner(owner, host=None):
     return local
 
 
+CALLER_CONTEXT_ENV = 'COS_CALLER_CONTEXT'
+CALLER_CONTEXT = '~/.agents/skills/herdr/caller-context.py'
+
+
+def hosts_own(home, service=False):
+    """Whether this process works on the ledger of this host: its root is one of the places the account's home
+    (not $HOME) gives the ledger, or, for service, it uses the account's own ledger client config."""
+    def place(name):
+        return Path(str(home) + name[1:] if name.startswith('~/') else name).resolve()
+
+    config = place(LEDGER_CONFIG)
+    named = (ledger_store.read_client_config(config) or {}).get('ledger_root')
+    roots = [ledger_store.LEDGER_ROOT, ledger_store.LEGACY_ROOT] + ([named] if named else [])
+    return (ledger_store.default_root() in [place(root) for root in roots]
+            or service and ledger_store.client_config_path().resolve() == config)
+
+
+def caller_context(service=False):
+    """The program whose `resolve` answer proves the calling controller, for every command that asks for it.
+
+    COS_CALLER_CONTEXT may name any program, so that a test can act as any controller. The answer of a substituted
+    program proves nothing: it is refused for this host's own ledger and, with service (a command that writes to the
+    ledger service whatever its root is), under this host's own ledger client config. There the program is the one in
+    the account's home, whatever $HOME says. A controller never sets the variable, a stand-in controller included.
+
+    This stops a mistake or an inherited environment. It does not stop a program that runs as the same account and
+    means harm: such a program can write the ledger itself."""
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if hosts_own(home, service):
+        if CALLER_CONTEXT_ENV in os.environ:
+            raise ValueError(CALLER_CONTEXT_ENV + ' is refused for the ledger of this host: a substituted program '
+                             'proves no controller; unset it')
+        return home / CALLER_CONTEXT[2:]
+    return Path(os.environ.get(CALLER_CONTEXT_ENV, CALLER_CONTEXT)).expanduser()
+
+
 def caller_proof(owner):
-    caller = Path(os.environ.get('COS_CALLER_CONTEXT',
-                  '~/.agents/skills/herdr/caller-context.py')).expanduser()
-    proof = native([sys.executable, str(caller), 'resolve'])
+    proof = native([sys.executable, str(caller_context()), 'resolve'])
     found = proof_owner(proof)
     if not proof.get('verified') or found != owner:
         raise ValueError('placement requires the verified controller owner')

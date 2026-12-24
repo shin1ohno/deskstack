@@ -394,7 +394,7 @@ class AgyContractTest(unittest.TestCase):
                                               '--kind', 'agy', '--model', 'gemini-4-hydrogen-high',
                                               '--effort', 'high', '--reason', 'fixture', '--profile', 'dev',
                                               '--route', 'herdr1', '--default-plan', '/safe/plan'])
-            with patch.dict(os.environ, COS_CALLER_CONTEXT=fixture_caller(root, 'controller')), \
+            with patch.dict(os.environ, COS_STATE_DIR=str(root), COS_CALLER_CONTEXT=fixture_caller(root, 'controller')), \
                     self.assertRaisesRegex(ValueError, 'registered quota selection'):
                 tasks.run(args, root)
             self.assertEqual(tasks.read_task(root, task['id'])['attempts'], [])
@@ -1843,7 +1843,8 @@ class NewTaskOriginTest(unittest.TestCase):
         self.caller('herdr1')
 
     def caller(self, route):
-        fake = patch.dict(os.environ, COS_CALLER_CONTEXT=fixture_caller(self.root, 'controller', route))
+        fake = patch.dict(os.environ, COS_STATE_DIR=str(self.root),
+                          COS_CALLER_CONTEXT=fixture_caller(self.root, 'controller', route))
         fake.start()
         self.addCleanup(fake.stop)
 

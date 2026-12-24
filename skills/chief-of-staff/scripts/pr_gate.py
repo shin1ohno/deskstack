@@ -29,10 +29,12 @@ once on a failed required check, a head change, a conflict (DIRTY) or a draft,
 and otherwise at the end of the window (owner decision 2026-12-12). The window
 ends at createdAt + 9:30, unless no required check has failed and any check is
 queued or running (a required verdict job does not exist until the jobs it needs
-have ended), or all required ones are green (the merge guards, the owner's merge
-in owner mode, can still settle): then the pull request stays open up to the cap,
-createdAt + 24:30. With no check running, or required checks that cannot be read,
-the 10-minute window holds. Owner mode never merges.
+have ended), or a required one is missing and the last check ended less than a
+minute ago (GitHub has yet to create the verdict job), or all required ones are
+green (the merge guards, the owner's merge in owner mode, can still settle): then
+the pull request stays open up to the cap, createdAt + 24:30. In every other case,
+and with required checks that cannot be read, the 10-minute window holds. Owner
+mode never merges.
 Each outcome also appends one journal line and one event that wakes the owner's
 `watch.py run`.
 
@@ -77,6 +79,7 @@ CAP = 1500
 MARGIN = 30
 POLL = 15
 GIVE_UP = 1800
+SETTLE = 60   # GitHub creates a verdict job within a second or two of the last job it needs; the rest is margin
 GH_TIMEOUT = 60
 CI_P90_LIMIT = 8.5 * 60
 CI_RUNS = 20
@@ -388,16 +391,26 @@ def check_state(rollup, names):
     return "green" if states == {"green"} else "pending"
 
 
-def extends(rollup, names):
+def ended_lately(rollup, now):
+    """True when a check on the head completed less than SETTLE seconds before now."""
+    ends = [item["completedAt"] for item in rollup or [] if isinstance(item, dict)
+            and item.get("status") == "COMPLETED" and item.get("completedAt")]
+    return any(now - epoch(end) < SETTLE for end in ends)
+
+
+def extends(rollup, names, now):
     """True when the checks keep the window open past createdAt + 9:30, up to the cap: no required one has
     failed, and all are green or any check on the head is queued or running. That check need not be a required
-    one: GitHub creates a job, such as a required verdict, only when the jobs it needs have ended. False when
-    no required check is known, when one failed, or when a missing one has nothing left to wait for."""
+    one: GitHub creates a job, such as a required verdict, only when the jobs it needs have ended. For the moment
+    between the two nothing runs, so a missing required check also counts as coming while the last check ended
+    less than SETTLE seconds ago. False when no required check is known, when one failed, or when a missing one
+    has nothing left to wait for."""
     if not names:
         return False
     states = set(check_states(rollup, names).values())
     reported = {item.get("name") or item.get("context") for item in rollup or [] if isinstance(item, dict)}
-    running = "running" in check_states(rollup, reported - {None}).values()
+    running = ("running" in check_states(rollup, reported - {None}).values()
+               or ("absent" in states and ended_lately(rollup, now)))
     return FAILED not in states and (running or states == {"green"})
 
 
@@ -425,7 +438,7 @@ def decide(pr, entry, required, now, authorized):
     checks = check_state(rollup, names)
     if checks == FAILED:
         return ("close", "red")
-    if late and not extends(rollup, names):
+    if late and not extends(rollup, names, now):
         return ("close", window)
     if checks != "green":
         return ("wait", "checks, window extended" if late else "checks")
@@ -795,7 +808,7 @@ def report(env, args):
             live = view(env, args.repo, pr.get("number"))
             names = cached_required(env, rules, args.repo, (live or {}).get("baseRefName") or "main")
             if live is not None and names is not None and extends(
-                    live.get("statusCheckRollup"), set(names) | set(entry.get("also_require") or [])):
+                    live.get("statusCheckRollup"), set(names) | set(entry.get("also_require") or []), now):
                 late = False
         overdue = overdue or late
         rows.append({"number": pr.get("number"), "url": pr.get("url"), "branch": pr.get("headRefName"),

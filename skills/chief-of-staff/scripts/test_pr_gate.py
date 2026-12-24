@@ -85,6 +85,21 @@ def verdict_after(shards_end):
     return rollup
 
 
+def verdict_created_late(shards_end, verdict_at):
+    """verdict_after, with the moment between the two jobs: fleet-pin ended at shards_end and nothing runs until
+    GitHub creates syntax-check at verdict_at (None: never)."""
+    def rollup(pr, now):
+        rows = [check_run("supply-chain", "COMPLETED", "SUCCESS", pr["created"] + 5)]
+        if now - pr["created"] < shards_end:
+            return rows + [check_run("fleet-pin", "IN_PROGRESS", "", pr["created"] + 30)]
+        rows.append(dict(check_run("fleet-pin", "COMPLETED", "SUCCESS", pr["created"] + 30),
+                         completedAt=stamp(pr["created"] + shards_end)))
+        if verdict_at is not None and now - pr["created"] >= verdict_at:
+            rows.append(check_run("syntax-check", "COMPLETED", "SUCCESS", pr["created"] + verdict_at))
+        return rows
+    return rollup
+
+
 class FakeEnv:
     """gh/git runner, clock and spawner; GitHub state is a dict per pull request number."""
 
@@ -337,6 +352,17 @@ class GateCase(unittest.TestCase):
         self.assertEqual(env.calls_of("gh", "pr", "close"), [])
         (at, _argv), = env.calls_of("gh", "pr", "merge")
         self.assertEqual(at - START, SLOW_GREEN_AT)
+
+    def scenario_verdict_not_created_yet(self, gate):
+        """A poll after the last job ended and before GitHub created the verdict does not close the pull request."""
+        env = FakeEnv()
+        env.add_pr(7, checks=verdict_created_late(SLOW_GREEN_AT, SLOW_GREEN_AT + 1))
+        self.arm(env, 7)
+        code, _lines = self.run_guard(env, gate)
+        self.assertEqual(code, 0)
+        self.assertEqual(env.calls_of("gh", "pr", "close"), [])
+        (at, _argv), = env.calls_of("gh", "pr", "merge")
+        self.assertEqual(at - START, SLOW_GREEN_AT + 15)
 
     def scenario_cap(self, gate):
         """Checks that never finish: open past T+9:30, closed at the 25-minute cap (T+24:30), branch kept."""
@@ -649,6 +675,16 @@ class GuardTest(GateCase):
         (at, _argv), = env.calls_of("gh", "pr", "close")
         self.assertTrue(1470 <= at - START < 1485, at - START)
 
+    def test_a_verdict_not_created_yet_keeps_the_pull_request_open_for_a_minute(self):
+        self.scenario_verdict_not_created_yet(pr_gate)
+        env = FakeEnv()
+        env.add_pr(8, checks=verdict_created_late(SLOW_GREEN_AT, None), branch="fix/y")
+        self.arm(env, 8, branch="fix/y")
+        self.run_guard(env, number=8)
+        (at, _argv), = env.calls_of("gh", "pr", "close")
+        self.assertEqual(at - START, SLOW_GREEN_AT + 60)
+        self.assertEqual(self.entry(8)["closed"]["reason"], "deadline")
+
     def test_a_required_check_failing_in_the_extended_window_closes_at_once(self):
         env = FakeEnv()
         env.add_pr(7, checks=checks_red_at(780))
@@ -797,8 +833,12 @@ class GuardTest(GateCase):
         self.arm(env, 7)
         self.run_guard(env)
         self.assertEqual(pr_gate.owner_key(OWNER), watch.owner_key(OWNER))
-        self.assertEqual(watch.pr_event(self.root, OWNER),
-                         "pull request closed https://github.com/o/r/pull/7 (deadline; task %s)" % self.task)
+        text = "pull request closed https://github.com/o/r/pull/7 (deadline; task %s)" % self.task
+        self.assertEqual(watch.pr_event(self.root, OWNER), (1, text))
+        store = watch.ledger_store.open(self.root)
+        with mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual((watch.report_pr_event(store, OWNER), watch.report_pr_event(store, OWNER)), (True, False))
+        self.assertEqual(out.getvalue(), "wake: %s\n" % text)
         self.assertIsNone(watch.pr_event(self.root, OWNER))
 
     def test_guard_runs_through_main_and_stops_when_already_recorded(self):
@@ -1080,6 +1120,8 @@ MUTATIONS = (
      "return FAILED not in states and (False or", "scenario_extended_merge"),
     ("only a running required check extends the window", "check_states(rollup, reported - {None})",
      "check_states(rollup, names)", "scenario_late_verdict"),
+    ("a verdict not created yet does not extend the window", '"absent" in states and ended_lately(rollup, now)',
+     "False", "scenario_verdict_not_created_yet"),
     ("sweep closes past the deadline whatever the checks say",
      'action, why = decide(pr, entry, required, now, authorized(entry))\n                if action != "close":',
      'action, why = "close", "deadline"\n                if action != "close":', "scenario_sweep_extended"),

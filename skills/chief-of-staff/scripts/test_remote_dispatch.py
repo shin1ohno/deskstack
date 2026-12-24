@@ -212,7 +212,7 @@ except OSError:sys.exit(1)
             task=tasks.run(tasks.parser().parse_args(['new','--owner',world.owner,'--topic','remote',
                 '--cwd',str(self.root),'--scope','fixture','--acceptance','fixture',
                 '--linear-waiver','fixture', *legacy_new_args(state, world.owner)]),state)['task']
-            with patch.dict(os.environ,COS_CALLER_CONTEXT=fixture_caller(self.root,world.owner)):
+            with patch.dict(os.environ,COS_STATE_DIR=str(state),COS_CALLER_CONTEXT=fixture_caller(self.root,world.owner)):
                 tasks.run(tasks.parser().parse_args(['attempt',task['id'],'--owner',world.owner,
                     '--kind','claude','--model','haiku','--effort','low','--profile','common','--reason','fixture']),state)
             return tasks.read_task(state,task['id'])

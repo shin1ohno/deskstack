@@ -123,6 +123,75 @@ class RetirementFindingTest(unittest.TestCase):
                       ["retirement_error"])
 
 
+class FailingCommandTest(unittest.TestCase):
+    """A command that fails or hangs costs its own findings, and the report names it."""
+
+    OWNER = "/socket#w1:p1"   # not an hc owner: the scan runs linear-audit and no retirable
+
+    def setUp(self):
+        import json
+        import os
+        import tempfile
+        from unittest.mock import patch
+        self.json = json
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.state = self.base / "state"
+        (self.base / "bin").mkdir()
+        for index, prs in enumerate((["https://github.com/o/r/pull/1"], ["https://github.com/o/r/pull/2"],
+                                     ["https://github.com/o/r/pull/3"])):
+            tid = str(index) * 16
+            (self.state / tid).mkdir(parents=True)
+            (self.state / tid / "task.json").write_text(json.dumps(task(tid, "reviewing", prs)))
+        env = patch.dict(os.environ, {"COS_STATE_DIR": str(self.state),
+                                      "COS_LEDGER_CONFIG": str(self.base / "no-client-config.json"),
+                                      "PATH": str(self.base / "bin") + os.pathsep + os.environ["PATH"]})
+        env.start()
+        self.addCleanup(env.stop)
+        self.patch = patch
+        self.program("gh", 'case "$3" in */1) echo "no such host" >&2; exit 1;; */2) exec sleep 30;; esac; echo MERGED')
+
+    def program(self, name, script):
+        path = self.base / "bin" / name
+        path.write_text("#!/bin/sh\n" + script + "\n")
+        path.chmod(0o755)
+
+    def tasks_py(self, source):
+        path = self.base / "tasks.py"
+        path.write_text(source)
+        return self.patch.object(rs, "TASKS", path)
+
+    def report(self, *args):
+        self.assertEqual(rs.main(list(args)), 0)
+        return self.json.loads((self.state / "reconcile-report.json").read_text())
+
+    def test_one_failed_and_one_hung_gh_call_leave_the_other_findings(self):
+        with self.patch.object(rs, "GH_TIMEOUT", 0.5):
+            report = self.report()
+        self.assertEqual([(f["task"], f["class"]) for f in report["findings"]], [("2" * 16, "merged-pr")])
+        self.assertEqual([error["what"] for error in report["errors"]],
+                         ["gh pr view https://github.com/o/r/pull/1", "gh pr view https://github.com/o/r/pull/2"])
+        self.assertIn("no such host", report["errors"][0]["error"])
+        self.assertIn("TimeoutExpired", report["errors"][1]["error"])
+
+    def test_a_failed_or_hung_linear_audit_leaves_the_other_findings(self):
+        for source, expected in (("import sys; sys.exit('ledger lock busy')", "ledger lock busy"),
+                                 ("print('not json')", "JSONDecodeError"),
+                                 ("import time; time.sleep(30)", "TimeoutExpired")):
+            with self.subTest(expected=expected), self.tasks_py(source), \
+                    self.patch.object(rs, "GH_TIMEOUT", 0.5), self.patch.object(rs, "TASKS_TIMEOUT", 1):
+                report = self.report("--owner", self.OWNER)
+                self.assertEqual([f["class"] for f in report["findings"]], ["merged-pr"])
+                self.assertEqual(report["errors"][-1]["what"], "tasks.py linear-audit")
+                self.assertIn(expected, report["errors"][-1]["error"])
+
+    def test_a_scan_without_a_failure_reports_no_error(self):
+        self.program("gh", "echo OPEN")
+        with self.tasks_py("print('{\"tasks\": [], \"parents\": []}')"):
+            self.assertEqual(self.report("--owner", self.OWNER)["errors"], [])
+
+
 def patch_now(module, now):
     """Freeze the scan clock: reconcile-scan reads datetime.now(timezone.utc)."""
     from unittest.mock import patch
