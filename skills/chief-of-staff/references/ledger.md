@@ -308,26 +308,6 @@ under its first name (taken first by its source tree, if also going; errors
 say where a tree was left) and kept while a repository borrows from its old
 path. A half-removed checkout is not repaired.
 
-### A ledger in SQLite
-
-With backend `sqlite` (boundary `work`), the task records, the inbox, the journal
-and the Linear records are in the database. These stay files under the ledger
-root, as on the files backend:
-
-- each task's directory: its owner request, briefs, envelopes, evidence and
-  receipts. `new` creates it without a `task.json`.
-- `.quota-lineage/`, the chains of the quota lineage. The import copies them into
-  the database once. `new`, `quota` and `attempt` read and extend the files only.
-
-Keep the ledger root through the migration. If a request's chain file is missing,
-`tasks.py` refuses to go on with that request. A `task.json` that the import left
-in the root is out of date: ask `tasks.py show`. `ledger_export.py`
-writes the chains as they were at the import, so for a rollback copy
-`.quota-lineage/` and the newer task files from the ledger root.
-
-Do not dispatch managed workers on this backend yet: `placement.py` still reads
-`task.json` just before it creates a worker, and refuses when the file is missing.
-
 ### Rewriting the old ledger place
 
 `scripts/ledger_repath.py` (read its `--help` first) makes finished tasks name
