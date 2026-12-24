@@ -1,24 +1,28 @@
 """The one timer that runs the loops: a systemd user timer on Linux, a launchd agent on a Mac.
 
-    DESKSTACK_HOME/schedule.json    the PC that holds the timer, and when it was registered
-    DESKSTACK_HOME/heartbeat.json   when a run that the timer started last succeeded
+    DESKSTACK_HOME/schedule.json    the PC that holds the timer, the program it starts, and when it was registered
+    DESKSTACK_HOME/heartbeat.json   when a tick of the timer last found every loop in order
 
 The timer calls `deskstack setup tick` every ten minutes, and that command calls `deskstack loops run`. The
 times of the loops are in config/loops.json, so a new loop needs no new timer.
 
 A timer starts without the PATH of a login shell. The unit therefore names python and deskstack by their
 absolute paths, and its PATH begins with the folder of `claude`. Registering again writes the same files again,
-so there is never a second timer, and a program that moved is found again.
+so this PC never has a second timer, and a program that moved is found again. A timer that belongs to another
+DESKSTACK_HOME is left alone. Each PC has a DESKSTACK_HOME of its own, so a timer on another PC cannot be seen
+from here; only the owner knows. schedule.json tells PCs apart when they share or inherited one DESKSTACK_HOME.
 
-setup_flow.register is the only caller: it holds the approval gate (GT16).
+setup_flow.register is the only caller of `register`: it holds the approval gate (GT16).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -26,14 +30,15 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from deskstack import clock, outbound, store
+from deskstack import clock, envprobe, outbound, store
 from deskstack.contracts import REPO_ROOT
-from deskstack.loops import schedule
+from deskstack.loops import lease, schedule
 
 UNIT = "deskstack-loops"
 MINUTES = 10
 SILENCE = timedelta(minutes=30)
 CLAUDE_FOLDERS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
+MACHINE_ID = Path("/etc/machine-id")
 SYSTEM_FOLDERS = ("/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 
@@ -68,8 +73,12 @@ def _claude() -> str:
     return os.path.abspath(found)  # a link stays a link: an update moves the file behind it
 
 
+def _program() -> str:
+    return str(REPO_ROOT / "bin" / "deskstack")
+
+
 def _command() -> list[str]:
-    return [sys.executable, str(REPO_ROOT / "bin" / "deskstack"), "setup", "tick"]
+    return [sys.executable, _program(), "setup", "tick"]
 
 
 def _environment() -> dict[str, str]:
@@ -92,6 +101,13 @@ class Systemd:
     @staticmethod
     def _quote(value: str) -> str:
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+
+    def home(self) -> str | None:
+        """The DESKSTACK_HOME of the installed timer, "" when it names none, None when there is no timer."""
+        if not self.service.exists():
+            return None
+        found = re.search(r'"DESKSTACK_HOME=((?:[^"\\]|\\.)*)"', self.service.read_text(encoding="utf-8"))
+        return re.sub(r"\\(.)", r"\1", found.group(1)).replace("%%", "%") if found else ""
 
     def install(self, command: list[str], env: dict[str, str]) -> dict:
         start = " ".join(self._quote(word).replace("$", "$$") for word in command)
@@ -133,6 +149,12 @@ class Launchd:
     def __init__(self, unit: str):
         self.label, self.domain = unit, f"gui/{os.getuid()}"
         self.plist = Path.home() / "Library" / "LaunchAgents" / f"{unit}.plist"
+
+    def home(self) -> str | None:
+        """The DESKSTACK_HOME of the installed timer, "" when it names none, None when there is no timer."""
+        if not self.plist.exists():
+            return None
+        return plistlib.loads(self.plist.read_bytes()).get("EnvironmentVariables", {}).get("DESKSTACK_HOME", "")
 
     def _is_loaded(self) -> bool:
         return _call("launchctl", "print", f"{self.domain}/{self.label}").returncode == 0
@@ -181,9 +203,18 @@ def _path(name: str) -> Path:
     return store.home() / f"{name}.json"
 
 
+def _awake() -> float:
+    """Seconds that this PC was awake since it started, the same in every process.
+
+    On a Mac, CLOCK_MONOTONIC goes on during sleep, and before Python 3.10 time.monotonic starts at zero in
+    each process. On Linux, CLOCK_MONOTONIC stops during sleep.
+    """
+    return time.clock_gettime(getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC))
+
+
 def _save(name: str, **fields) -> None:
     """A moment, by the clock and by the time this PC was awake."""
-    _replace(_path(name), json.dumps({"at": clock.stamp(), "awake": time.monotonic(), **fields}).encode())
+    _replace(_path(name), json.dumps({"at": clock.stamp(), "awake": _awake(), **fields}).encode())
 
 
 def _load(name: str) -> dict | None:
@@ -193,48 +224,89 @@ def _load(name: str) -> dict | None:
         return None
 
 
-def _this_pc() -> str:
-    """On a Mac the host name can change with the network. The local host name does not."""
+def _pc_name() -> str:
     name = _call("scutil", "--get", "LocalHostName").stdout.strip() if sys.platform == "darwin" else ""
     return name or platform.node()
 
 
-def _check_pc() -> str:
-    """The name of this PC. Refused when another one holds the timer: each PC has a ledger of its own."""
-    here, record = _this_pc(), _load("schedule")
-    if record and record["pc"] != here:
+def _machine() -> str:
+    """A mark of this PC that stays when its name changes."""
+    if sys.platform == "darwin":
+        found = re.search(r'"IOPlatformUUID" = "([^"]+)"', _call("ioreg", "-rd1", "-c", "IOPlatformExpertDevice").stdout)
+        number = found.group(1) if found else ""
+    else:
+        number = MACHINE_ID.read_text().strip()
+    if not number:
+        raise OSError("this PC has no machine id")
+    return hashlib.sha256(f"deskstack:{number}".encode()).hexdigest()[:16]
+
+
+def _check(system: Systemd | Launchd, take_over: bool = False) -> None:
+    """Refuse to touch the timer of another DESKSTACK_HOME, or one that another PC registered in this one."""
+    home, installed = str(store.home().absolute()), system.home()
+    if installed is not None and os.path.realpath(installed) != os.path.realpath(home):
+        raise outbound.Refused("GT16", f"この PC の定期実行は、別の DESKSTACK_HOME（{installed or '不明'}）のものです。代わりに、"
+                                       "その DESKSTACK_HOME を指定して `deskstack setup unregister` を実行してください。")
+    record = _load("schedule")
+    if record and record["machine"] != _machine() and not take_over:
         raise outbound.Refused("GT16", f"定期実行は {record['pc']} に登録済みです。動かす PC は1台だけです。代わりに、"
-                                       f"{record['pc']} で `deskstack setup unregister` を実行してから、ここで登録してください。")
-    return here
+                                       f"{record['pc']} で `deskstack setup unregister` を実行してください。その PC がもうなければ、"
+                                       "ここで `deskstack setup register --take-over` を実行してください。")
 
 
-def register(unit: str = UNIT) -> dict:
+def register(unit: str = UNIT, take_over: bool = False) -> dict:
     """Register the timer, or bring the registered one up to date."""
-    here = _check_pc()
-    result = _system(unit).install(_command(), _environment())
-    _save("schedule", pc=here)
-    return {"pc": here, "unit": unit, **result}
+    system = _system(unit)
+    _check(system, take_over)
+    result = system.install(_command(), _environment())
+    name = _pc_name()
+    _save("schedule", pc=name, machine=_machine(), program=_program())
+    return {"pc": name, "unit": unit, **result}
 
 
 def unregister(unit: str = UNIT) -> dict:
-    here = _check_pc()
-    _system(unit).remove()
+    system = _system(unit)
+    _check(system)
+    if system.home() is not None:
+        system.remove()
     for name in ("schedule", "heartbeat"):
         _path(name).unlink(missing_ok=True)
-    return {"pc": here, "unit": unit, "registered": False}
+    return {"unit": unit, "registered": False}
 
 
 # --------------------------------------------------------------------------
 # Whether it still works
 
 
+def _failing(now: datetime) -> list[str]:
+    """The approved loops on the timetable whose newest run failed or was cut off."""
+    approval = (envprobe.read() or {}).get("approval", {})
+    names = []
+    for entry in envprobe.loops_config()["loops"]:
+        loop = entry["loop"]
+        if not entry["implemented"] or not approval.get("approved_at") or loop not in approval["loops"]:
+            continue
+        try:
+            member = lease.member(loop)
+        except ValueError:  # `loops run` cannot use this loop either
+            names.append(loop)
+            continue
+        newest = next(iter(lease.runs(loop)), None)
+        if newest is None or member.off or member.since is None or clock.parse(newest["started_at"]) < member.since:
+            continue
+        if newest["state"] != "succeeded" and not lease.live(newest, now):
+            names.append(loop)
+    return names
+
+
 def beat() -> None:
-    """A run that the timer started succeeded."""
-    _save("heartbeat")
+    """The timer finished a tick. A tick with nothing due proves nothing while a loop still has to succeed."""
+    if not _failing(clock.now()):
+        _save("heartbeat")
 
 
 def silent_since(now: datetime) -> datetime | None:
-    """When the timer last worked, if that is too long ago for one that runs. None in every other case.
+    """When the timer last found every loop in order, if that is too long ago. None in every other case.
 
     Only working hours count, and only the time that the PC was awake: a laptop that slept gets time to catch
     up. The time awake starts at zero with each start of the PC. Once it passes the value from before the start,
@@ -247,7 +319,28 @@ def silent_since(now: datetime) -> datetime | None:
     if not start <= now.time() < end:
         return None
     last = max(record, _load("heartbeat") or record, key=lambda moment: clock.parse(moment["at"]))
-    at, awake = clock.parse(last["at"]), time.monotonic()
+    at, awake = clock.parse(last["at"]), _awake()
     if awake >= last["awake"]:
         awake -= last["awake"]
-    return at if now - at > SILENCE and awake > SILENCE.total_seconds() else None
+    return at.astimezone(now.tzinfo) if now - at > SILENCE and awake > SILENCE.total_seconds() else None
+
+
+def problem(now: datetime) -> dict | None:
+    """What the owner should know about the timer: `title`, `next_action` and `since`. None while all is well.
+
+    A plugin update installs deskstack in a new folder, and the timer goes on with the old one until it is gone.
+    Only the owner knows which one is wanted, so this does not register anything.
+    """
+    record = _load("schedule")
+    if record and record["program"] != _program():
+        return {"title": "ループの定期実行が、今とは別の場所の deskstack を使っています", "since": record["at"],
+                "next_action": "プラグインの更新なら deskstack setup register で切り替える"}
+    since = silent_since(now)
+    if since is None:
+        return None
+    loops = _failing(now)
+    if loops:
+        return {"title": f"ループ {'・'.join(loops)} が {since:%m/%d %H:%M} を最後に成功していません", "since": clock.stamp(since),
+                "next_action": f"deskstack loops run {' '.join(loops)} で理由を見る"}
+    return {"title": f"ループの定期実行が {since:%m/%d %H:%M} を最後に動いていません", "since": clock.stamp(since),
+            "next_action": "deskstack setup register で登録し直す"}

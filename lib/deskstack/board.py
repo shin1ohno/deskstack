@@ -151,14 +151,9 @@ def _secretary_rows(items: dict[str, dict], now: datetime) -> list[tuple[str, di
 
 
 def _timer_rows(now: datetime) -> list[tuple[str, dict, str]]:
-    """One row for the owner when the timer of the loops has stopped working."""
-    since = scheduler.silent_since(now)
-    if since is None:
-        return []
-    since = since.astimezone(now.tzinfo)
-    return [("you", {"id": "loops-timer", "source": "secretary", "state": "needs-user", "since": clock.stamp(since),
-                     "title": f"ループの定期実行が {since:%m/%d %H:%M} を最後に成功していません",
-                     "next_action": "/secretary setup で登録し直す"}, "")]
+    """One row for the owner when the timer of the loops needs attention."""
+    found = scheduler.problem(now)
+    return [("you", {"id": "loops-timer", "source": "secretary", "state": "needs-user", **found}, "")] if found else []
 
 
 # --- build and render -------------------------------------------------------------------

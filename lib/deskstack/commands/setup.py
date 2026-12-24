@@ -1,7 +1,8 @@
-"""deskstack setup ask|approve|register|unregister|tick|settings: first run and guardrail settings.
+"""deskstack setup ask|approve|decline|register|unregister|tick|settings: first run and guardrail settings.
 
 ask         probe the environment, print the one setup question, record asked_at
 approve     record the owner's approval of the loops (with the conversation reference)
+decline     record that the owner wants no automatic runs; takes back an approval and the timer
 register    register the timer on this PC, or renew it; refused before approval (GT16)
 unregister  take the timer off this PC
 tick        what the timer calls: bring the approved loops up to date, then `deskstack loops run`
@@ -28,7 +29,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("ask")
     approve = sub.add_parser("approve")
     approve.add_argument("--source-ref", required=True, help="where in the conversation")
+    decline = sub.add_parser("decline")
+    decline.add_argument("--source-ref", required=True, help="where in the conversation")
     register = sub.add_parser("register")
+    register.add_argument("--take-over", action="store_true", help="the PC that held the timer is gone")
     register.add_argument("--loops", help="comma list; refused when one of them is not approved")
     sub.add_parser("unregister")
     sub.add_parser("tick")
@@ -49,7 +53,13 @@ def _write(args) -> dict:
     env = envprobe.read() or envprobe.probe()
     if args.action == "approve":
         return envprobe.write(setup_flow.approve(env, args.source_ref))
-    return setup_flow.register(env, [l for l in (args.loops or "").split(",") if l])
+    if args.action == "decline":
+        envprobe.write(setup_flow.decline(env, args.source_ref))
+        try:
+            return {**scheduler.unregister(), "notes": []}
+        except outbound.Refused as exc:  # not the timer of this DESKSTACK_HOME, and without an approval it runs nothing
+            return {"registered": False, "notes": [exc.message]}
+    return setup_flow.register(env, [l for l in (args.loops or "").split(",") if l], args.take_over)
 
 
 def _tick() -> int:
@@ -57,7 +67,7 @@ def _tick() -> int:
     with lease.writing(None):
         before = envprobe.read()
         if before and before.get("approval", {}).get("approved_at"):
-            env = setup_flow.extend(envprobe.probe())
+            env = setup_flow.settle(envprobe.probe())
             if env["approval"] != before["approval"]:
                 envprobe.write(env)
     code = loops_cmd.main(["run"])

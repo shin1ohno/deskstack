@@ -13,11 +13,11 @@ FOLDERS = {"linux": ".config/systemd/user", "darwin": "Library/LaunchAgents"}
 
 
 class FakeOS:
-    """systemctl, loginctl, launchctl and scutil, as far as a registration can see them."""
+    """systemctl, loginctl, launchctl, scutil and ioreg, as far as a registration can see them."""
 
     def __init__(self, user, platform):
         self.user, self.folder, self.claude = user, user / FOLDERS[platform], user / ".local" / "bin" / "claude"
-        self.pc, self.linger = "pc-one", True
+        self.pc, self.machine, self.linger = "pc-one", "machine-one", True
         self.active: dict[str, dict] = {}
         self.changes = 0
 
@@ -26,6 +26,8 @@ class FakeOS:
         name = Path(args[0]).name
         if name == "scutil":
             done.stdout = self.pc + "\n"
+        elif name == "ioreg":
+            done.stdout = f'    | "IOPlatformUUID" = "{self.machine}"\n'
         elif name == "loginctl":
             done.stdout = f"Linger={'yes' if self.linger else 'no'}\n"
         else:
@@ -70,6 +72,7 @@ def replace_for(case, platform="linux"):
     for patch in (mock.patch.dict(os.environ, {"HOME": str(user), "PATH": "/usr/bin:/bin"}),
                   mock.patch.object(sys, "platform", platform),
                   mock.patch.object(scheduler, "_call", system),
+                  mock.patch.object(scheduler, "MACHINE_ID", mock.Mock(read_text=lambda: system.machine + "\n"), create=True),
                   mock.patch.object(scheduler.platform, "node", lambda: system.pc)):
         patch.start()
         case.addCleanup(patch.stop)

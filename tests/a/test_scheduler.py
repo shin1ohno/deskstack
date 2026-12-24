@@ -7,13 +7,18 @@ import os
 import re
 import shlex
 import subprocess
+import sys
+import tempfile
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
+from tests import REPO_ROOT
 from tests.a import HomeTestCase, fake_os
 from deskstack import board, clock, cos_reader, envprobe, outbound, scheduler
 from deskstack.commands import loops as loops_cmd
 from deskstack.commands import setup as setup_cmd
+from deskstack.loops import lease
 
 L1 = {"loop": "L1", "requires_any": [], "requires_all": ["calendar"], "interval_minutes": 30,
       "schedule": {"every_minutes": 30}, "implemented": True}
@@ -82,20 +87,77 @@ class RegisterTest(SchedulerCase):
         self.assertEqual(len(self.os.active), 1)
         self.assertEqual(self.started_with()[1]["PATH"].split(":")[0], str(moved))
 
-    def test_another_pc_is_refused_and_keeps_its_hands_off(self):
+    def test_another_pc_that_shares_the_state_is_refused_and_keeps_its_hands_off(self):
         self.registered()
-        self.os.pc = "pc-two"
+        self.os.pc, self.os.machine = "pc-two", "machine-two"
         before = self.os.changes
         for action in ("register", "unregister"):
             code, message = self.cli(action)
             self.assertEqual((code, self.os.changes), (3, before))
             self.assertIn("pc-one", message)
 
+    def test_a_pc_that_is_gone_can_be_replaced(self):
+        self.registered()
+        self.os.pc, self.os.machine = "pc-two", "machine-two"
+        self.assertEqual(self.cli("register", "--take-over")[0], 0)
+        self.assertEqual(self.cli("unregister")[0], 0)
+
+    def test_a_pc_with_a_new_name_is_the_same_pc(self):
+        self.registered()
+        self.os.pc = "renamed"
+        self.assertEqual((self.cli("register")[0], len(self.os.active)), (0, 1))
+        self.assertEqual((self.cli("unregister")[0], len(self.os.active)), (0, 0))
+
+    def test_a_state_directory_with_unusual_signs_is_recognised_again(self):
+        home = Path(self.home) / 'state 5% of "a\\b"'
+        home.mkdir()
+        (home / "config.json").write_text(json.dumps({"connector": "harness"}))
+        with mock.patch.dict(os.environ, {"DESKSTACK_HOME": str(home)}):
+            self.registered()
+            self.assertEqual((self.cli("register")[0], len(self.os.active)), (0, 1))
+            self.assertEqual((self.cli("unregister")[0], len(self.os.active)), (0, 0))
+
+    def test_the_timer_of_another_state_directory_is_left_alone(self):
+        self.registered()
+        active, before = dict(self.os.active), self.os.changes
+        with tempfile.TemporaryDirectory() as other:
+            (Path(other) / "config.json").write_text(json.dumps({"connector": "harness"}))
+            with mock.patch.dict(os.environ, {"DESKSTACK_HOME": other}):
+                self.approve()
+                for action in ("register", "unregister"):
+                    code, message = self.cli(action)
+                    self.assertEqual((code, self.os.active, self.os.changes), (3, active, before))
+                    self.assertIn(self.home, message)
+                self.assertEqual(self.cli("decline", "--source-ref", "session:no")[0], 0)
+        self.assertEqual((self.os.active, self.os.changes), (active, before))
+
+    def test_the_owner_is_told_that_other_pcs_cannot_be_checked(self):
+        option = next(o for o in self.cli("ask")[1]["options"] if o["key"] == "A")
+        self.assertIn("この PC だけ", option["label"])
+        self.assertIn("ほかの PC", option["cost"])
+        self.assertTrue([n for n in self.registered()["notes"] if "ほかの PC" in n])
+
+    def test_choosing_not_to_run_takes_back_an_earlier_approval(self):
+        self.registered()
+        self.assertEqual(self.cli("ask")[0], 0)
+        self.assertEqual(self.cli("decline", "--source-ref", "session:no")[0], 0)
+        self.assertEqual((self.os.active, self.unit_files()), ({}, []))
+        self.assertNotIn("approved_at", envprobe.read()["approval"])
+        self.assertEqual(self.cli("register")[0], 3)
+        self.approve()
+        self.assertEqual(self.cli("register")[0], 0)
+
+    def test_an_approval_from_before_this_scope_registers_nothing(self):
+        env = envprobe.probe()
+        envprobe.write({**env, "approval": {"asked_at": clock.stamp(), "approved_at": clock.stamp(), "loops": ["L1"],
+                                            "source": {"kind": "conversation", "ref": "session:old"}}})
+        self.assertEqual((self.cli("register")[0], self.os.changes), (3, 0))
+
     def test_the_timer_can_move_after_it_was_taken_off(self):
         self.registered()
         self.assertEqual(self.cli("unregister")[0], 0)
         self.assertEqual((self.os.active, self.unit_files()), ({}, []))
-        self.os.pc = "pc-two"
+        self.os.pc, self.os.machine = "pc-two", "machine-two"
         self.assertEqual(self.cli("register")[0], 0)
         self.assertEqual(len(self.os.active), 1)
 
@@ -197,6 +259,14 @@ class ScopeTest(SchedulerCase):
         self.tick()
         self.assertEqual(self.approved(), ["L1"])
 
+    def test_an_approval_that_came_back_after_a_no_is_taken_off_again(self):
+        self.approve()
+        approved = envprobe.read()
+        self.cli("decline", "--source-ref", "session:no")
+        envprobe.write(approved)  # as a tick that read the file before the owner said no
+        self.tick()
+        self.assertNotIn("approved_at", envprobe.read()["approval"])
+
     def test_without_an_approval_nothing_joins_and_nothing_runs(self):
         self.cli("ask")
         self.assertEqual(self.tick(), (0, {"ran": []}))
@@ -220,7 +290,7 @@ class StoppedTest(SchedulerCase):
     def setUp(self):
         super().setUp()
         self.awake = 100_000.0
-        patch = mock.patch("time.monotonic", lambda: self.awake)
+        patch = mock.patch("time.clock_gettime", lambda _clock: self.awake)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -230,7 +300,7 @@ class StoppedTest(SchedulerCase):
 
     def lines(self):
         built = board.build(cos_reader.read({}))
-        return [line for line in board.render_markdown(built).splitlines() if "定期実行" in line]
+        return [line for line in board.render_markdown(built).splitlines() if "ループ" in line]
 
     def tick(self, code=0):
         with mock.patch.object(loops_cmd, "main", return_value=code):
@@ -247,6 +317,90 @@ class StoppedTest(SchedulerCase):
         self.assertIn("10:10", self.lines()[0])
         self.tick()
         self.assertEqual(self.lines(), [])
+
+    def failing_ticks(self, count):
+        with mock.patch.object(loops_cmd, "_session", side_effect=loops_cmd.Failed("no_result")) as session:
+            for _ in range(count):
+                self.set_now(clock.stamp(clock.now() + timedelta(minutes=10)))
+                self.awake += 600
+                self.cli("tick")
+        return session.call_count
+
+    def test_a_loop_that_keeps_failing_is_told_although_the_timer_runs(self):
+        self.registered()
+        self.assertGreater(self.failing_ticks(12), 1)
+        [line] = self.lines()
+        self.assertIn("L1", line)
+
+    def test_a_loop_that_is_off_or_that_works_again_is_not_told(self):
+        self.registered()
+        self.failing_ticks(12)
+        with contextlib.redirect_stdout(io.StringIO()):
+            loops_cmd.main(["off", "L1"])
+        self.cli("tick")
+        self.assertEqual(self.lines(), [])
+        self.later("12T12:05", 5)
+        with contextlib.redirect_stdout(io.StringIO()):
+            loops_cmd.main(["on", "L1"])
+        self.later("12T13:00", 60)
+        self.tick()  # the failures from before `on` do not count
+        self.assertEqual(self.lines(), [])
+
+    def test_a_run_that_was_cut_off_is_not_a_success(self):
+        self.registered()
+        self.cli("tick")
+        lease.acquire("L1", 15)  # nobody ends it
+        for _ in range(5):
+            self.set_now(clock.stamp(clock.now() + timedelta(minutes=10)))
+            self.awake += 600
+            with mock.patch.object(loops_cmd, "main", return_value=0):
+                self.cli("tick")
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_a_run_in_progress_is_not_a_failure(self):
+        self.registered()
+        self.cli("tick")
+        self.assertTrue(lease.acquire("L1", 15))
+        self.later("12T10:10", 10)
+        with mock.patch.object(loops_cmd, "main", return_value=0):
+            self.cli("tick")
+        self.later("12T10:35", 25)
+        self.assertEqual(self.lines(), [])
+
+    def test_a_timer_of_an_older_installation_is_told(self):
+        self.registered()
+        with mock.patch.object(scheduler, "REPO_ROOT", Path("/opt/deskstack/newer")):
+            [line] = self.lines()
+            self.assertIn("deskstack setup register", line)
+            self.assertEqual(self.cli("register")[0], 0)
+            self.assertEqual(self.lines(), [])
+
+    def test_the_time_awake_means_the_same_in_every_process(self):
+        # Before Python 3.10, time.monotonic starts at zero in each process on a Mac. So it does here.
+        script = """if True:
+            import sys, time
+            sys.path.insert(0, sys.argv[1])
+            real, start, later = time.clock_gettime, time.monotonic(), float(sys.argv[2])
+            monotonic = time.monotonic
+            time.monotonic = lambda: monotonic() - start
+            time.clock_gettime = lambda which: real(which) + later
+            from deskstack import clock, scheduler
+            if later:
+                print(scheduler.silent_since(clock.now()))
+            else:
+                scheduler.beat()
+            """
+        self.registered()
+        for later, moment in ((0, "10:00"), (3600, "11:00")):
+            done = subprocess.run([sys.executable, "-c", script, str(REPO_ROOT / "lib"), str(later)], text=True,
+                                  capture_output=True, env={**os.environ, "DESKSTACK_NOW": f"2027-01-12T{moment}:00+09:00"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), "2027-01-12 10:00:00+09:00")
+
+    def test_on_a_mac_the_clock_leaves_out_sleep(self):
+        with mock.patch("time.CLOCK_UPTIME_RAW", 8, create=True), \
+                mock.patch("time.clock_gettime", {8: self.awake}.__getitem__):
+            self.registered()
 
     def test_a_failed_run_is_not_a_success(self):
         self.registered()

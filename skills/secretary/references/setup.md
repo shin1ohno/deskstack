@@ -5,12 +5,13 @@
 1. `deskstack setup ask` を呼ぶ。環境（使える情報源、承認済みのモデル、ハーネスのモデル）を調べて `env.json` に書き、問いを1つ返す。
    `config.json` の `connector` が `harness` でなければ、本物の予定は読めない。先に、`DESKSTACK_HOME/config.json` に `"connector": "harness"` を書くよう利用者に伝える。
 2. 返ってきた `question` と `options` を、ハーネスの質問ツールでそのまま出す。`missing` があれば、どのループが何の情報源がなくて使えないかを1行ずつ添える。
-3. 利用者が A を選んだら `deskstack setup approve --source-ref "<この会話のどこか>"` で承認を記録する。判断ログに残り、2週間の見守り期間が始まる。
+   ほかの PC で定期実行が動いているかは、deskstack からは調べられない。A の「この PC だけ」を必ず読める形で出し、別の PC で登録した覚えがないかを利用者に確かめてもらう。
+3. 利用者が A を選んだら `deskstack setup approve --source-ref "<この会話のどこか>"` で承認を記録する。判断ログに残り、2週間の見守り期間が始まる。A 以外（B、keep）を選んだら `deskstack setup decline --source-ref "<この会話のどこか>"` を呼び、手順6へ進む。前の承認があれば取り消され、この PC の定期実行も外れる。
 4. 続けて `deskstack setup register` を呼ぶ。この PC に定期実行が1つ登録される。10分ごとに時刻を確かめ、時刻の来たループだけを動かす。利用者がすることはない。返ってきた `notes` は1行ずつそのまま伝える。
 5. 古い `/loop` を探す。ハーネスに予定の一覧を出すツールがあれば、`/secretary loop` を回す予定がこのセッションに残っていないかを見る。残っていれば利用者に知らせ、止めるかを任せる。secretary は `/loop` を登録しない。
 6. ガードレールの設定は `deskstack setup settings` が出す。利用者の設定ファイルには書かず、出力を見せて、適用するかを利用者に任せる。
 
-承認の前の `deskstack setup register` は終了コード3で止まり、何も登録しません。
+承認の前や `decline` の後の `deskstack setup register` は終了コード3で止まり、何も登録しません。
 
 ## 承認の範囲
 
@@ -18,11 +19,12 @@
 
 ## 動かす PC は1台
 
-- 台帳は PC ごとにあるので、定期実行は1台だけに登録します。登録した PC の名前は `DESKSTACK_HOME/schedule.json` に残り、別の PC での `register` は終了コード3で止まります。
-- PC を替えるときは、前の PC で `deskstack setup unregister` を実行してから、新しい PC で `register` します。
-- `register` は何度実行しても定期実行は1つのままです。プラグインや `claude` の場所が変わったら、もう一度実行します。
+- 台帳は PC ごとにあるので、定期実行は1台だけに登録します。記録（`DESKSTACK_HOME/schedule.json`）も PC ごとなので、**別の PC に登録があっても `register` は止まりません**。1台だけかを確かめられるのは利用者だけです。
+- `register` が止まる（終了コード3）のは、同じ `DESKSTACK_HOME` を別の PC が登録していたときと、この PC の定期実行が別の `DESKSTACK_HOME` のものだったときです。PC の名前を変えただけなら止まりません。
+- PC を替えるときは、前の PC で `deskstack setup unregister` を実行してから、新しい PC で `register` します。`DESKSTACK_HOME` を引き継ぎ、前の PC がもうないときは `deskstack setup register --take-over` を使います。
+- `register` は何度実行しても定期実行は1つのままです。プラグインの更新で場所が変わると、状況ボードに「別の場所の deskstack を使っています」と出ます。更新によるものなら `register` をもう一度実行します。`claude` の場所が変わったときも同じです。
 - PC がスリープしている間は動きません。起きた後に1回だけ動きます。
-- 勤務時間中に、PC が起きているのに30分を超えて成功していなければ、状況ボードの「利用者がやること」に1行出ます。`register` をやり直しても直らなければ、`deskstack loops list` で最後の結果を見ます。
+- 勤務時間中に、PC が起きているのに30分を超えて成功していなければ、状況ボードの「利用者がやること」に1行出ます。定期実行が動いていないときと、ループが失敗し続けているときの両方です。行に書かれたコマンドを実行します。
 
 ## 見守り期間
 
