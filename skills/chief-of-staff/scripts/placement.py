@@ -3553,6 +3553,21 @@ def read_hc_process_proof(root, task, attempt):
     return process
 
 
+def allocation_before_answer(root, member):
+    """The registry's entry of an hc allocation that the task records as created, else None.
+
+    worker-open saves the task first. A kill before the registry save leaves the entry as it was before the
+    `hc run` answer: another state, and none of the fields that the answer gave. An entry that differs in
+    anything else is not that.
+    """
+    group = read_registry(root)['groups'].get(member.get('group_key')) or {}
+    for entry in group.get('members', []):
+        if (entry.get('allocation_id') == member['allocation_id']
+                and all(member.get(key) == value for key, value in entry.items() if key != 'state')):
+            return entry
+    return None
+
+
 def promote_abandoned_start(root, task):
     """Record a native start as unknown when its command was killed before it could save an answer.
 
@@ -3563,11 +3578,19 @@ def promote_abandoned_start(root, task):
     lease; the ledger lock, which a start command holds until it ends, rules out a live one. A start of any
     other shape is left to the caller's own checks. It never starts, stops or releases anything, so the
     attempt still takes no second worker.
+
+    When the answer reached the task and not the registry, the task goes back to the registry's entry. The
+    receipt files stay, and recover-start adopts them as after a kill before both saves.
     """
     import quota
     import tasks
     attempt = task['attempts'][-1]
     member, start = attempt.get('placement') or {}, attempt.get('native_start') or {}
+    if (start.get('state') == 'intent' and member.get('state') == 'started'
+            and (member.get('target') or {}).get('route') == 'hc'):
+        before = allocation_before_answer(root, member)
+        if before is not None:
+            member = attempt['placement'] = before
     # The state that the saved allocation has while its native create runs.
     creating = {'hc': 'creating', 'herdr1': 'ready'}.get((member.get('target') or {}).get('route'))
     if start.get('state') != 'intent' or creating is None or member.get('state') != creating:
@@ -3731,12 +3754,32 @@ def same_receipt(path, document):
     return str(path), hashlib.sha256(raw).hexdigest()
 
 
+def lost_hc_creation(root, member, response):
+    """The creation document of a lost `hc run` answer whose terminal is attested as `response`.
+
+    worker-open writes the answer to its receipt file before it saves the ledger. A kill between the two
+    leaves a genuine receipt that no record names. That file is the document when it cites this start intent
+    and names the attested terminal. Otherwise the attested answer is, and same_receipt refuses a file that
+    holds anything else.
+    """
+    answered = {'schema': 'hc-creation-v1', 'intent_sha256': member['hc_start_intent']['sha256']}
+    path = creation_path(root, member)
+    if path.exists():
+        saved = json.loads(read_bytes(path))
+        answer = saved.get('native_response') if isinstance(saved, dict) else None
+        if (isinstance(answer, dict) and saved == {**answered, 'native_response': answer}
+                and all(answer.get(key) == value for key, value in response.items())):
+            return saved
+    return {**answered, 'native_response': response, 'source': 'attested-terminal'}
+
+
 def adopt_lost_hc_creation(root, task):
     """Save what worker-open would have saved had the `hc run` answer arrived: creation receipt and process proof.
 
     Everything is proved from the live terminal first (attest_lost_hc_terminal), and every later refusal
     of recover_hc_start that can be known now is made here, so a refusal writes nothing. The files have
     fixed names and contents, so a run that stopped between the writes is finished by the next one.
+    Returns 'receipted' when worker-open itself had written the creation receipt, else 'attested'.
     """
     import tasks
     attempt = task['attempts'][-1]
@@ -3775,10 +3818,11 @@ def adopt_lost_hc_creation(root, task):
     if status not in RECOVERABLE_HC_STATUS:
         raise ValueError('recovery requires a live worker whose hc status is idle, done or working')
     response = {key: item[key] for key in ('address', 'name', 'cwd', 'state')}
-    member['creation_receipt'], member['creation_sha256'] = same_receipt(creation_path(root, member),
-        {'schema': 'hc-creation-v1', 'intent_sha256': member['hc_start_intent']['sha256'],
-         'native_response': response, 'source': 'attested-terminal'})
-    member.update(created_identity(backend, response, member))
+    creation = lost_hc_creation(root, member, response)
+    member['creation_receipt'], member['creation_sha256'] = same_receipt(creation_path(root, member), creation)
+    member.update(created_identity(backend, creation['native_response'], member))
+    if member['created_ms'] != item['created_ms']:   # worker-open's own readback file may exist too
+        raise ValueError('the saved native readback names another terminal')
     member['state'] = 'started'
     validate_record(root, backend, member)
     record_hc_process_proof(root, task, attempt, process)
@@ -3786,6 +3830,7 @@ def adopt_lost_hc_creation(root, task):
     group['members'][places[0]] = copy.deepcopy(member)
     save_registry(root, registry)
     tasks.save_task(root, task)
+    return 'attested' if 'source' in creation else 'receipted'
 
 
 def unstarted_hc_reservation(root, task, attempt):
@@ -3950,8 +3995,7 @@ def recover_hc_start(root, task):
     created = attempt.get('placement') or {}
     lost_answer = (created.get('state') == 'creating' and not created.get('creation_receipt')
                    and bool(attempt.get('start_unknown')))
-    if lost_answer:
-        adopt_lost_hc_creation(root, task)
+    creation = adopt_lost_hc_creation(root, task) if lost_answer else 'receipted'
     member = attempt.get('placement') or {}
     target = member.get('target') or {}
     start = attempt.get('native_start') or {}
@@ -4004,6 +4048,11 @@ def recover_hc_start(root, task):
     if group is None or group.get('generation') != member.get('generation') or group.get('reconciliation'):
         raise ValueError('recovery requires the current, unreconciled generation of its group')
     matches = [item for item in group['members'] if item.get('allocation_id') == member['allocation_id']]
+    # worker-open saves the process proof in the task first; a kill before the registry save leaves it there alone.
+    # read_hc_process_proof checks it below, before anything is adopted.
+    if member.get('hc_process_proof'):
+        for item in matches:
+            item.setdefault('hc_process_proof', member['hc_process_proof'])
     # The registry alone records publication progress (recorded_publication_state); every other
     # field of the allocation must equal the attempt's own receipt.
     progress = {'publication_state', 'publication_receipt'}
@@ -4087,7 +4136,7 @@ def recover_hc_start(root, task):
               'intent_sha256': reference['sha256'], 'creation_sha256': member['creation_sha256'],
               'prior_native_start': start.get('state'), 'prior_publication_state': publication,
               'prior_group': prior_group, 'group_key': group['key'], 'generation': group['generation'],
-              'creation': 'attested' if lost_answer else 'receipted'}
+              'creation': creation}
     if outcome == 'started':
         result['layout'] = 'absent' if publication == 'started' and member['pane'] not in inventory['panes'] else 'placed'
         if result['layout'] == 'placed':
