@@ -8,6 +8,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -133,6 +134,267 @@ class LostRootTest(SwitchCase):
         self.assertEqual(list(empty.iterdir()), [])
         self.configure(self.root)
         self.assertTrue(ledger.fold()[item_id]["closed"])
+
+    def test_a_close_that_stopped_halfway_does_not_leave_the_item_open_without_the_root(self):
+        item_id = ledger.open_item("commitment", "Sample Co. invoice")
+        self.import_by_hand()
+        self.configure(self.root)
+        with mock.patch.object(os, "replace", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt):
+            ledger.close(item_id, "completed")
+        self.configure(None)
+        self.assertEqual(ledger.fold(), self.unified())   # the close did not happen on either side
+
+    def test_after_migrate_a_lost_root_is_an_error_and_the_right_one_works_again(self):
+        item_id = ledger.open_item("commitment", "Sample Co. invoice")
+        ledger.migrate(str(self.root))
+        ledger.close(item_id, "completed")
+        for wrong in (None, self.new_root("not-mounted")):
+            with self.subTest(root=wrong and wrong.name):
+                self.configure(wrong)
+                self.assert_ledger_refuses()
+                self.assertFalse(store.path("ledger").exists())
+        self.configure(self.root)
+        self.assertTrue(ledger.fold()[item_id]["closed"])
+
+    def test_migrate_refuses_a_root_that_lacks_the_items_and_accepts_the_one_that_holds_them(self):
+        item_id = ledger.open_item("commitment", "Sample Co. invoice")
+        ledger.migrate(str(self.root))
+        self.configure(None)
+        with self.assertRaises(ledger.LedgerError):
+            ledger.migrate(str(self.new_root("other")))
+        ledger.migrate(str(self.root))
+        self.assertEqual(list(ledger.fold()), [item_id])
+
+
+class MigrateTest(SwitchCase):
+    """`deskstack ledger migrate`: import, archive and config change in one command."""
+
+    def sqlite_root(self):
+        root = self.new_root("sqlite-root")
+        database = self.new_root("db") / "ledger.sqlite3"
+        ledger_import.open_item_target(f"sqlite:{database}")
+        (root / "config.json").write_text(json.dumps({"boundary": "work", "backend": "sqlite",
+                                                      "path": str(database)}), encoding="utf-8")
+        return root
+
+    def test_the_items_read_the_same_after_the_move_and_new_ones_open_in_the_unified_ledger(self):
+        for root in (self.root, self.sqlite_root()):
+            with self.subTest(root=root.name), tempfile.TemporaryDirectory(dir=self.base) as home, \
+                    mock.patch.dict(os.environ, {"DESKSTACK_HOME": home}):
+                config = Path(home) / "config.json"
+                config.write_text('{"connector": "fake"}', encoding="utf-8")
+                done = ledger.open_item("commitment", "Sample Co. invoice")
+                waiting = ledger.open_item("awaiting_reply", "Sample Co. answer", counterpart="p-sample-buyer")
+                ledger.close(done, "completed")
+                ledger.mark_seen(done)
+                before, raw = ledger.fold(), store.path("ledger").read_bytes()
+                code, out, err = self.cli("migrate", "--root", str(root))
+                self.assertEqual(code, 0, err)
+                receipt = json.loads(out)
+                self.assertEqual((receipt["items"], receipt["events"]), (2, 4))
+                self.assertEqual(json.loads(config.read_text(encoding="utf-8")),
+                                 {"connector": "fake", "ledger": {"root": str(root)}})
+                self.assertEqual(ledger.fold(), before)
+                self.assertFalse(store.path("ledger").exists())
+                self.assertEqual(Path(receipt["archive"]).read_bytes(), raw)
+                ledger.update(waiting, state="doing")
+                new = ledger.open_item("commitment", "Sample Co. order")
+                self.assertEqual(set(self.unified(root)), {done, waiting, new})
+                self.assertEqual(self.unified(root)[waiting]["state"], "doing")
+                self.assertFalse(store.path("ledger").exists())
+
+    def test_a_change_after_an_import_by_hand_moves_along(self):
+        for name, change in (("update", lambda i: ledger.update(i, due="2027-01-15T18:00:00+09:00")),
+                             ("close", lambda i: ledger.close(i, "completed"))):
+            with self.subTest(change=name), tempfile.TemporaryDirectory(dir=self.base) as home, \
+                    mock.patch.dict(os.environ, {"DESKSTACK_HOME": home}):
+                root = self.new_root(f"root-{name}")
+                item_id = ledger.open_item("commitment", "Sample Co. invoice")
+                self.import_by_hand(root)
+                change(item_id)
+                late = ledger.open_item("tracking", "Sample Co. parcel")
+                want = ledger.fold()
+                (Path(home) / "config.json").write_text(json.dumps({"ledger": {"root": str(root)}}), encoding="utf-8")
+                self.assertEqual(self.cli("migrate")[0], 0)
+                self.assertEqual(ledger.fold(), want)
+                self.assertEqual(set(self.unified(root)), {item_id, late})
+
+    def test_a_second_run_changes_nothing(self):
+        ledger.open_item("commitment", "Sample Co. invoice")
+        ledger.migrate(str(self.root))
+        files = {path: path.read_bytes() for path in self.base.rglob("*") if path.is_file()}
+        receipt = ledger.migrate(str(self.root))
+        self.assertEqual((receipt["events"], receipt["archive"]), (0, None))
+        self.assertEqual({path: path.read_bytes() for path in self.base.rglob("*") if path.is_file()}, files)
+
+    def test_a_run_that_stopped_anywhere_is_finished_by_the_next_one(self):
+        # Every step that changes a file ends in one of these calls; stopping before each one covers every state
+        # that a killed run can leave behind.
+        class Killed(BaseException):
+            pass
+
+        def stop_at(count):
+            """os.write of an item event, os.replace and os.rename, of which call number `count` never happens."""
+            calls = []
+
+            def guarded(real):
+                def call(*args, **kwargs):
+                    calls.append(real)
+                    if len(calls) == count:
+                        raise Killed
+                    return real(*args, **kwargs)
+                return call
+            return [mock.patch.object(os, name, guarded(getattr(os, name))) for name in ("write", "replace", "rename")]
+
+        for count in range(1, 20):
+            with self.subTest(stopped_at=count), tempfile.TemporaryDirectory(dir=self.base) as home, \
+                    mock.patch.dict(os.environ, {"DESKSTACK_HOME": home}):
+                root = self.new_root(f"root-{count}")
+                item_id = ledger.open_item("commitment", "Sample Co. invoice")
+                ledger.update(item_id, state="doing")
+                ledger.open_item("tracking", "Sample Co. parcel")
+                want = ledger.fold()
+                with contextlib.ExitStack() as stack:
+                    for patch in stop_at(count):
+                        stack.enter_context(patch)
+                    try:
+                        ledger.migrate(str(root))
+                        break
+                    except Killed:
+                        pass
+                self.assertEqual(ledger.fold(), want)   # nothing is lost or doubled in between
+                ledger.close(item_id, "completed")      # and the ledger takes writes
+                want = ledger.fold()
+                ledger.migrate(str(root))
+                self.assertEqual(ledger.fold(), want)
+                self.assertEqual(self.unified(root), want)
+        self.assertGreater(count, 5)   # three events, two JSON files and the rename were each stopped once
+
+    def test_a_write_that_waited_for_the_move_lands_in_the_unified_ledger(self):
+        # The writer has chosen ledger.jsonl and is about to take its lock when the whole move happens.
+        item_id = ledger.open_item("commitment", "Sample Co. invoice")
+        real_lock, moved = store.lock, []
+
+        def lock(name):
+            if not moved:
+                moved.append(True)
+                ledger.migrate(str(self.root))
+            return real_lock(name)
+
+        with mock.patch.object(store, "lock", lock):
+            ledger.close(item_id, "completed")
+        self.assertTrue(moved)
+        self.assertTrue(self.unified()[item_id]["closed"])
+        self.assertFalse(store.path("ledger").exists())
+
+    def test_an_open_that_waited_for_the_move_lands_in_the_unified_ledger(self):
+        real_lock, moved = store.lock, []
+
+        def lock(name):
+            if not moved:
+                moved.append(True)
+                ledger.migrate(str(self.root))
+            return real_lock(name)
+
+        with mock.patch.object(store, "lock", lock):
+            item_id = ledger.open_item("tracking", "Sample Co. parcel")
+        self.assertTrue(moved)
+        self.assertEqual(list(self.unified()), [item_id])
+        self.assertFalse(store.path("ledger").exists())
+
+    def test_no_acknowledged_write_is_lost_while_writers_run_through_the_move(self):
+        items = [ledger.open_item("tracking", f"Sample Co. parcel {n}") for n in range(3)]
+        acknowledged, failures, started = {}, [], threading.Barrier(len(items) + 1)
+
+        def writer(item_id):
+            try:
+                for n in range(12):
+                    ledger.update(item_id, links=[f"n:{n}"])
+                    acknowledged[item_id] = [f"n:{n}"]
+                    if n == 2:
+                        started.wait(timeout=30)
+            except Exception as error:   # noqa: BLE001 - reported by the test
+                failures.append(error)
+
+        threads = [threading.Thread(target=writer, args=(item_id,)) for item_id in items]
+        for thread in threads:
+            thread.start()
+        started.wait(timeout=30)
+        ledger.migrate(str(self.root))
+        for thread in threads:
+            thread.join(timeout=60)
+        self.assertEqual(failures, [])
+        self.assertEqual({i: item["links"] for i, item in self.unified().items()}, acknowledged)
+        events = ledger_store.open_items(self.root).events()
+        self.assertEqual([sum(e["item_id"] == i for e in events) for i in items], [13, 13, 13])
+        self.assertFalse(store.path("ledger").exists())
+
+    def changed_on_both_sides(self):
+        """An item closed in ledger.jsonl after the import and updated in the unified ledger."""
+        item_id = ledger.open_item("commitment", "Sample Co. invoice")
+        self.import_by_hand()
+        ledger.close(item_id, "completed")
+        ledger_store.open_items(self.root).update(item_id, at="2027-01-12T10:20:00+09:00", state="doing")
+        self.configure(self.root)
+        return item_id
+
+    def test_an_item_changed_on_both_sides_stops_the_move_before_any_write(self):
+        item_id = self.changed_on_both_sides()
+        other = ledger_store.open_items(self.root)
+        rows, events = store.read_all("ledger"), other.events()
+        self.assert_refused_naming(item_id, "list")
+        self.assert_refused_naming(item_id, "migrate")
+        self.assertEqual((store.read_all("ledger"), other.events()), (rows, events))
+
+    def test_keep_unified_settles_the_conflict_and_leaves_the_rows_in_the_archive(self):
+        item_id = self.changed_on_both_sides()
+        rows = store.path("ledger").read_bytes()
+        code, out, err = self.cli("migrate", "--keep-unified", item_id)
+        self.assertEqual(code, 0, err)
+        receipt = json.loads(out)
+        self.assertEqual(receipt["kept_unified"], [item_id])
+        self.assertEqual(Path(receipt["archive"]).read_bytes(), rows)
+        self.assertEqual((ledger.fold()[item_id]["state"], ledger.fold()[item_id]["closed"]), ("doing", False))
+
+    def test_a_later_ledger_jsonl_gets_an_archive_of_its_own(self):
+        ledger.open_item("commitment", "Sample Co. invoice")
+        first = Path(ledger.migrate(str(self.root))["archive"])
+        kept = first.read_bytes()
+        store.append("ledger", {"v": 1, "at": "2027-01-12T10:30:00+09:00", "op": "open", "kind": "tracking",
+                                "item_id": "it-20270112-00a1", "title": "Sample Co. parcel", "state": "waiting"})
+        second = Path(ledger.migrate()["archive"])
+        self.assertNotEqual(first, second)
+        self.assertEqual(first.read_bytes(), kept)
+        self.assertIn("it-20270112-00a1", self.unified())
+
+    def test_a_refused_move_changes_nothing(self):
+        item_id = ledger.open_item("commitment", "Sample Co. invoice")
+        cases = {"no root": (), "relative": ("--root", "unified"), "absent": ("--root", str(self.base / "absent"))}
+        for case, argv in cases.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.cli("migrate", *argv)[0], 1)
+                self.assertFalse((self.home / "config.json").exists())
+                self.assertEqual(list(ledger.fold()), [item_id])
+        self.assertFalse((self.base / "absent").exists())
+        self.configure(self.new_root("current"))
+        with self.subTest(case="config.json names another root"):
+            self.assertEqual(self.cli("migrate", "--root", str(self.root))[0], 1)
+            self.assertEqual(self.unified(), {})
+
+    def test_a_row_the_import_cannot_read_stops_the_move(self):
+        ledger.open_item("commitment", "Sample Co. invoice")
+        with store.path("ledger").open("a", encoding="utf-8") as handle:
+            handle.write('{"v": 2, "record": "item"')
+        self.assertEqual(self.cli("migrate", "--root", str(self.root))[0], 1)
+        self.assertEqual(self.unified(), {})
+        self.assertFalse((self.home / "config.json").exists())
+
+    def test_a_run_that_lost_its_turn_moves_nothing(self):  # GT27
+        ledger.open_item("commitment", "Sample Co. invoice")
+        with mock.patch.dict(os.environ, {"DESKSTACK_RUN": "7"}):
+            self.assertEqual(self.cli("migrate", "--root", str(self.root))[0], 3)
+        self.assertEqual(self.unified(), {})
+        self.assertTrue(store.path("ledger").exists())
 
 
 if __name__ == "__main__":

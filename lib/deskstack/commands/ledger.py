@@ -1,6 +1,9 @@
-"""deskstack ledger open|update|close|list|show (JSON in, JSON out).
+"""deskstack ledger open|update|close|list|show|migrate (JSON in, JSON out).
 
-With DESKSTACK_RUN set, open, update and close exit 3 and write nothing when that run is not a current one
+`migrate` moves the items of ledger.jsonl into the unified ledger and makes config.json name it
+(contracts/board.md, "Item records").
+
+With DESKSTACK_RUN set, open, update, close and migrate exit 3 and write nothing when that run is not a current one
 (gate GT27, deskstack.loops.lease).
 """
 
@@ -44,6 +47,10 @@ def _parser() -> argparse.ArgumentParser:
     listed.add_argument("--all", action="store_true", help="include closed items")
     shown = sub.add_parser("show")
     shown.add_argument("item_id")
+    moved = sub.add_parser("migrate")
+    moved.add_argument("--root", help="absolute path of the unified ledger; default: config.json ledger.root")
+    moved.add_argument("--keep-unified", action="append", metavar="ITEM_ID",
+                       help="an item changed on both sides: keep the unified record, leave the rows in the archive")
     return parser
 
 
@@ -53,6 +60,8 @@ def _write(args) -> dict:
         return ledger.fold()[item_id]
     if args.action == "update":
         return ledger.update(args.item_id, **_fields(args.json))
+    if args.action == "migrate":
+        return ledger.migrate(args.root, args.keep_unified)
     return ledger.close(args.item_id, args.reason, args.result_link, state="failed" if args.failed else "done")
 
 
@@ -62,7 +71,7 @@ def main(argv: list[str]) -> int:
     except SystemExit as exc:
         return 0 if exc.code == 0 else 2
     try:
-        if args.action in ("open", "update", "close"):
+        if args.action in ("open", "update", "close", "migrate"):
             with lease.writing(None):
                 result = _write(args)
         elif args.action == "list":
