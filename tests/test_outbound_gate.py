@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -189,13 +190,17 @@ class LoopHookTest(unittest.TestCase):
         self.addCleanup(env.stop)
         os.environ.pop("DESKSTACK_RUN", None)
 
-    def denied(self, tool, session="owner", **env):
+    def reasons(self, tool, session="owner", **env):
+        """Why the hook denies a call, as a list of one text; empty when it does not."""
         event = {"hook_event_name": "PreToolUse", "session_id": session, "tool_name": tool, "tool_input": {}}
         codes, outputs, _ = run_hook(event, **env)
         self.assertEqual(codes, [0])
         decisions = [out["hookSpecificOutput"]["permissionDecision"] for out in outputs]
         self.assertIn(decisions, ([], ["deny"]))  # it never allows a call on its own
-        return bool(decisions)
+        return [out["hookSpecificOutput"]["permissionDecisionReason"] for out in outputs]
+
+    def denied(self, tool, session="owner", **env):
+        return bool(self.reasons(tool, session, **env))
 
     def check(self, **where):
         self.assertEqual({tool for tool in self.READS + self.WRITES if self.denied(tool, **where)}, set(self.WRITES))
@@ -214,6 +219,21 @@ class LoopHookTest(unittest.TestCase):
         self.assertTrue(self.denied(self.SEND))
         begin_loop("next")
         self.assertEqual((self.denied(self.SEND), self.denied(self.SEND, session="next")), (False, True))
+
+    def test_the_denial_names_the_command_that_opens_the_session_again(self):
+        run = begin_loop("owner")
+        os.environ["DESKSTACK_NOW"] = "2027-01-12T13:00:00+09:00"
+        [reason] = self.reasons(self.SEND)
+        [command] = re.findall(r"`deskstack (loops end [^`]*)`", reason)
+        self.assertEqual(command, f"loops end L1 --run {run}")
+        subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "deskstack"), *command.split(), "--failed"],
+                       check=True, capture_output=True)
+        self.assertFalse(self.denied(self.SEND))
+
+    def test_an_unattended_run_is_not_told_to_end_its_run(self):
+        run = lease.acquire("L1", 15)["run"]
+        [reason] = self.reasons(self.SEND, DESKSTACK_RUN=str(run))
+        self.assertNotIn("loops end", reason)
 
     def test_an_unattended_run_can_only_read_and_closes_no_other_session(self):
         run = lease.acquire("L1", 15)["run"]
@@ -239,13 +259,13 @@ class LoopHookTest(unittest.TestCase):
         (self.home / "runs" / "L1" / f"{run}.json").write_text("")
         self.assertEqual((self.denied(self.SEND), self.denied(self.SEND, session="other")), (True, False))
 
-    def guard(self, session="owner", **patches):
+    def guard(self, session="owner", tool=SEND, **patches):
         """The decision in this process, with parts of the hook replaced."""
         hook = load_script("hooks", "session_hook.py")
         out = io.StringIO()
         with mock.patch.multiple(hook, **patches), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(io.StringIO()):
-            hook.main(json.dumps({"hook_event_name": "PreToolUse", "session_id": session, "tool_name": self.SEND,
+            hook.main(json.dumps({"hook_event_name": "PreToolUse", "session_id": session, "tool_name": tool,
                                   "tool_input": {}}))
         return "deny" in out.getvalue()
 
@@ -274,6 +294,31 @@ class LoopHookTest(unittest.TestCase):
         long_ago = time.time() - 2 * 3600
         os.utime(self.home / "runs" / "L1" / f"{run}.json", (long_ago, long_ago))
         self.assertFalse(self.guard(_standing=broken))
+
+    def test_a_check_that_fails_lets_the_listed_reads_through(self):
+        def broken(_session):
+            raise PermissionError
+
+        def slow(_session):
+            time.sleep(WAIT)
+
+        begin_loop("next")
+        for patches in ({"_standing": broken}, {"_standing": slow, "GUARD_SECONDS": 0.3}):
+            with self.subTest(patches=sorted(patches)):
+                self.assertEqual({tool for tool in self.READS + self.WRITES if self.guard(tool=tool, **patches)},
+                                 set(self.WRITES))
+
+    def test_only_a_run_file_counts_as_a_recent_run(self):
+        def broken(_session):
+            raise PermissionError
+
+        folder = self.home / "runs" / "L1"
+        folder.mkdir(parents=True)
+        for name in ("tools.json", "timetable.json"):  # `loops run` and `loops on` write them without a run
+            (folder / name).write_text("{}")
+        self.assertFalse(self.guard(_standing=broken))
+        (folder / "7.json").write_text("{}")
+        self.assertTrue(self.guard(_standing=broken))
 
     def test_the_check_ends_well_before_claude_code_gives_up_on_it(self):
         groups = json.loads((REPO_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]

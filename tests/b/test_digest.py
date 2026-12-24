@@ -1,5 +1,7 @@
 """GT25: notices held while closed are checked against the current state before they are shown (LC-1)."""
 
+import contextlib
+import io
 import multiprocessing
 import unittest
 
@@ -124,6 +126,35 @@ class FlushTest(unittest.TestCase):
             out = digest.flush(clock.parse(OPENED), only_calendar, LEDGER)
         self.assertEqual([e["subject_key"] for e in out["unchecked"]], ["l2:mail:m-quote"])
         self.assertTrue(any(line.endswith("（今の状態は未確認）") for line in out["lines"]))
+
+    def flush_beside_a_broken_entry(self, stores, **options):
+        """Flush three notices, of which only the one about the meeting cannot be checked. Returns it and stderr."""
+        with StateDir("2027-01-12T10:00:00+09:00"):
+            for key, line, recheck in (("l3:a", "前の件", {"kind": "always"}),
+                                       ("l1:calendar:launch", "明日の会議", {"kind": "event_upcoming",
+                                                                        "ref": "calendar:launch"}),
+                                       ("l3:b", "後の件", {"kind": "always"})):
+                notices.enqueue("L1", key, notices.state_hash(key), "evening", line, recheck)
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                out = digest.flush(clock.parse(OPENED), stores, {}, **options)
+            self.assertEqual(notices.pending(), [])
+        self.assertEqual(out["lines"][1:], ["前の件", "明日の会議（今の状態は未確認）", "後の件"])
+        self.assertEqual([e["subject_key"] for e in out["unchecked"]], ["l1:calendar:launch"])
+        return errors.getvalue()
+
+    def test_a_record_that_cannot_be_checked_loses_no_other_notice(self):
+        stores = connectors()
+        del stores["calendar"].records[0]["data"]["start"]
+        self.assertIn("KeyError", self.flush_beside_a_broken_entry(stores))
+
+    def test_a_move_that_cannot_be_told_loses_no_other_notice(self):
+        def moved(entry):
+            if entry["subject_key"] == "l1:calendar:launch":
+                raise ValueError("a text from a source")
+
+        errors = self.flush_beside_a_broken_entry(connectors(), moved=moved)
+        self.assertIn("ValueError", errors)
+        self.assertNotIn("a text from a source", errors)
 
     def test_an_older_notice_about_the_same_subject_is_superseded(self):
         with StateDir("2027-01-12T10:00:00+09:00") as _:
