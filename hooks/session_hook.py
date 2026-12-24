@@ -16,10 +16,10 @@ do with deskstack. So each one first asks whether this session holds the turn of
 
 Nobody sees what an unattended session or another `claude -p` shows, so the last two events do nothing there.
 
-When the PreToolUse check fails or takes too long, it denies while a run may be in progress. The same holds
-for a binding that cannot be read, until the deadline of its run. The check has its own time limit, because
-Claude Code lets the call go on when a hook runs into the limit of hooks.json. `onFailure: block` would stop
-every connector call of every session on a host where the hook cannot start.
+When the PreToolUse check fails or takes too long, it denies what is not a listed read while a run may be in
+progress. The same holds for a binding that cannot be read, until the deadline of its run. The check has its
+own time limit, because Claude Code lets the call go on when a hook runs into the limit of hooks.json.
+`onFailure: block` would stop every connector call of every session on a host where the hook cannot start.
 
 Exit codes: 0, or 1 when the work failed. Neither stops the session. The reason is on stderr and holds no
 text from a source.
@@ -40,12 +40,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
-GUARD_SECONDS = 5   # far below the limit in hooks.json, which also has to cover the start of Python
+GUARD_SECONDS = 5   # for each of three checks; hooks.json has to cover them all and the start of Python
 WAIT_SECONDS = 5    # a flush waits for a write of L1, and the owner waits for the flush
 TURN_SECONDS = 3600  # the longest turn, that of a session with the owner
 ROOM = 9000         # of the 10,000 characters that Claude Code takes; the rest is for the lines around the notices
 DENIED = ("ループの実行中は、コネクタで読み取り以外の操作をしません（G1）。"
           "必要な内容は下書きとして利用者に渡し、手順を続けてください。")
+WAY_OUT = ("手順が終わっていれば、`deskstack loops end {loop} --run {run}` を実行するとこの制限は外れます。"
+           "期限を過ぎているときは `--failed` を付けてください。")
 UNSURE = ("このセッションがループの実行中かどうかを確かめられなかったので、読み取り以外の操作を止めました。"
           "少し待ってから、もう一度試してください。")
 SHOWN = ("次の知らせは、利用者の画面に表示済みです。もう一度伝える必要はありません。"
@@ -101,25 +103,35 @@ def _is_run_recent() -> bool:
     """Whether a run may be in progress, by the times of the run files alone: a turn lasts an hour at most."""
     home = _home()
     files = home.glob("runs/*/*.json") if home else ()
-    return any(time.time() - path.stat().st_mtime < TURN_SECONDS for path in files)
+    # The other files there, such as timetable.json, change without a run.
+    return any(time.time() - path.stat().st_mtime < TURN_SECONDS for path in files if path.stem.isdecimal())
+
+
+def _way_out(run: str) -> str:
+    """How the session with the owner gives its run back. An unattended one stays closed, so it is told nothing."""
+    if os.environ.get("DESKSTACK_RUN"):
+        return ""
+    return "".join(WAY_OUT.format(loop=path.parent.name, run=run) for path in _home().glob(f"runs/*/{run}.json"))
+
+
+def _checked(check, *args):
+    """What a check says, or None when it fails or takes longer than GUARD_SECONDS."""
+    signal.setitimer(signal.ITIMER_REAL, GUARD_SECONDS)
+    try:
+        return check(*args)
+    except (Exception, _TooSlow) as exc:  # noqa: BLE001  whatever went wrong, the answer must not be "go on"
+        print(f"deskstack hook: {type(exc).__name__}", file=sys.stderr)
+        return None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def guard(event: dict) -> int:
     """Deny what is not a read in a session that holds a run, or that cannot be told to hold none."""
-    held, unsure, reason = None, None, None
     signal.signal(signal.SIGALRM, _stop)
-    signal.setitimer(signal.ITIMER_REAL, GUARD_SECONDS)
-    try:
-        held, unsure = _standing(event["session_id"])
-        if (held or unsure) and not _is_read(event["tool_name"]):
-            reason = DENIED if held else UNSURE
-    except (Exception, _TooSlow) as exc:  # noqa: BLE001  whatever went wrong, the answer must not be "go on"
-        print(f"deskstack hook: {type(exc).__name__}", file=sys.stderr)
-        if held or unsure or (unsure is None and _is_run_recent()):
-            reason = DENIED if held else UNSURE
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-    if reason:
+    held, unsure = _checked(_standing, event["session_id"]) or (None, _is_run_recent())
+    if (held or unsure) and not _checked(_is_read, event["tool_name"]):
+        reason = DENIED + (_checked(_way_out, held) or "") if held else UNSURE
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": reason}}))
     return 0
