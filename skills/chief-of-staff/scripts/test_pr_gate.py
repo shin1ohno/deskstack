@@ -4,6 +4,7 @@ Every gh and git call goes to an injected runner and every time to an injected c
 contacted. The ledger is real: tasks.run under a temporary COS_STATE_DIR.
 """
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -16,6 +17,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import ledger_store
 import pr_gate
 import tasks
 
@@ -934,6 +936,60 @@ class RobustnessTest(GateCase):
         self.assertEqual([a["action"] for a in result["actions"]], ["ledger refused", "closed"])
         self.assertEqual(calls, [7, 8])
         self.assertEqual(self.entry(8)["closed"]["reason"], "deadline")
+
+    def hold_ledger_lock(self):
+        """Hold the ledger lock as another process does, past the bound of a waiter; returns what lets it go."""
+        patcher = mock.patch.object(ledger_store, "LOCK_SECONDS", 0.2)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        holder = (self.root / ".lock").open("a")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return holder.close
+
+    def test_a_busy_ledger_lock_does_not_end_the_guard(self):
+        """The guard merged or closed on GitHub and could not record it: the next poll does."""
+        for number, checks, state in ((7, checks_green_at(GREEN_AT), "MERGED"), (8, no_checks, "CLOSED")):
+            with self.subTest(state=state):
+                env = FakeEnv()
+                env.add_pr(number, checks=checks, branch="fix/%d" % number)
+                self.arm(env, number, branch="fix/%d" % number)
+                release, sleep = self.hold_ledger_lock(), env.sleep
+
+                def sleep_and_release(seconds):
+                    if env.prs[number]["state"] == state:
+                        release()
+                    sleep(seconds)
+                env.sleep = sleep_and_release
+                code, lines = self.run_guard(env, number=number)
+                self.assertEqual(code, 0)
+                self.assertEqual([line["guard"] for line in lines].count("ledger refused"), 1)
+                self.assertEqual(len(env.calls_of("gh", "pr", "merge")) + len(env.calls_of("gh", "pr", "close")), 1)
+                entry = self.entry(number)
+                self.assertEqual(entry["merge"]["sha"] if state == "MERGED" else entry["closed"]["head"],
+                                 MERGE_SHA if state == "MERGED" else SHA)
+
+    def test_a_busy_ledger_lock_stops_one_entry_of_the_sweep_only(self):
+        env = FakeEnv(START + 1200)
+        env.add_pr(7, created=START)
+        env.add_pr(8, created=START, branch="fix/y")
+        self.arm(env, 7)
+        self.arm(env, 8, branch="fix/y")
+        release, run = self.hold_ledger_lock(), env.run
+
+        def run_and_release(argv, **options):
+            if argv[:4] == ["gh", "pr", "view", "8"]:
+                release()
+            return run(argv, **options)
+        env.run = run_and_release
+        first = pr_gate.sweep(env, OWNER)["actions"]
+        self.assertEqual([(a["action"], a["url"].rsplit("/", 1)[1]) for a in first],
+                         [("ledger refused", "7"), ("closed", "8")])
+        self.assertNotIn("closed", self.entry(7))
+        again = pr_gate.sweep(env, OWNER)["actions"]
+        self.assertEqual([(a["action"], a["url"].rsplit("/", 1)[1]) for a in again], [("closed", "7")])
+        self.assertEqual(self.entry(7)["closed"]["head"], SHA)
+        self.assertEqual(pr_gate.sweep(env, OWNER), {"actions": []})
 
     def test_report_exits_2_when_the_required_ci_p90_exceeds_eight_and_a_half_minutes(self):
         args = pr_gate.parser().parse_args(["report", "--repo", REPO])

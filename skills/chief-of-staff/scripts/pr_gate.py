@@ -557,8 +557,9 @@ def guard(env, task_id, url, out=None):
                 return 0
             if act(env, task, entry, pr, action, why, cwd, store):
                 return 0
-        except ValueError as error:
-            # A sweep may have recorded the same pull request first; the next pass reads its record.
+        except (ValueError, ledger_store.LockBusy) as error:
+            # A sweep may have recorded the same pull request first, or the ledger lock stayed busy; the next pass
+            # reads the record, or what GitHub says now, and records that.
             print(json.dumps({"guard": "ledger refused", "why": str(error), "url": url}), file=out, flush=True)
         env.sleep(POLL)
 
@@ -625,8 +626,9 @@ def sweep(env, owner=None):
                 done = record_external(env, task, entry, pr, store, False)
             else:
                 continue
-        except ValueError as error:
-            # A guard may have recorded it in the meantime; one entry never stops the pass.
+        except (ValueError, ledger_store.LockBusy) as error:
+            # A guard may have recorded it in the meantime, or the ledger lock stayed busy; one entry never stops
+            # the pass, and the next pass sees an entry without a record again.
             done = {"action": "ledger refused", "url": entry["url"], "task": task["id"], "reason": str(error)}
         actions.append(done or {"action": "close failed", "url": entry["url"], "task": task["id"]})
     return {"actions": actions}
