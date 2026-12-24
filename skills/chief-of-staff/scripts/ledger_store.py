@@ -77,7 +77,10 @@ LEGACY_ROOT = "~/.local/state/chief-of-staff"     # its place before; stays as a
 # path resolves to the real ledger there in every step of the move. A command's root comes from default_root().
 DEFAULT_ROOT = LEGACY_ROOT
 CONFIG_NAME = "config.json"
-BACKENDS = ("files", "sqlite")
+BACKENDS = ("files", "sqlite")   # what <root>/config.json may select
+# What the client config may select; ledger_client.read_config refuses any other. check_boundary narrows it further:
+# sqlite is for boundary work, and remote opens only over the transport of the tests.
+CLIENT_BACKENDS = ("files", "sqlite", "dual", "remote")
 OWNER_INDEX = ".owner-index"
 TASK_ID = re.compile(r"[a-f0-9]{16}")
 ITEMS_DIR = "items"            # <root>/items/events.jsonl: the item records (FileStore, "items" below)
