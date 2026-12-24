@@ -8,7 +8,7 @@ characters by the schema and callers pass a subject line, not a body.
 
 from __future__ import annotations
 
-from deskstack import clock, store
+from deskstack import clock, contracts, skills_index, store
 
 ORIGINS = ("user", "loop")
 
@@ -39,6 +39,32 @@ def end(entry: dict, *, lane: str, **fields) -> dict:
     line.setdefault("returned_at", clock.stamp())
     line["at"] = line["returned_at"]
     return store.append("journal", line)
+
+
+def with_route(route: dict, lane: str, fields: dict) -> dict:
+    """`fields` completed with what the routing decision `route` already says.
+
+    The weekly metrics read these fields, so they come from the decision and not from the memory of a model.
+    A value in `fields` wins. When it names another model than the route did, the reason that the route gives
+    for its own choice does not explain that model and is left out.
+    """
+    errors = contracts.validate(route, contracts.load_schema("route"))
+    if errors:
+        raise contracts.SchemaError(errors)
+    if route["lane"] != lane:
+        raise ValueError(f"the route says lane {route['lane']!r}, not {lane!r}")
+    model = route["model"]
+    copied = {"work_type": route["work_type"], "model": model["chosen"], "model_first_choice": model["first_choice"]}
+    if fields.get("model", model["chosen"]) == model["chosen"]:
+        copied["fallback_reason"] = model.get("fallback_reason")
+    if "retry_exhausted" in route["reasons"]:
+        copied["escalated"] = True
+    if lane == "light":  # the only lane where this session gives skills to a worker
+        copied["skills_given"] = route["skills"]
+    line = {**copied, **fields}
+    if "skills_given" in line:
+        line.setdefault("tokens_loaded", skills_index.tokens(line["skills_given"]))
+    return line
 
 
 def entries() -> list[dict]:

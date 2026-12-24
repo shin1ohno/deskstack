@@ -29,13 +29,129 @@ class NoSendPathTest(unittest.TestCase):  # GT04
         self.assertEqual(outbound.find_send_paths(REPO_ROOT / "lib" / "deskstack"), [])
 
     def test_scanner_finds_planted_send_paths(self):
+        found = self.found("from smtplib import SMTP as send_mail\n"
+                           "def post_message(x):\n    return x\n"
+                           "class Thing:\n    def share(self):\n        pass\n")
+        self.assertEqual(found, ["1: imports smtplib.SMTP", "1: send_mail", "2: post_message", "5: share"])
+
+    def found(self, text, name="planted.py"):
+        """What the gate reports for a library file with this text, without the name of the file."""
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "planted.py").write_text(
-                "from smtplib import SMTP as send_mail\n"
-                "def post_message(x):\n    return x\n"
-                "class Thing:\n    def share(self):\n        pass\n", encoding="utf-8")
-            found = outbound.find_send_paths(Path(tmp))
-        self.assertEqual([f.split(": ")[-1] for f in found], ["send_mail", "post_message", "share"])
+            Path(tmp, name).write_text(text, encoding="utf-8")
+            return sorted(f.split(":", 1)[1] for f in outbound.find_send_paths(Path(tmp)))
+
+    def test_only_listed_modules_may_be_imported(self):
+        """Every module that is not listed is reported, so a way to connect needs no entry of its own."""
+        for text in ("import urllib.request", "from urllib import request", "import urllib", "import http.client as h",
+                     "from smtplib import SMTP", "import ssl", "import asyncio", "import requests", "import webbrowser",
+                     "import logging.handlers", "from multiprocessing.connection import Client", "import pty",
+                     "import ctypes", "import a_module_nobody_listed", "import remote_store",
+                     "from ledger_client import RemoteLedger", "def f():\n    import ledger_client as x",
+                     "import importlib\nimportlib.import_module('smtplib')", "__import__('socket')",
+                     "from importlib import import_module as load\nload('socket')"):
+            with self.subTest(text=text):
+                self.assertNotEqual(self.found(text), [])
+        self.assertEqual(self.found("from urllib.parse import urlsplit\nimport urllib.error\nimport json\n"
+                                    "import os.path\nfrom deskstack import clock\nfrom . import x\n"), [])
+
+    def test_the_ledger_module_alone_may_load_the_kernel_and_never_its_client(self):
+        for module in ("ledger_model", "ledger_core", "ledger_store", "ledger_import"):
+            with self.subTest(module=module):
+                self.assertEqual(self.found(f"import {module}", name="ledger.py"), [])
+                self.assertEqual(self.found(f"import {module}", name="digest.py"), [f"1: imports {module}"])
+        self.assertEqual(self.found("import ledger_client", name="ledger.py"), ["1: imports ledger_client"])
+
+    def test_a_started_program_is_found_unless_it_is_listed(self):
+        text = ("import os\nimport subprocess\nimport subprocess as sp\nfrom subprocess import run\n"
+                "def publish(argv):\n"
+                "    subprocess.run(['curl', '-d', 'x', 'https://sample.example'])\n"  # line 6
+                "    sp.Popen(argv)\n"
+                "    run('curl https://sample.example', shell=True)\n"
+                "    subprocess.run(['ruby', 'x.rb'], executable='curl')\n"
+                "    os.system('curl https://sample.example')\n"
+                "    os.execvp('curl', argv)\n"
+                "    start = subprocess.check_output\n"                             # line 12
+                "    subprocess.run(args=['ruby', 'x.rb'])\n"
+                "    subprocess.run(['ruby', 'x.rb'])\n"
+                "    os.environ.get('HOME')\n"
+                "def watch(process: subprocess.Popen) -> subprocess.Popen:\n    return process.wait(subprocess.PIPE)\n")
+        self.assertEqual({int(f.split(":")[0]) for f in self.found(text)}, set(range(6, 13)))
+
+    def test_a_module_that_can_start_or_load_may_not_change_its_name(self):
+        for text in ("from subprocess import *", "from os import *", "import subprocess\nrunner = subprocess\n",
+                     "import os as o\ngetattr(o, 'system')('x')", "import importlib\nload = importlib.import_module\n",
+                     "from importlib import import_module\nload = import_module\n", "import importlib\nil = importlib\n",
+                     "import importlib.util\nu = importlib.util\n", "load = __import__\n", "exec('import socket')",
+                     "import shutil\nshutil.os.system('x')",
+                     "from shutil import os as o\no.system('x')",
+                     "from deskstack import ledger\nledger.ledger_store._sibling('x')",
+                     "from deskstack.ledger import ledger_client",
+                     "import sys\nsys.modules['subprocess'].run('x')",
+                     "import urllib.parse\nurllib.request.urlopen('x')",
+                     "import urllib.parse\nu = urllib\n", "import os\nos.__dict__['system']('x')",
+                     "import subprocess\nglobals()['subprocess'].run('x')", "import os\nlocals()['os'].system('x')",
+                     "import os\nvars()['os'].system('x')", "import os\ndef f(x: os.system('y')):\n    pass\n",
+                     "import os\nx: os.system('y') = 1\n",
+                     "import importlib.util\nimportlib.util.find_spec('socket').loader.load_module()\n",
+                     "from importlib.metadata import entry_points\nentry_points()\n",
+                     "def f():\n    import subprocess as x\n    x.run('y')\ndef g():\n    import json as x\n"):
+            with self.subTest(text=text):
+                self.assertNotEqual(self.found(text), [])
+
+    def test_a_listed_function_may_start_one_program_and_not_a_second(self):
+        text = "import subprocess\ndef _call(*args):\n    return subprocess.run(args)\n"
+        self.assertEqual(self.found(text, name="scheduler.py"), [])
+        self.assertEqual(self.found(text, name="digest.py"), ["3: starts a program in _call"])
+        self.assertEqual(len(self.found(text + "    subprocess.run(['curl'])\n", name="scheduler.py")), 2)
+
+    def keys(self, found):
+        """(file, function or module) of each finding: the form of the lists of reviewed exceptions."""
+        return sorted((f.split(":")[0], f.rsplit(" ", 1)[1]) for f in found)
+
+    def test_every_exception_of_the_library_is_still_needed(self):
+        with mock.patch.object(outbound, "REVIEWED", {}):
+            found = outbound.find_send_paths(REPO_ROOT / "lib" / "deskstack")
+        self.assertEqual(sorted(set(self.keys(found))), sorted(outbound.REVIEWED))
+
+    def test_the_hooks_the_monitor_and_the_command_start_what_is_known_and_nothing_else(self):
+        self.assertEqual(self.keys(outbound.find_send_paths(REPO_ROOT / "hooks")), [("session_hook.py", "_queued")])
+        self.assertEqual(outbound.find_send_paths(REPO_ROOT / "monitors"), [])
+        command = (REPO_ROOT / "bin" / "deskstack").read_text(encoding="utf-8")
+        # pkgutil lists the commands for the help text. IMPORTS leaves it out, because it can also load a module.
+        self.assertEqual([f.split(": ")[1] for f in self.found(command)], ["loads a module in main", "imports pkgutil"])
+
+    def test_the_kernel_connects_and_starts_only_what_the_contract_names(self):
+        """The secretary loads the ledger kernel, so what the kernel does counts too (contracts/outbound.md)."""
+        lib = REPO_ROOT / "lib" / "deskstack"
+        self.assertEqual(outbound.find_kernel_paths(lib, ledger.KERNEL), [])
+        with mock.patch.object(outbound, "KERNEL_REVIEWED", {}):
+            found = outbound.find_kernel_paths(lib, ledger.KERNEL)
+        self.assertEqual(sorted(set(self.keys(found))), sorted(outbound.KERNEL_REVIEWED))
+        contract = (REPO_ROOT / "contracts" / "outbound.md").read_text(encoding="utf-8")
+        for name in {file for file, _ in outbound.KERNEL_REVIEWED}:
+            self.assertIn(f"`{name}`", contract)
+
+    def test_what_a_kernel_module_does_is_found_through_its_importers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib, kernel = Path(tmp, "lib"), Path(tmp, "kernel")
+            lib.mkdir()
+            kernel.mkdir()
+            (lib / "a.py").write_text("import ledger_one\n", encoding="utf-8")
+            (kernel / "ledger_one.py").write_text("def f():\n    from ledger_two import g\n"
+                                                  "def _sibling(name):\n    return __import__(name)\n"
+                                                  "def h():\n    return _sibling('ledger_three')\n", encoding="utf-8")
+            (kernel / "ledger_three.py").write_text("import http.client\n", encoding="utf-8")
+            (kernel / "ledger_two.py").write_text("import logging.handlers\nimport subprocess\n"
+                                                  "def g():\n    subprocess.run(['curl'])\n", encoding="utf-8")
+            (kernel / "not_loaded.py").write_text("import socket\n", encoding="utf-8")
+            self.assertEqual(outbound.find_kernel_paths(lib, kernel),
+                             ["ledger_one.py:4: loads a module in _sibling", "ledger_three.py:1: imports http.client",
+                              "ledger_two.py:1: imports logging.handlers", "ledger_two.py:4: starts a program in g"])
+
+    def test_the_readme_names_the_one_copy_that_leaves_the_host(self):
+        readme = " ".join((REPO_ROOT / "README.md").read_text(encoding="utf-8").split())
+        self.assertNotIn("no code path that sends anything", readme)
+        self.assertIn("contracts/outbound.md", readme)
 
 
 class ProposeTest(unittest.TestCase):
@@ -78,10 +194,53 @@ class ProposeTest(unittest.TestCase):
         self.assertEqual(outbound.classify("calendar_create_event", {"attendees": ["p-aoki"]}), "draft_only")
         self.assertEqual(outbound.classify("calendar_create_event", {"attendees": ["p-self"]}), "self_only")
 
+    def test_a_calendar_change_is_a_draft_unless_it_names_the_owner_alone(self):
+        for action in ("calendar_create_event", "calendar_update"):
+            for arguments in ({}, None, {"record_id": "cal:e-1"}, {"attendees": None}, {"attendees": []},
+                              {"person_ids": []}, {"person_ids": ["p-aoki"]}, {"attendees": "p-self, p-aoki"},
+                              {"attendees": ["p-self"], "person_ids": ["p-self", "p-aoki"]}):
+                with self.subTest(action=action, arguments=arguments):
+                    self.assertEqual(outbound.classify(action, arguments), "draft_only")
+            for arguments in ({"attendees": ["p-self"]}, {"person_ids": ["p-self"]}):
+                with self.subTest(action=action, arguments=arguments):
+                    self.assertEqual(outbound.classify(action, arguments), "self_only")
+
+    def test_a_draft_keeps_everyone_that_the_request_named(self):
+        draft = outbound.propose("calendar_update", {"attendees": ["p-self", "p-aoki"], "person_ids": ["p-ogawa"]},
+                                 {"subject": "16時に変更"}, "変更の依頼", SOURCE)
+        self.assertEqual(sorted(draft["target"]["person_ids"]), ["p-aoki", "p-ogawa"])
+
+    def failing(self, name):
+        return mock.patch.object(ledger, name, side_effect=OSError("the ledger cannot be written"))
+
+    def test_a_draft_whose_item_cannot_be_written_leaves_nothing_behind(self):
+        for name in ("open_item", "fold"):
+            with self.subTest(fails=name), self.failing(name), self.assertRaises(OSError):
+                outbound.propose("chat_post", {"channel_id": "c-kite"}, {"text": "共有します"}, "共有の約束", SOURCE)
+            self.assertEqual(outbound.drafts(), [])
+        self.assertEqual(store.read_all("ledger"), [])
+
+    def test_an_answer_that_was_cut_off_is_finished_by_the_same_answer(self):
+        for status, reason in (("approved", "decided"), ("discarded", "released")):
+            for name in ("fold", "close"):
+                with self.subTest(status=status, fails=name):
+                    draft = outbound.propose("chat_post", {"channel_id": "c-kite"}, {"text": "共有します"},
+                                             "約束", SOURCE)
+                    [item_id] = [i["item_id"] for i in ledger.list_items()]
+                    with self.failing(name), self.assertRaises(OSError):
+                        outbound.mark(draft["id"], status)
+                    other = {"approved": "discarded", "discarded": "approved"}[status]
+                    if name == "close":  # the answer is on record, so the other one comes too late
+                        with self.assertRaises(ValueError):
+                            outbound.mark(draft["id"], other)
+                    for _ in range(2):
+                        marked = outbound.mark(draft["id"], status)
+                        self.assertEqual((marked["status"], len(marked["status_events"])), (status, 1))
+                    self.assertEqual(ledger.fold()[item_id]["close_reason"], reason)
+                    self.assertEqual(ledger.list_items(), [])
+
     def test_every_draft_schema_action_is_draft_only(self):
         for action in contracts.load_schema("draft")["properties"]["action"]["enum"]:
-            if action == "calendar_update":
-                continue
             self.assertEqual(outbound.classify(action, {}), "draft_only", action)
 
     def test_unknown_action_fails_closed(self):
