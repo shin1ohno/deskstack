@@ -1,6 +1,6 @@
 {
   "name": "deskstack",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Secretary skill collection: routes requests, keeps a ledger and a status board, and prepares meeting briefs. Outbound actions stop at drafts.",
   "author": {
     "name": "shin1ohno"

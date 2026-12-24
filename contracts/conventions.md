@@ -34,8 +34,11 @@
 
 - `DESKSTACK_HOME` (default `~/.local/state/deskstack`, created 0700) holds all
   product state: `ledger.jsonl`, `decisions.jsonl`, `journal.jsonl`,
-  `notices.jsonl`, `queue.jsonl`, `drafts/`, `briefs/`, `env.json`,
-  `config.json`. Tests always set `DESKSTACK_HOME` to a temporary directory.
+  `notices.jsonl`, `queue.jsonl`, `drafts/`, `briefs/`, `runs/`, `sessions/`,
+  `stage/`, `env.json`, `config.json`. `sessions/<run>.json` names the session
+  that took a run with `deskstack loops begin`. The command writes it before the
+  run, and the plugin's hooks read it. Tests always set `DESKSTACK_HOME` to a
+  temporary directory.
 - Append-only files are only ever appended to through `deskstack.store`
   (validate against the schema, then one `write` of one line with `O_APPEND`).
   Nothing rewrites or deletes a line. Current state is a fold over the events.
