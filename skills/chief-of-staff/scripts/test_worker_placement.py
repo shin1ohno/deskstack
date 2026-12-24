@@ -6578,6 +6578,22 @@ for line in sys.stdin:
             tasks.run(tasks.parser().parse_args(recover), self.root)
         self.assertEqual((receipt.read_bytes(), (self.root / task / 'task.json').read_bytes()), (raw, before))
 
+    def test_an_attempt_is_reserved_and_its_launch_prepared_on_the_sqlite_ledger(self):
+        """new, quota, attempt and launch-command find the task's files and its lineage chain on that ledger."""
+        from item_store import SqliteItemStore
+        client, database = Path(self.tmp.name) / 'sqlite-client.json', Path(self.tmp.name) / 'sqlite/ledger.sqlite3'
+        SqliteItemStore(database).close()
+        client.write_text(json.dumps({'schema': 1, 'boundary': 'work', 'backend': 'sqlite', 'path': str(database),
+                                      'ledger_root': str(self.root)}))
+        with patch.dict(os.environ, {'COS_LEDGER_CONFIG': str(client)}):
+            _world, task, _argv, _state = self.hc_claude_launch()
+            saved = tasks.read_task(self.root, task)
+            chain = tasks.read_lineage_index(self.root, saved['origin'])
+        self.assertFalse((self.root / task / 'task.json').exists())   # the record is in the database only
+        self.assertEqual([entry['kind'] for entry in chain['entries']], ['member', 'reserve'])
+        self.assertEqual(saved['lineage']['index_head'], chain['heads'][-1])
+        self.assertTrue(Path(saved['quota_selection']['source']['path']).is_relative_to(self.root / task))
+
     def test_worker_open_killed_after_the_process_proof_is_recovered(self):
         class Killed(BaseException):
             pass
