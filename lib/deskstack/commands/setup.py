@@ -63,7 +63,7 @@ def _write(args) -> dict:
 
 
 def _tick() -> int:
-    """Only a tick proves that the timer works, so a `loops run` by hand leaves no heartbeat."""
+    """Only a tick proves that the timer works, so a `loops run` by hand records nothing here."""
     with lease.writing(None):
         before = envprobe.read()
         if before and before.get("approval", {}).get("approved_at"):
@@ -71,8 +71,7 @@ def _tick() -> int:
             if env["approval"] != before["approval"]:
                 envprobe.write(env)
     code = loops_cmd.main(["run"])
-    if code == 0:
-        scheduler.beat()
+    scheduler.beat(code == 0)
     return code
 
 

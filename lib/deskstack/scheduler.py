@@ -2,6 +2,7 @@
 
     DESKSTACK_HOME/schedule.json    the PC that holds the timer, the program it starts, and when it was registered
     DESKSTACK_HOME/heartbeat.json   when a tick of the timer last found every loop in order
+    DESKSTACK_HOME/tick.json        when the timer last finished a tick, also one that found a failing loop
 
 The timer calls `deskstack setup tick` every ten minutes, and that command calls `deskstack loops run`. The
 times of the loops are in config/loops.json, so a new loop needs no new timer.
@@ -32,7 +33,7 @@ from pathlib import Path
 
 from deskstack import clock, envprobe, outbound, store
 from deskstack.contracts import REPO_ROOT
-from deskstack.loops import lease, schedule
+from deskstack.loops import l1, lease, schedule
 
 UNIT = "deskstack-loops"
 MINUTES = 10
@@ -258,9 +259,9 @@ def register(unit: str = UNIT, take_over: bool = False) -> dict:
     """Register the timer, or bring the registered one up to date."""
     system = _system(unit)
     _check(system, take_over)
+    name, machine = _pc_name(), _machine()  # before the timer: without them no record could name it
     result = system.install(_command(), _environment())
-    name = _pc_name()
-    _save("schedule", pc=name, machine=_machine(), program=_program())
+    _save("schedule", pc=name, machine=machine, program=_program())
     return {"pc": name, "unit": unit, **result}
 
 
@@ -269,7 +270,7 @@ def unregister(unit: str = UNIT) -> dict:
     _check(system)
     if system.home() is not None:
         system.remove()
-    for name in ("schedule", "heartbeat"):
+    for name in ("schedule", "heartbeat", "tick"):
         _path(name).unlink(missing_ok=True)
     return {"unit": unit, "registered": False}
 
@@ -278,8 +279,15 @@ def unregister(unit: str = UNIT) -> dict:
 # Whether it still works
 
 
+def _timetable(entry: dict) -> dict:
+    """The times that `loops run` uses. Raises schedule.Unsupported."""
+    if entry["loop"] == l1.LOOP:
+        return l1.timetable(entry, envprobe.user_config().get("l1", {}))
+    return schedule.timetable(entry)
+
+
 def _failing(now: datetime) -> list[str]:
-    """The approved loops on the timetable whose newest run failed or was cut off."""
+    """The approved loops whose newest run failed or was cut off, and that still need a run for their latest time."""
     approval = (envprobe.read() or {}).get("approval", {})
     names = []
     for entry in envprobe.loops_config()["loops"]:
@@ -288,25 +296,40 @@ def _failing(now: datetime) -> list[str]:
             continue
         try:
             member = lease.member(loop)
-        except ValueError:  # `loops run` cannot use this loop either
+            if member.off or member.since is None:
+                continue
+            table = _timetable(entry)
+        except (ValueError, schedule.Unsupported):  # `loops run` cannot use this loop either
             names.append(loop)
             continue
-        newest = next(iter(lease.runs(loop)), None)
-        if newest is None or member.off or member.since is None or clock.parse(newest["started_at"]) < member.since:
+        runs = lease.runs(loop)
+        if not runs or runs[0]["state"] == "succeeded" or lease.live(runs[0], now):
             continue
-        if newest["state"] != "succeeded" and not lease.live(newest, now):
+        if clock.parse(runs[0]["started_at"]) < member.since:
+            continue
+        succeeded = next((clock.parse(run["started_at"]) for run in runs if run["state"] == "succeeded"), None)
+        if schedule.due(table, now, member.since, succeeded):
             names.append(loop)
     return names
 
 
-def beat() -> None:
-    """The timer finished a tick. A tick with nothing due proves nothing while a loop still has to succeed."""
-    if not _failing(clock.now()):
+def beat(succeeded: bool = True) -> None:
+    """The timer finished a tick. `succeeded` is whether `loops run` did.
+
+    A tick with nothing due proves nothing while a loop still has to succeed. A tick that failed although no
+    loop is failing is not recorded at all, so that the owner hears of it.
+    """
+    failing = _failing(clock.now())
+    if succeeded and not failing:
         _save("heartbeat")
+    if succeeded or failing:
+        _save("tick")
 
 
-def silent_since(now: datetime) -> datetime | None:
-    """When the timer last found every loop in order, if that is too long ago. None in every other case.
+def silent_since(now: datetime, *names: str) -> datetime | None:
+    """The newest of the named moments and the registration, if it is too long ago. None in every other case.
+
+    Without names: when the timer last finished a tick.
 
     Only working hours count, and only the time that the PC was awake: a laptop that slept gets time to catch
     up. The time awake starts at zero with each start of the PC. Once it passes the value from before the start,
@@ -318,7 +341,8 @@ def silent_since(now: datetime) -> datetime | None:
     start, end = schedule.WORKING_HOURS
     if not start <= now.time() < end:
         return None
-    last = max(record, _load("heartbeat") or record, key=lambda moment: clock.parse(moment["at"]))
+    moments = [record, *filter(None, map(_load, names or ("heartbeat", "tick")))]
+    last = max(moments, key=lambda moment: clock.parse(moment["at"]))
     at, awake = clock.parse(last["at"]), _awake()
     if awake >= last["awake"]:
         awake -= last["awake"]
@@ -336,11 +360,11 @@ def problem(now: datetime) -> dict | None:
         return {"title": "ループの定期実行が、今とは別の場所の deskstack を使っています", "since": record["at"],
                 "next_action": "プラグインの更新なら deskstack setup register で切り替える"}
     since = silent_since(now)
-    if since is None:
-        return None
-    loops = _failing(now)
-    if loops:
+    if since:
+        return {"title": f"ループの定期実行が {since:%m/%d %H:%M} を最後に動いていません", "since": clock.stamp(since),
+                "next_action": "deskstack setup register で登録し直す"}
+    since, loops = silent_since(now, "heartbeat"), _failing(now)
+    if since and loops:
         return {"title": f"ループ {'・'.join(loops)} が {since:%m/%d %H:%M} を最後に成功していません", "since": clock.stamp(since),
                 "next_action": f"deskstack loops run {' '.join(loops)} で理由を見る"}
-    return {"title": f"ループの定期実行が {since:%m/%d %H:%M} を最後に動いていません", "since": clock.stamp(since),
-            "next_action": "deskstack setup register で登録し直す"}
+    return None
