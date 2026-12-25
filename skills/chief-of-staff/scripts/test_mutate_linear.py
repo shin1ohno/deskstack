@@ -5,6 +5,7 @@ import ast
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -41,17 +42,15 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).with_name('tasks_impl.py').read_text()
-    tests = Path(__file__).with_name('test_linear.py').read_text()
 
     def execute(name, code, test=None):
         directory = args.output / name
-        directory.mkdir()
+        # The whole directory: test_linear.py imports other test files, and they read data files beside them.
+        shutil.copytree(Path(__file__).resolve().parent, directory, ignore=shutil.ignore_patterns('__pycache__'))
         (directory / 'tasks_impl.py').write_text(code)
-        (directory / 'tasks.py').write_text(Path(__file__).with_name('tasks.py').read_text())
-        (directory / 'placement.py').write_text(Path(__file__).with_name('placement.py').read_text())
-        (directory / 'test_linear.py').write_text(tests)
-        temp = directory / 'tmp'; temp.mkdir()
-        env = dict(os.environ, TMPDIR=str(temp), PYTHONDONTWRITEBYTECODE='1',
+        # The tests keep their own temporary directories: they refuse evidence below a group-writable directory, which
+        # --output may be.
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1',
                    COS_STATE_DIR=str(directory / 'unused-state'))
         result = subprocess.run([sys.executable, '-m', 'unittest', '-v',
                                  'test_linear' + ('.LinearTest.' + test if test else '')],

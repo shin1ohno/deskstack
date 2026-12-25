@@ -340,6 +340,42 @@ class NoreplyAddressTest(unittest.TestCase):
         self.assertIn("note.md:1: email", result.stdout)
 
 
+# Dependabot ends its commit messages with "Signed-off-by: dependabot[bot] <this address>".
+DEPENDABOT = "support" + AT + "github.com"
+NOT_DEPENDABOT = ["support" + AT + "api.github.com", "support" + AT + "github.com.corp.test", "x.support" + AT + "github.com",
+                  "support+x" + AT + "github.com", "Support" + AT + "github.com", "support" + AT + "corp.test"]
+
+
+def sign_off(address: str) -> str:
+    return f"ci: bump the actions group\n\nSigned-off-by: dependabot[bot] <{address}>"
+
+
+class DependabotAddressTest(unittest.TestCase):
+    """Only a commit message may hold the sign-off address of Dependabot."""
+
+    def test_the_sign_off_of_dependabot_is_not_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pull_request_checkout(tmp, head_message=sign_off(DEPENDABOT))
+            result = run_commits(tmp)
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
+    def test_any_other_address_in_the_sign_off_is_a_finding(self):
+        for address in NOT_DEPENDABOT:
+            with self.subTest(address=address), tempfile.TemporaryDirectory() as tmp:
+                head = pull_request_checkout(tmp, head_message=sign_off(address))
+                result = run_commits(tmp)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                found = [line.rsplit(" ", 1)[0] for line in result.stdout.splitlines()]
+                self.assertEqual(found, [f"commit {head[:12]} message:3: email"])
+
+    def test_the_address_in_a_file_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pull_request_checkout(tmp, head_message=sign_off(DEPENDABOT), head_file=f"{DEPENDABOT}\n")
+            result = run_commits(tmp)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual([line.rsplit(" ", 1)[0] for line in result.stdout.splitlines()], ["b.md:1: email"])
+
+
 class RepositoryIsCleanTest(unittest.TestCase):
     def test_tracked_files_have_no_findings(self):
         if not (REPO_ROOT / ".git").exists():

@@ -1,0 +1,5 @@
+# The linters of the lint job in workflows/ci.yml: x86_64 Linux wheels from PyPI, pinned by hash.
+ruff==0.17.8 \
+    --hash=sha256:c7bd5ecaa7d7546b337e0219be60a935b1bb9ef390fa337c7879b691bc022824
+zizmor==1.33.1 \
+    --hash=sha256:49eb92a95347e7da58c3123e4d5b297dbb6fe8ecc328e9db68df14c08e25e151

@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Run the ledger's own test suites on one backend (M9 plan d6f96c738c684dad T4, gate G2).
 
-    m9_suites.py --backend files|remote-inproc --out <dir> [--jobs N] [module ...]
+    m9_suites.py --backend files|remote-inproc --out <dir> [--jobs N] [--allowed-skips FILE] [module ...]
 
 Every test_*.py beside this file runs in a process of its own, as in CI (test_mutate_*.py only when named). Prints one
 JSON object {"backend", "modules", "passed", "failed": [test], "exempt": [{"test", "reason"}]} and exits 0 only when
 failed is empty. <dir> gets <module>.json (every result, the skips, what reached the service) and <module>.txt (the
-output). A module that dies or runs out of time is a failed entry.
+output, also printed when the module failed). A module that dies, runs out of time or runs no test is a failed entry.
+
+With --allowed-skips a skipped test is a failed entry too, unless the file lists it. The file is a list of
+{"test", "reason", "why"}: a test, or a class or module of tests, the reason they are skipped with, and why that is
+acceptable. An entry that names no test of a module that ran is a failed entry.
 
 On remote-inproc a test's ledger is one whose service is authoritative (remote_store.py), over the in-process
 transport. The suites were written for files, so the process of a module is prepared (`Service`):
@@ -63,6 +67,30 @@ def read_exemptions(path):
     if len(names) != len(set(names)):
         raise ValueError(f"{path}: a test is exempted twice")
     return entries
+
+
+def read_allowed_skips(path):
+    """[{"test", "reason", "why"}] of the --allowed-skips file; ValueError when an entry lacks one of them."""
+    entries = json.loads(Path(path).read_text(encoding="utf-8"))
+    for entry in entries:
+        if set(entry) != {"test", "reason", "why"} or not all(isinstance(text, str) and text.strip()
+                                                              for text in entry.values()):
+            raise ValueError(f"{path}: an allowed skip is a test, its skip reason and why: {json.dumps(entry)}")
+    return entries
+
+
+def skip_problems(reports, allowed):
+    """What is wrong with the skips of these module reports, as failed entries."""
+    def covers(entry, name):
+        return name == entry["test"] or name.startswith(entry["test"] + ".")
+    problems = [f"{name} (skipped: {reason})" for report in reports for name, reason in report["skipped"].items()
+                if not any(covers(entry, name) and entry["reason"] == reason for entry in allowed)]
+    for report in reports:
+        names = {*report["passed"], *report["failed"], *report["skipped"], *report["exempt"]}
+        problems += [f"{entry['test']} (allowed to skip, but no such test)" for entry in allowed
+                     if entry["test"].split(".")[0] == report["module"]
+                     and not any(covers(entry, name) for name in names)]
+    return problems
 
 
 def regular(path):
@@ -459,7 +487,10 @@ def run(args, exemptions):
         if code != 0 or not report.exists():
             return {"module": name, "passed": [], "failed": [f"{name} (ended with {code})"], "skipped": {},
                     "exempt": []}
-        return json.loads(report.read_text(encoding="utf-8"))
+        found = json.loads(report.read_text(encoding="utf-8"))
+        if not any(found[key] for key in ("passed", "failed", "skipped", "exempt")):
+            found["failed"] = [f"{name} (ran no test)"]
+        return found
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         return list(pool.map(one, names))
@@ -473,6 +504,7 @@ def main(argv=None):
     cli.add_argument("--timeout", type=float, default=MODULE_SECONDS, help="Seconds for one module")
     cli.add_argument("--suites", type=Path, default=HERE, help="Directory of the test files (default: this one)")
     cli.add_argument("--exemptions", type=Path, default=EXEMPTIONS)
+    cli.add_argument("--allowed-skips", type=Path, help="Fail on every skipped test that this file does not list")
     cli.add_argument("modules", nargs="*", help="Only these modules")
     cli.add_argument("--run-module", help=argparse.SUPPRESS)
     cli.add_argument("--exempt", help=argparse.SUPPRESS)
@@ -484,15 +516,22 @@ def main(argv=None):
         return 0
     try:
         exemptions = read_exemptions(args.exemptions)
+        allowed = read_allowed_skips(args.allowed_skips) if args.allowed_skips else None
     except (OSError, ValueError, TypeError, AttributeError) as error:
         print(f"m9_suites.py: {error}", file=sys.stderr)
         return 2
     reports = run(args, exemptions)
+    for report in reports:
+        if report["failed"]:
+            print((args.out / (report["module"] + ".txt")).read_text(encoding="utf-8", errors="replace"),
+                  file=sys.stderr)
     found = {name for report in reports for name in report["exempt"]}
     failed = [name for report in reports for name in report["failed"]]
     if args.backend != "files" and not args.modules:
         failed += [f"{entry['test']} (exempted, but no such test)" for entry in exemptions
                    if entry["test"] not in found]
+    if allowed is not None:
+        failed += skip_problems(reports, allowed)
     skipped = {name: reason for report in reports for name, reason in report["skipped"].items()}
     for name, reason in skipped.items():
         print(f"skipped {name}: {reason}", file=sys.stderr)

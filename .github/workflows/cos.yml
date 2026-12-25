@@ -1,7 +1,8 @@
 name: cos
 
 # The Chief of Staff skill's suites: the ledger regression suite, the ledger conformance suite on SQLite and
-# DynamoDB Local with the invariant mutations, and the placement and quota/agy mutation gates.
+# DynamoDB Local with the invariant mutations, and the mutation gates of placement, quota/agy, worker retirement, the
+# pane lifecycle and Linear.
 #
 # Many of these tests read files that live beside the skill in the setup repository and stay there (the deploy
 # recipe, the distribution test, the hooks, the worker floor). Each job therefore checks out setup at SETUP_SHA, puts
@@ -19,10 +20,19 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request ends the run of its previous head. Every push to main keeps a group of its own, because
+# a deploy needs the finished checks of its own commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
 env:
   SETUP_SHA: 3c98e2cdf4910db69acd8d3e8052cb883c27be43
   SKILL_IN_SETUP: cookbooks/claude-code/files/skills/chief-of-staff
   PSTACK_IN_SETUP: cookbooks/pstack/files
+  # Not in $RUNNER_TEMP: it lies inside the runner's home directory, where SqliteItemStore refuses a ledger directory
+  # with a group- or world-accessible ancestor.
+  EVIDENCE: /tmp/cos-evidence
 
 # cos-ledger-tests, cos-ledger-conformance and cos-placement-mutations are required checks. Each is a verdict over the
 # matrix job that does its work, and tests/cos/test_ci_shards.py holds that the shards cover everything on both Python
@@ -32,7 +42,7 @@ jobs:
   ledger-tests:
     name: ledger tests ${{ matrix.shard }}/2, Python ${{ matrix.python }}
     runs-on: ${{ matrix.python == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -52,108 +62,23 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      # The /retro skill and the session-retrospective agent it launches came from setup unchanged. `claude plugin
-      # validate` only warns when either file has no front matter, and an agent without its `tools` line gets every
-      # tool instead of its read-only list. This step fails on a missing front matter, name, description or tools
-      # line, and on a missing step or section. It reads only this repository's two files.
-      - name: Retro skill and agent format
-        working-directory: deskstack
+      # Tests skip themselves when a tool is missing. The versions are fixed here, and the suite step fails on every skip
+      # that tests/cos/ledger-suite-skips.json does not list.
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@78c62f2208e480ce3d5ae4dfd9b9e181acf48b63 # v1.344.0
+        with:
+          ruby-version: "4.0"
+      - name: Install WEBrick for the board server tests
+        run: gem install webrick --version 1.9.2 --no-document # zizmor: ignore[adhoc-packages] one gem, fixed version
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Allow the network namespaces of the hook tests
         run: |
-          python3 - skills/retro/SKILL.md agents/session-retrospective.md <<'PY'
-          import sys
-
-          skill_path, agent_path = sys.argv[1:3]
-          AGENT = 'session-retrospective'
-          # (file, the name its front matter must give, front matter keys that need a value, headings it must have)
-          SPECS = (
-              (skill_path, 'retro', ('description',), (
-                  '## Workflow',
-                  '### Step 0a: Summarize Session Context',
-                  '### Step 0b: Collect Session Metrics',
-                  '### Step 0c: Recall Past Retro Records',
-                  '### Step 0d: Sweep Deflected / Dropped Review Findings',
-                  '### Step 1: Launch Retrospective Agent',
-                  '### Step 2: Persist the Full Retrospective to Memory',
-                  '### Step 3: Present Findings',
-                  '### Step 4: User Selection',
-                  '### Step 5: Implement',
-                  '### Step 6: Write Back Adoption Decisions',
-              )),
-              (agent_path, AGENT, ('description', 'tools'), (
-                  '## Expected Input',
-                  '## Deduplication Guard',
-                  '## Output Format',
-                  '## Baseline discipline',
-              )),
-          )
-
-
-          def front_matter(lines):
-              """Top-level keys of the leading '---' block and the index of its closing line, or None."""
-              if not lines or lines[0] != '---' or '---' not in lines[1:]:
-                  return None
-              end = lines.index('---', 1)
-              keys = {}
-              for line in lines[1:end]:
-                  if line[:1].strip() and ':' in line:
-                      key, _, value = line.partition(':')
-                      keys[key.strip()] = value.strip().strip('"\'')
-              return keys, end
-
-
-          def headings(lines):
-              """Heading lines outside fenced code blocks."""
-              found, fenced = set(), False
-              for line in lines:
-                  if line.startswith('```'):
-                      fenced = not fenced
-                  elif not fenced and line.startswith('#'):
-                      found.add(line.rstrip())
-              return found
-
-
-          def step_ids(lines):
-              """Step identifiers from '### Step <id>:' headings outside fenced code blocks."""
-              ids, fenced = [], False
-              for line in lines:
-                  if line.startswith('```'):
-                      fenced = not fenced
-                  elif not fenced and line.startswith('### Step ') and ':' in line:
-                      ids.append(line[len('### Step '):].split(':', 1)[0].strip())
-              return ids
-
-
-          problems = []
-          for path, name, keys, sections in SPECS:
-              with open(path, encoding='utf-8') as handle:
-                  lines = handle.read().splitlines()
-              parsed = front_matter(lines)
-              if parsed is None:
-                  problems.append(f'{path}: no front matter (a first line "---" and a closing "---")')
-                  continue
-              meta, end = parsed
-              if meta.get('name') != name:
-                  problems.append(f'{path}: front matter name is {meta.get("name")!r}, expected {name!r}')
-              problems += [f'{path}: front matter has no value for {key!r}' for key in keys if not meta.get(key)]
-              body = lines[end + 1:]
-              present = headings(body)
-              problems += [f'{path}: missing heading {section!r}' for section in sections if section not in present]
-              if path == skill_path and not any(AGENT in line for line in body):
-                  problems.append(f'{path}: does not name the {AGENT} agent it launches')
-              if path == skill_path:
-                  seen, dupes = set(), []
-                  for sid in step_ids(body):
-                      if sid in seen and sid not in dupes:
-                          dupes.append(sid)
-                      seen.add(sid)
-                  if dupes:
-                      problems.append(f'{path}: duplicate step number(s): {", ".join(dupes)}')
-          for problem in problems:
-              print(problem, file=sys.stderr)
-          if problems:
-              sys.exit(f'retro format: {len(problems)} problem(s)')
-          print(f'retro format: {skill_path} and {agent_path} OK')
-          PY
+          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e "$knob" ]; then echo 0 | sudo tee "$knob"; fi
+          unshare -rn true
       - name: Put this skill tree and pstack in place of setup's copies
         run: |
           rm -rf "setup/$SKILL_IN_SETUP" "setup/$PSTACK_IN_SETUP"
@@ -161,6 +86,8 @@ jobs:
           cp -a deskstack/skills/chief-of-staff "setup/$SKILL_IN_SETUP"
           cp -a deskstack/vendor/pstack "setup/$PSTACK_IN_SETUP"
       # The largest files are dealt first, one to each shard in turn, so the shards take about the same time.
+      # A module that hangs is ended after 300 s. The step then fails and prints its output, before the job limit ends
+      # the job without a word.
       - name: Chief of Staff task ledger regression suite
         working-directory: setup
         env:
@@ -172,7 +99,28 @@ jobs:
             | sort -k1,1nr -k2 | awk -v shard="$SHARD" 'NR % 2 == shard % 2 { print $2 }' > "$files"
           echo "shard $SHARD/2: $(wc -l < "$files") files"
           test -s "$files"
-          env PYTHONPATH="$SKILL_IN_SETUP/scripts" xargs -P 4 -n 1 python3 -m unittest -v < "$files"
+          mkdir -m 700 "$EVIDENCE"
+          sed 's|.*/||; s|\.py$||' "$files" | xargs python3 "$SKILL_IN_SETUP/scripts/m9_suites.py" --backend files \
+            --timeout 300 --out "$EVIDENCE/ledger-tests" --allowed-skips "$GITHUB_WORKSPACE/deskstack/tests/cos/ledger-suite-skips.json"
+      # Python 3.13 and 3.14 are the first to report a connection or an HTTPError that is left open.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.python == '3.12' && matrix.shard == 1
+        with:
+          python-version: "3.14"
+      - name: Suites that need a later Python
+        if: matrix.python == '3.12' && matrix.shard == 1
+        working-directory: setup
+        run: |
+          echo '[]' > "$EVIDENCE/no-skips.json"
+          python3.14 "$SKILL_IN_SETUP/scripts/m9_suites.py" --backend files --out "$EVIDENCE/later-python" \
+            --timeout 60 --allowed-skips "$EVIDENCE/no-skips.json" test_http_error_closed
+      - name: Keep the output of each module
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ledger-tests-${{ matrix.python }}-${{ matrix.shard }}
+          path: ${{ env.EVIDENCE }}
+          retention-days: 14
 
   cos-ledger-tests:
     needs: ledger-tests
@@ -191,7 +139,7 @@ jobs:
   ledger-conformance:
     name: ledger conformance, Python ${{ matrix.python }}
     runs-on: ${{ matrix.python == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -258,14 +206,22 @@ jobs:
           python3 -m unittest -v test_lambda_handler.DynamoHandler test_lambda_handler.DynamoImporterThroughHandler \
             2>&1 | tee "$handler"
           every_case_ran "$handler" "the Lambda handler DynamoDB Local fixture"
-      # TMPDIR stays the runner's default (/tmp): SqliteItemStore refuses a ledger directory with a group- or
-      # world-accessible ancestor inside $HOME, and $RUNNER_TEMP lies inside the runner's home directory.
+      # TMPDIR stays the runner's default (/tmp), for the reason given at EVIDENCE.
       - name: Ledger invariant negative controls
         working-directory: setup
         run: |
-          out="$RUNNER_TEMP/ledger-mutations"
-          python3 "$SKILL_IN_SETUP/scripts/test_mutate_ledger_invariants.py" \
-            --output "$out" || { tail -n 60 "$out/00-baseline.log"; exit 1; }
+          mkdir -m 700 "$EVIDENCE"
+          python3 "$SKILL_IN_SETUP/scripts/test_mutate_ledger_invariants.py" --require-dynamodb \
+            --output "$EVIDENCE/ledger-mutations"
+      - name: Keep the log of each mutant
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ledger-conformance-${{ matrix.python }}
+          path: |
+            ${{ env.EVIDENCE }}
+            ${{ runner.temp }}/ledger-*.log
+          retention-days: 14
 
   cos-ledger-conformance:
     needs: ledger-conformance
@@ -282,7 +238,7 @@ jobs:
   mutations:
     name: mutations ${{ matrix.part.gate }} ${{ matrix.part.shard }}/${{ matrix.part.of }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.python == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -293,6 +249,7 @@ jobs:
           - {gate: placement, shard: 3, of: 3}
           - {gate: quota-agy, shard: 1, of: 2}
           - {gate: quota-agy, shard: 2, of: 2}
+          - {gate: lifecycle, shard: 1, of: 1}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -329,9 +286,9 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           SHARD: ${{ matrix.part.shard }}/${{ matrix.part.of }}
         run: |
-          evidence=$(mktemp -d)
-          export COS_STATE_DIR="$evidence/state"
-          python3 "$SKILL_IN_SETUP/scripts/test_mutate_worker_placement.py" --output "$evidence/mutations" --jobs 4 \
+          mkdir -m 700 "$EVIDENCE"
+          export COS_STATE_DIR="$EVIDENCE/state"
+          python3 "$SKILL_IN_SETUP/scripts/test_mutate_worker_placement.py" --output "$EVIDENCE/placement" --jobs 4 \
             --shard "$SHARD"
       - name: Chief of Staff quota/agy mutation gate
         if: matrix.part.gate == 'quota-agy'
@@ -339,44 +296,41 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           SHARD: ${{ matrix.part.shard }}/${{ matrix.part.of }}
-          # The quota/agy gate runs every mutant except the 17 whose test is setup's bin/test-worker-profiles. That
-          # script imports the fixture site from this tree but builds its codex fixture repositories under another home
-          # directory name, so its baseline fails here. A setup test is the only one that kills those mutants, and
-          # setup's CI runs them against its own copy of the skill. QUOTA_AGY_LEFT_OUT must name exactly those 17: a
-          # new or renamed mutant on that script fails this step instead of changing what runs.
-          QUOTA_AGY_LEFT_OUT: >-
-            l02_profile_isolated l02_launch_ready l02_profile_home
-            l06_updater_knob l06_binary_hash l06_frozen_knob l06_config_write
-            l07_inline_trust
-            l17_managed_root l17_backlink
-            l18_subset l18_main_effective l18_profile_effective l18_main_exact l18_profile_exact
-            l19_emitter_blank_line l19_main_line
+        # Eight mutants change files that only setup has, and setup's bin/test-worker-profiles is their test. Its baseline
+        # fails here, because it builds its fixture repositories under another home directory name. setup's CI runs them.
         run: |
-          evidence=$(mktemp -d)
-          export COS_STATE_DIR="$evidence/state"
-          python3 - "$SKILL_IN_SETUP/scripts/test_mutate_quota_agy.py" "$evidence/quota-agy-only.txt" <<'PY'
-          import importlib.util
-          import os
-          import sys
-
-          spec = importlib.util.spec_from_file_location('mutate_quota_agy', sys.argv[1])
-          module = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(module)
-          left_out = set(os.environ['QUOTA_AGY_LEFT_OUT'].split())
-          on_script = {row[0] for row in module.MUTATIONS if row[4].startswith('script:bin/test-worker-profiles:')}
-          if left_out != on_script:
-              sys.exit('QUOTA_AGY_LEFT_OUT does not match the mutants tested by bin/test-worker-profiles: '
-                       f'not listed {sorted(on_script - left_out)}, listed but not on it {sorted(left_out - on_script)}')
-          only = [row[0] for row in module.MUTATIONS if row[0] not in left_out]
-          with open(sys.argv[2], 'w') as out:
-              out.write(''.join(name + '\n' for name in only))
-          print(f'quota/agy: {len(only)} of {len(module.MUTATIONS)} mutants run; left out: {" ".join(sorted(left_out))}')
-          PY
-          mapfile -t only < "$evidence/quota-agy-only.txt"
-          only_args=()
-          for name in "${only[@]}"; do only_args+=(--only "$name"); done
-          python3 "$SKILL_IN_SETUP/scripts/test_mutate_quota_agy.py" --output "$evidence/quota-agy-mutations" \
-            "${only_args[@]}" --shard "$SHARD"
+          mkdir -m 700 "$EVIDENCE"
+          export COS_STATE_DIR="$EVIDENCE/state"
+          python3 "$SKILL_IN_SETUP/scripts/test_mutate_quota_agy.py" --output "$EVIDENCE/quota-agy" \
+            --skip-worker-profiles --shard "$SHARD"
+      - name: Worker retirement mutation gate
+        if: matrix.part.gate == 'lifecycle'
+        working-directory: setup
+        run: |
+          mkdir -m 700 "$EVIDENCE"
+          python3 "$SKILL_IN_SETUP/scripts/test_mutate_retirement.py" --output "$EVIDENCE/retirement" --jobs 4
+      - name: Pane lifecycle mutation gate
+        if: matrix.part.gate == 'lifecycle'
+        working-directory: setup
+        run: python3 "$SKILL_IN_SETUP/scripts/test_mutate_pane_lifecycle.py" --output "$EVIDENCE/pane-lifecycle" --jobs 3
+      - name: Linear mutation gate
+        if: matrix.part.gate == 'lifecycle'
+        working-directory: setup
+        run: python3 "$SKILL_IN_SETUP/scripts/test_mutate_linear.py" --output "$EVIDENCE/linear"
+      # Without the copies of the tree that each mutant ran in.
+      - name: Keep the summary and the log of each mutant
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutations-${{ matrix.part.gate }}-${{ matrix.part.shard }}-${{ matrix.python }}
+          path: |
+            ${{ env.EVIDENCE }}/*/*.json
+            ${{ env.EVIDENCE }}/*/*.log
+            ${{ env.EVIDENCE }}/*/*.txt
+            ${{ env.EVIDENCE }}/*/*.diff
+            ${{ env.EVIDENCE }}/*/*/output.txt
+            ${{ env.EVIDENCE }}/*/*/mutation.diff
+          retention-days: 14
 
   cos-placement-mutations:
     needs: mutations

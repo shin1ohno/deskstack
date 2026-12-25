@@ -16,6 +16,10 @@ GitHub writes one into the Co-authored-by trailer of a squash merge. The
 address names only a public account. The match is exact: another local part,
 another domain or a subdomain stays a finding. Files get no such allowance.
 
+A commit message may also hold the address that Dependabot signs its commits
+off with: `support` at github.com. No other address at github.com passes, and
+the same address in a file is a finding.
+
 Detected:
 - e-mail addresses outside the RFC 2606 example domains (sample.example etc.)
 - IPv4 addresses other than 127.0.0.1 and 0.0.0.0
@@ -58,6 +62,7 @@ PLACEHOLDER_HOME = "/Users/you"              # names nobody; see is_placeholder_
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|[A-Za-z0-9-]+\.example)")
 # Applied with fullmatch to a whole EMAIL match, in commit messages only.
 NOREPLY_EMAIL = re.compile(r"(?:[0-9]+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com", re.IGNORECASE)
+DEPENDABOT_EMAIL = "support" + "@" + "github.com"   # in two parts: this file must not hold the address either
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 HOME_PATH = re.compile(r"/(?:ho" r"me|Us" r"ers)/[A-Za-z0-9_.-]+")
 HOST = re.compile(r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home\.arpa)\b")
@@ -124,10 +129,10 @@ def denylist() -> list[str]:
     return [line.strip() for line in raw.splitlines() if line.strip() and not line.startswith("#")]
 
 
-def scan_text(text: str, terms: list[str], *, allow_noreply: bool = False) -> list[tuple[int, str, str]]:
+def scan_text(text: str, terms: list[str], *, allow_github: bool = False) -> list[tuple[int, str, str]]:
     """(line number, kind, masked match) for every finding in `text`.
 
-    `allow_noreply` lets a GitHub no-reply address pass; only commit messages set it.
+    `allow_github` lets a GitHub no-reply address and Dependabot's sign-off address pass; only commit messages set it.
     """
     found: list[tuple[int, str, str]] = []
     lowered_terms = [(i, t.lower()) for i, t in enumerate(terms, 1)]
@@ -135,7 +140,7 @@ def scan_text(text: str, terms: list[str], *, allow_noreply: bool = False) -> li
         for match in EMAIL.finditer(line):
             if is_example_host(match.group(1)):
                 continue
-            if allow_noreply and NOREPLY_EMAIL.fullmatch(match.group(0)):
+            if allow_github and (NOREPLY_EMAIL.fullmatch(match.group(0)) or match.group(0) == DEPENDABOT_EMAIL):
                 continue
             found.append((number, "email", mask(match.group(0))))
         for match in IPV4.finditer(line):
@@ -192,7 +197,7 @@ def scan_commits(root: Path, revision_range: str, terms: list[str]) -> list[str]
             continue
         sha, message = entry.split("\x1f", 1)
         findings += [f"commit {sha[:12]} message:{n}: {kind} {shown}"
-                     for n, kind, shown in scan_text(message, terms, allow_noreply=True)]
+                     for n, kind, shown in scan_text(message, terms, allow_github=True)]
     return findings
 
 
