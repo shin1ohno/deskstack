@@ -375,10 +375,11 @@ def begin(loop: str, day: str | None) -> dict:
 
     `reads` is what the session must read first, when the source is the harness.
     """
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
     if not session:
-        raise NoSession("CLAUDE_CODE_SESSION_ID is not set, so the run could not be bound to a session and no run was "
-                        "started; run this command with the Bash tool of a Claude Code session")
+        raise NoSession("neither CLAUDE_CODE_SESSION_ID nor ANTIGRAVITY_CONVERSATION_ID is set, so the run could not "
+                        "be bound to a session and no run was started; run this command inside a Claude Code or agy "
+                        "session")
     run = lease.acquire(loop, OWNER_MINUTES, session=session)
     try:
         harness.begin(run["run"], clock.parse(run["expires_at"]))

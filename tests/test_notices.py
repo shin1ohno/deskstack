@@ -386,5 +386,58 @@ class DueTodayTest(SessionCase):
         self.assertEqual(len(out.getvalue().splitlines()), 1)
 
 
+class AgySessionNoticeTest(SessionNoticeCase):
+    """agy SessionStart and PreInvocation hooks inject notices once and debounce on invocationNum."""
+
+    def invoke(self, event, **env):
+        hook = load_script("hooks", "session_hook.py")
+        out, err = io.StringIO(), io.StringIO()
+        merged = dict(os.environ)
+        for key, value in env.items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        with mock.patch.dict(os.environ, merged, clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = hook.main(json.dumps(event))
+        return code, json.loads(out.getvalue()), err.getvalue()
+
+    def test_session_start_injects_queued_notice_and_due_today_once(self):
+        self.queue()
+        ledger.open_item("commitment", "見積りの返事", due="2027-01-12T15:00:00+09:00")
+        code, payload, err = self.invoke({"hookEventName": "SessionStart", "conversationId": "conv-1"})
+        self.assertEqual((code, err), (0, ""))
+        [step] = payload["injectSteps"]
+        msg = step["systemMessage"]
+        self.assertIn(self.LINE, msg["metadata"]["user_markdown"])
+        self.assertIn("見積りの返事", msg["metadata"]["user_markdown"])
+        self.assertIn(msg["metadata"]["user_markdown"], msg["systemMessage"])
+        # Second SessionStart gets an empty object.
+        code2, payload2, _ = self.invoke({"hookEventName": "SessionStart", "conversationId": "conv-2"})
+        self.assertEqual((code2, payload2), (0, {}))
+
+    def test_pre_invocation_fires_only_on_invocation_zero(self):
+        self.queue()
+        code1, payload1, _ = self.invoke({"hookEventName": "PreInvocation", "conversationId": "conv-1",
+                                          "invocationNum": 1})
+        self.assertEqual((code1, payload1), (0, {}))
+        code0, payload0, _ = self.invoke({"hookEventName": "PreInvocation", "conversationId": "conv-1",
+                                          "invocationNum": 0})
+        self.assertEqual(code0, 0)
+        self.assertIn(self.LINE, payload0["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+    def test_unattended_or_missing_home_returns_empty_object(self):
+        self.queue()
+        code, payload, _ = self.invoke({"hookEventName": "SessionStart", "conversationId": "conv-1"},
+                                       DESKSTACK_RUN="1")
+        self.assertEqual((code, payload), (0, {}))
+        missing = self.home / "absent"
+        code2, payload2, _ = self.invoke({"hookEventName": "SessionStart", "conversationId": "conv-1"},
+                                         DESKSTACK_HOME=str(missing))
+        self.assertEqual((code2, payload2), (0, {}))
+        self.assertFalse(missing.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

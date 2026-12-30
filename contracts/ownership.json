@@ -43,6 +43,7 @@
       "docs/foundation.md"
     ],
     "A": [
+      "skills/secretary/DEPLOY",
       "skills/secretary/SKILL.md",
       "skills/secretary/references/routing.md",
       "skills/secretary/references/worker-rules.md",

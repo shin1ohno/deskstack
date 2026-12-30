@@ -140,9 +140,10 @@ def guard(event: dict) -> int:
 
 def _is_attended() -> bool:
     """Whether somebody sees this session. `claude -p` runs hooks too, and a notice shown there is lost."""
-    attended = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
-    if attended:
-        return attended == "1"
+    for key in ("DESKSTACK_ATTENDED", "CLAUDE_CODE_SESSION_ATTENDED"):
+        attended = os.environ.get(key)
+        if attended:
+            return attended == "1"
     return not os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
 
 
@@ -155,6 +156,12 @@ def _timer_line() -> str:
     line = f"{found['title']}（{found['next_action']}）"
     told = notices.claim("setup", "setup:loops-timer", notices.state_hash(found), "on_open", line)
     return line if told else ""
+
+
+def _due_today_lines() -> str:
+    """Open ledger items due today, for harnesses without a separate monitor process (agy)."""
+    from deskstack import digest
+    return "\n".join(digest.due_today())
 
 
 def _queued() -> str | None:
@@ -194,8 +201,68 @@ def tell(event: dict) -> int:
     return 1 if None in parts else 0
 
 
+def _agy_emit(payload: dict) -> int:
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0
+
+
+def _is_agy_read(tool_call: dict) -> bool:
+    """Whether an agy `call_mcp_tool` invocation names a listed read tool."""
+    args = tool_call.get("args")
+    if not isinstance(args, dict):
+        return False
+    server, tool = args.get("ServerName"), args.get("ToolName")
+    if not isinstance(server, str) or not isinstance(tool, str) or not server or not tool:
+        return False
+    return _is_read(f"mcp__{server}__{tool}")
+
+
+def guard_agy(event: dict) -> int:
+    """PreToolUse guard for agy (`call_mcp_tool`). Always emits valid JSON and exits 0 so agy never fails open."""
+    tool_call = event.get("toolCall")
+    if not isinstance(tool_call, dict) or tool_call.get("name") != "call_mcp_tool":
+        return _agy_emit({})
+    signal.signal(signal.SIGALRM, _stop)
+    session = event.get("conversationId") if isinstance(event.get("conversationId"), str) else ""
+    held, unsure = _checked(_standing, session) or (None, _is_run_recent())
+    if (held or unsure) and not _checked(_is_agy_read, tool_call):
+        reason = DENIED + (_checked(_way_out, held) or "") if held else UNSURE
+        return _agy_emit({"decision": "deny", "reason": reason})
+    return _agy_emit({})
+
+
+def tell_agy(event: dict) -> int:
+    """SessionStart / PreInvocation notices for agy. Debounces PreInvocation on invocationNum == 0."""
+    if os.environ.get("DESKSTACK_RUN") or not _is_attended() or _home() is None:
+        return _agy_emit({})
+    name = event["hookEventName"]
+    if name == "PreInvocation" and event.get("invocationNum", 0) != 0:
+        return _agy_emit({})
+    providers = (_timer_line, _queued, _due_today_lines) if name == "SessionStart" else (_queued, _due_today_lines)
+    parts = []
+    for part in providers:
+        try:
+            parts.append(part())
+        except Exception as exc:  # noqa: BLE001  the other part may hold a notice that is told only once
+            print(f"deskstack hook: {type(exc).__name__}", file=sys.stderr)
+    text = "\n".join(filter(None, parts))
+    if not text:
+        return _agy_emit({})
+    return _agy_emit({"injectSteps": [{"systemMessage": {
+        "systemMessage": SHOWN + text,
+        "metadata": {"user_markdown": text},
+    }}]})
+
+
 def main(text: str) -> int:
     event = json.loads(text)
+    if "hookEventName" in event:
+        name = event["hookEventName"]
+        if name == "PreToolUse":
+            return guard_agy(event)
+        if name in ("SessionStart", "PreInvocation"):
+            return tell_agy(event)
+        return _agy_emit({})
     name = event["hook_event_name"]
     if name == "PreToolUse":
         return guard(event)

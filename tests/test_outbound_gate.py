@@ -485,5 +485,64 @@ class LoopHookTest(unittest.TestCase):
         self.assertLess(load_script("hooks", "session_hook.py").GUARD_SECONDS * 3, limit)
 
 
+class AgyLoopHookTest(unittest.TestCase):
+    """agy PreToolUse (`call_mcp_tool`) fails closed with exit 0 + deny JSON while a loop holds the turn."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"DESKSTACK_HOME": tmp.name, "DESKSTACK_NOW": "2027-01-12T10:00:00+09:00"})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("DESKSTACK_RUN", None)
+
+    def invoke(self, event, **patches):
+        hook = load_script("hooks", "session_hook.py")
+        out = io.StringIO()
+        patch_ctx = mock.patch.multiple(hook, **patches) if patches else contextlib.nullcontext()
+        with patch_ctx, contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = hook.main(json.dumps(event))
+        return code, json.loads(out.getvalue())
+
+    def mcp_event(self, server, tool, session="conv-owner"):
+        return {
+            "hookEventName": "PreToolUse",
+            "conversationId": session,
+            "toolCall": {"id": "t1", "name": "call_mcp_tool", "args": {"ServerName": server, "ToolName": tool}},
+        }
+
+    def test_denies_write_and_unknown_mcp_tools_while_holding_turn(self):
+        self.assertEqual(self.invoke(self.mcp_event("fake-desk", "mail_send")), (0, {}))
+        run = begin_loop("conv-owner")
+        code_read, out_read = self.invoke(self.mcp_event("fake-desk", "mail_search"))
+        self.assertEqual((code_read, out_read), (0, {}))
+        for server, tool in (("fake-desk", "mail_send"), ("linear", "CreateIssue"), ("unknown", "get_item")):
+            code, out = self.invoke(self.mcp_event(server, tool))
+            self.assertEqual((code, out.get("decision")), (0, "deny"), (server, tool))
+            self.assertIn(f"loops end L1 --run {run}", out["reason"])
+        # Another conversation is unaffected.
+        self.assertEqual(self.invoke(self.mcp_event("fake-desk", "mail_send", session="conv-other")), (0, {}))
+        # Non-MCP tools pass through.
+        non_mcp = {"hookEventName": "PreToolUse", "conversationId": "conv-owner",
+                   "toolCall": {"id": "t2", "name": "run_command", "args": {"CommandLine": "ls"}}}
+        self.assertEqual(self.invoke(non_mcp), (0, {}))
+        lease.finish("L1", run, "succeeded")
+        self.assertEqual(self.invoke(self.mcp_event("fake-desk", "mail_send")), (0, {}))
+
+    def test_error_or_timeout_denies_with_exit_zero_so_agy_never_fails_open(self):
+        def broken(_arg):
+            raise RuntimeError
+
+        def slow(*_args):
+            time.sleep(WAIT)
+
+        begin_loop("conv-owner")
+        code, out = self.invoke(self.mcp_event("fake-desk", "mail_send"), _is_agy_read=broken)
+        self.assertEqual((code, out.get("decision")), (0, "deny"))
+        code2, out2 = self.invoke(self.mcp_event("fake-desk", "mail_send"), _standing=slow, GUARD_SECONDS=0.2)
+        self.assertEqual((code2, out2.get("decision")), (0, "deny"))
+
+
 if __name__ == "__main__":
     unittest.main()
