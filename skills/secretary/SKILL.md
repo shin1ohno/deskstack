@@ -21,6 +21,8 @@ description: 利用者の窓口になる秘書。頼みごとを直答・軽量�
 
 ## 頼みごとの手順
 
+skill や agent を名指しした依頼も、この手順を通す。名指しされた定義は brief を作る前に読む。手元にも公開元にもないときは、代わりに置き換えず利用者に問う。
+
 1. 成功のイメージと、変えてはいけないものを1行ずつ書く（原則0、16）。
 2. `deskstack journal begin --origin user --subject "<件名だけ>"` で受付の時刻を取る。
 3. 事実を決めて `deskstack route --work-type <型> --facts '<JSON>'` を呼ぶ。事実は次の6つだけ。迷う事実があれば `unsure: true` にする。
