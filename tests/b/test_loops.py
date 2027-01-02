@@ -597,10 +597,18 @@ class SessionTest(LoopsCase):
         for value in (None, ""):
             with self.subTest(value=value):
                 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+                os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
                 if value is not None:
                     os.environ["CLAUDE_CODE_SESSION_ID"] = value
                 code, out = self.cli("begin", "L1")
                 self.assertEqual((code, "CLAUDE_CODE_SESSION_ID" in out["error"], lease.runs("L1")), (1, True, []))
+
+    def test_begin_accepts_antigravity_conversation_id(self):
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        os.environ["ANTIGRAVITY_CONVERSATION_ID"] = "agy-conv-1"
+        code, begun = self.cli("begin", "L1")
+        self.assertEqual((code, lease.held_by("agy-conv-1")), (0, (begun["run"], False)))
+        self.cli("end", "L1", "--run", str(begun["run"]))
 
     def test_an_unattended_run_belongs_to_no_session(self):
         self.at("17:00")
@@ -659,7 +667,8 @@ class SessionTest(LoopsCase):
         step = PROCEDURE.read_text(encoding="utf-8").split("\n2. ")[1].split("\n3. ")[0]
         self.cli("begin", "L1")
         taken = self.cli("begin", "L1")[0]
-        os.environ.pop("CLAUDE_CODE_SESSION_ID")
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
         for code in (taken, self.cli("begin", "L1")[0]):
             self.assertIn(f"exits {code}", step)
 
